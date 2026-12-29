@@ -4,7 +4,7 @@ use crate::models::{
 };
 use crate::workspace::git_diff::{MergeBlockerInfo, MergeWorktreeResult};
 pub use roger_protocol::{
-    AfterResolve, ConflictResolution, OrchActivityStep, OrchActivitySummary, OrchArtifact,
+    AfterResolve, ConflictResolution, MergeCheck, MergeCheckState, OrchActivityStep, OrchActivitySummary, OrchArtifact,
     OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
     OrchPlanQuestionUpdate, OrchPlanSideChatEdit, OrchRoutingFeedback, OrchSideChatQuote,
@@ -325,6 +325,8 @@ pub struct OrchTask {
     /// Why the last merge did not happen, or why the next one cannot.
     #[serde(default)]
     pub merge_blocker: Option<MergeBlockerInfo>,
+    #[serde(default)]
+    pub merge_check: Option<MergeCheck>,
     /// Set while the worker resolves conflicts with the base branch.
     #[serde(default)]
     pub conflict_resolution: Option<ConflictResolution>,

@@ -349,12 +349,12 @@ pub fn evaluate_iteration(
     }
 }
 
-struct BoundedOutputBuffer {
+pub(super) struct BoundedOutputBuffer {
     bytes: Vec<u8>,
 }
 
 impl BoundedOutputBuffer {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self { bytes: Vec::new() }
     }
 
@@ -372,7 +372,7 @@ impl BoundedOutputBuffer {
         }
     }
 
-    fn to_string_lossy(&self) -> String {
+    pub(super) fn to_string_lossy(&self) -> String {
         let slice = if self.bytes.len() > MAX_CAPTURE_BYTES {
             &self.bytes[self.bytes.len() - MAX_CAPTURE_BYTES..]
         } else {
@@ -382,7 +382,7 @@ impl BoundedOutputBuffer {
     }
 }
 
-fn spawn_pipe_collector<R>(mut reader: R, buf: Arc<StdMutex<BoundedOutputBuffer>>) -> tokio::task::JoinHandle<()>
+pub(super) fn spawn_pipe_collector<R>(mut reader: R, buf: Arc<StdMutex<BoundedOutputBuffer>>) -> tokio::task::JoinHandle<()>
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
@@ -401,7 +401,7 @@ where
     })
 }
 
-async fn terminate_verify_child(child: &mut tokio::process::Child, task_id: &str) {
+pub(super) async fn terminate_verify_child(child: &mut tokio::process::Child, task_id: &str) {
     let mut snapshot = match child.id() {
         Some(pid) => process_tree::snapshot_descendants(&[pid]).await,
         None => ProcessSnapshot::default(),
@@ -435,6 +435,29 @@ fn resolve_login_shell_from(
     ("/bin/sh".to_string(), vec!["-c"])
 }
 
+pub(super) fn shell_command(script: &str, dir: &std::path::Path, tag: &str) -> Command {
+    let (shell, shell_args) = resolve_login_shell();
+    let mut cmd = Command::new(shell);
+    cmd.args(shell_args)
+        .arg(script)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env_remove("ROGER_BACKEND_TOKEN")
+        .env_remove("ROGER_SESSION_TOKEN")
+        .env(process_tree::CHAT_ID_ENV, tag);
+    build_slots::forget_inherited_slot(&mut cmd);
+    if let Some(shims) = build_slots::shim_dir() {
+        cmd.env(
+            "PATH",
+            build_slots::path_with_shims(shims, std::env::var_os("PATH")),
+        );
+    }
+    cmd
+}
+
 async fn run_shell_verify(
     state: &AppState,
     task: &OrchTask,
@@ -448,25 +471,7 @@ async fn run_shell_verify(
     let workspace = resolve_task_base_dir(state, task)
         .unwrap_or_else(|| resolve_task_workspace(state, task, &settings));
 
-    let (shell, shell_args) = resolve_login_shell();
-    let mut cmd = Command::new(shell);
-    cmd.args(shell_args)
-        .arg(command)
-        .current_dir(&workspace)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env_remove("ROGER_BACKEND_TOKEN")
-        .env_remove("ROGER_SESSION_TOKEN")
-        .env(process_tree::CHAT_ID_ENV, &task.id);
-    build_slots::forget_inherited_slot(&mut cmd);
-    if let Some(shims) = build_slots::shim_dir() {
-        cmd.env(
-            "PATH",
-            build_slots::path_with_shims(shims, std::env::var_os("PATH")),
-        );
-    }
+    let mut cmd = shell_command(command, &workspace, &task.id);
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,

@@ -38,6 +38,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             acknowledged_at TEXT,
             merge_push_error TEXT,
             merge_blocker_json TEXT,
+            merge_check_json TEXT,
             conflict_resolution_json TEXT,
             files_changed INTEGER NOT NULL DEFAULT 0,
             pre_merge_status TEXT,
@@ -505,6 +506,10 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
     if !task_cols.iter().any(|c| c == "merge_blocker_json") {
         conn.execute("ALTER TABLE orch_tasks ADD COLUMN merge_blocker_json TEXT", [])
             .map_err(|e| format!("migrate orch_tasks.merge_blocker_json: {e}"))?;
+    }
+    if !task_cols.iter().any(|c| c == "merge_check_json") {
+        conn.execute("ALTER TABLE orch_tasks ADD COLUMN merge_check_json TEXT", [])
+            .map_err(|e| format!("migrate orch_tasks.merge_check_json: {e}"))?;
     }
     if !task_cols.iter().any(|c| c == "conflict_resolution_json") {
         conn.execute(

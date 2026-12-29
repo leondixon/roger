@@ -1,12 +1,13 @@
 use super::text::non_empty;
+use super::threads_hud::testing_before_merge;
 use super::toast::{ToastNotice, ToastVariant};
 use roger_protocol::{
-    AfterResolve, MergeBlockerCode, MergeBlockerFile, MergeBlockerInfo, MergeStrategy,
+    AfterResolve, MergeBlockerCode, MergeBlockerFile, MergeBlockerInfo, MergeCheck, MergeCheckState, MergeStrategy, OrchTask,
     OrchTaskMergeResponse, OrchTaskMergeResult,
 };
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MergeBlockerTone {
@@ -28,6 +29,8 @@ pub struct MergeBlockerView<'a> {
     pub can_retry: bool,
     pub can_dismiss: bool,
     pub can_approve_missing_worktree: bool,
+    pub can_fix_checks: bool,
+    pub can_merge_anyway: bool,
 }
 
 pub fn extract_merge_blocker(error_body: &Value) -> Option<MergeBlockerInfo> {
@@ -62,6 +65,8 @@ pub fn describe_merge_blocker<'a>(
         can_retry: true,
         can_dismiss: true,
         can_approve_missing_worktree: false,
+        can_fix_checks: false,
+        can_merge_anyway: false,
     };
 
     match blocker.code {
@@ -136,7 +141,44 @@ pub fn describe_merge_blocker<'a>(
             hint: Some(format!("Reconcile local '{base}' with 'origin/{base}' (for example, git pull --rebase origin {base}), then click Retry. Roger never force-pushes.")),
             ..view
         },
+        MergeBlockerCode::ChecksFailed => MergeBlockerView {
+            tone: MergeBlockerTone::Danger,
+            title: blocker
+                .checks
+                .as_ref()
+                .map_or("Tests failed".into(), failed_checks_title),
+            detail: "Nothing was merged.".into(),
+            hint: Some("Fix & merge has the agent fix the tests, then runs them again and merges if they pass.".into()),
+            can_fix_checks: true,
+            can_merge_anyway: true,
+            ..view
+        },
+        MergeBlockerCode::ChecksUnavailable => MergeBlockerView {
+            title: "Tests could not run".into(),
+            detail: blocker
+                .checks
+                .as_ref()
+                .and_then(|check| non_empty(check.reason.as_deref()))
+                .unwrap_or(&blocker.summary)
+                .to_owned(),
+            can_merge_anyway: true,
+            ..view
+        },
         MergeBlockerCode::Unknown => view,
+    }
+}
+
+fn failed_checks_title(check: &MergeCheck) -> String {
+    let suites: BTreeSet<&str> = check
+        .failed_tests
+        .iter()
+        .filter_map(|name| name.split_whitespace().next())
+        .collect();
+    let total = check.failed_total.max(check.failed_tests.len());
+    match suites.first() {
+        None => "Tests failed".into(),
+        Some(suite) if suites.len() == 1 => format!("Tests failed: {total} in {suite}"),
+        Some(_) => format!("Tests failed: {total} in {} crates", suites.len()),
     }
 }
 
@@ -152,6 +194,16 @@ pub fn format_merge_success_toast(
     if res.merging {
         return success(format!(
             "Merging “{task_title}” into {fallback_base_branch}…"
+        ));
+    }
+    if res.queued && testing_before_merge(&res.task).is_some() {
+        return success(format!(
+            "Testing “{task_title}” before merging into {fallback_base_branch}"
+        ));
+    }
+    if res.task.merge_queued && res.task.status.is_live() && fixing_checks(&res.task) {
+        return success(format!(
+            "Fixing tests in “{task_title}”, then merging into {fallback_base_branch}"
         ));
     }
     if res.queued {
@@ -183,6 +235,12 @@ pub fn format_merge_success_toast(
         Some(problem) => ToastNotice::new(ToastVariant::Error, problem).lasting(WARNING_TOAST_MS),
         None => success(describe_merge(task_title, merge)),
     }
+}
+
+fn fixing_checks(task: &OrchTask) -> bool {
+    task.merge_check
+        .as_ref()
+        .is_some_and(|check| check.state == MergeCheckState::Failed && check.fix_attempts > 0)
 }
 
 fn set(value: &Option<String>) -> Option<&str> {

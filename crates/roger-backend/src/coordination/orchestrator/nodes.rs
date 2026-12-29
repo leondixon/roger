@@ -6338,6 +6338,7 @@ mod tests {
             auto_resumed_at: None,
             auto_resume_count: 0,
             merge_blocker: None,
+            merge_check: None,
             conflict_resolution: None,
             autofix_link: None,
             queue_reason: None,

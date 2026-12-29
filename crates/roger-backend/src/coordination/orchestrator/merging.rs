@@ -4,6 +4,7 @@ use super::checkout_queue::{
     resolve_task_repo_default_branch, resolve_task_repo_name, resolve_task_repo_path,
 };
 use super::media_snapshot;
+use super::merge_gate::{self, Gate};
 use super::runner::{resolve_task_workspace, spawn_resolution_turn};
 use super::settle::status_without_merge;
 use super::sleep::stop_thread_processes;
@@ -251,6 +252,7 @@ pub(super) enum MergeTaskStrategy {
     CommitWipAndMerge,
     RebaseInThread,
     RetryPush,
+    FixChecks,
 }
 
 
@@ -270,6 +272,8 @@ pub(super) struct MergeTaskBody {
     /// Stop a `testing` thread's final checks and merge at once.
     #[serde(default)]
     pub(super) ship_now: bool,
+    #[serde(default)]
+    pub(super) override_checks: bool,
 }
 
 
@@ -820,15 +824,89 @@ pub(crate) async fn reconcile_interrupted_merges(state: AppState) -> usize {
 }
 
 
-/// Returns the thread when its merge met new conflicts that the worker should resolve by itself.
-async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<ConflictRetry> {
+enum Attempt {
+    Done(Option<Box<MergeRetry>>),
+    NeedsNewTests,
+}
+
+enum MergeRetry {
+    Conflict(ConflictRetry),
+    FixTests { task: OrchTask, attempt: u32, blocker: MergeBlockerInfo },
+}
+
+async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<MergeRetry> {
+    for _ in 0..merge_gate::MAX_GATE_ROUNDS {
+        let gate = merge_gate::clear_to_merge(state, task_id).await;
+        let task = store::get_task(&state.db, task_id).ok().flatten()?;
+        match gate {
+            Gate::Clear => {}
+            Gate::Stopped => return None,
+            Gate::Refused(message) => {
+                clear_queued_merge_and_emit_blocked(state, &task, message, None).await;
+                return None;
+            }
+            Gate::Conflict(blocker) => {
+                let message = blocker.summary.clone();
+                return retry_or_block(state, task, message, blocker).await;
+            }
+            Gate::Held(blocker) => {
+                let tried = task.merge_check.as_ref().map_or(0, |c| c.fix_attempts);
+                if blocker.code == MergeBlockerCode::ChecksFailed
+                    && (1..merge_gate::MAX_FIX_ATTEMPTS).contains(&tried)
+                {
+                    return Some(MergeRetry::FixTests { task, attempt: tried + 1, blocker });
+                }
+                let message = blocker.summary.clone();
+                clear_queued_merge_and_emit_blocked(state, &task, message, Some(blocker)).await;
+                return None;
+            }
+        }
+        match merge_queued_task(state, task_id).await {
+            Attempt::Done(retry) => return retry.map(|retry| *retry),
+            Attempt::NeedsNewTests => {}
+        }
+    }
+    let task = store::get_task(&state.db, task_id).ok().flatten()?;
+    let base = resolve_task_base_branch_hint(state, &task).unwrap_or_else(|| "main".to_string());
+    let blocker = merge_gate::moving_base_blocker(state, &task, &base);
+    clear_queued_merge_and_emit_blocked(state, &task, blocker.summary.clone(), Some(blocker)).await;
+    None
+}
+
+
+async fn retry_or_block(
+    state: &AppState,
+    task: OrchTask,
+    message: String,
+    blocker: MergeBlockerInfo,
+) -> Option<MergeRetry> {
+    let retry = task.conflict_resolution.clone().filter(|r| {
+        r.mode == AfterResolve::Merge
+            && r.attempts < MAX_RESOLUTION_ATTEMPTS
+            && blocker.code == MergeBlockerCode::MergeConflict
+            && !blocker.files.is_empty()
+    });
+    if let Some(resolution) = retry {
+        return Some(MergeRetry::Conflict(ConflictRetry {
+            task,
+            resolution,
+            message,
+            blocker,
+        }));
+    }
+    clear_queued_merge_and_emit_blocked(state, &task, message, Some(blocker)).await;
+    None
+}
+
+
+async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
     let Some(initial_task) = store::get_task(&state.db, task_id).ok().flatten() else {
         state.orchestrator.clear_queued_merge_state(task_id).await;
-        return None;
+        return Attempt::Done(None);
     };
     if !initial_task.merge_queued {
         state.orchestrator.clear_queued_merge_state(task_id).await;
-        return None;
+        return Attempt::Done(None);
     }
     let Some(repo_dir) = resolve_task_primary_repo_dir(state, &initial_task) else {
         clear_queued_merge_and_emit_blocked(
@@ -838,7 +916,7 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
             None,
         )
         .await;
-        return None;
+        return Attempt::Done(None);
     };
 
     let repo_key = canonical_repo_lock_key(&repo_dir);
@@ -849,17 +927,17 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
     let Some(task) = store::get_task(&state.db, task_id).ok().flatten() else {
         drop(merge_guard);
         state.orchestrator.clear_queued_merge_state(task_id).await;
-        return None;
+        return Attempt::Done(None);
     };
     if !task.merge_queued {
         drop(merge_guard);
         state.orchestrator.clear_queued_merge_state(task_id).await;
-        return None;
+        return Attempt::Done(None);
     }
     if state.orchestrator.is_task_active(&task.id).await {
         // Task became active again while waiting for lock; turn completion will re-trigger if still queued.
         drop(merge_guard);
-        return None;
+        return Attempt::Done(None);
     }
     let has_pending_decision =
         store::count_pending_decisions_for_task(&state.db, &task.id).unwrap_or(0) > 0;
@@ -877,7 +955,7 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
     {
         drop(merge_guard);
         let _ = cancel_queued_merge_impl(state, &task.id).await;
-        return None;
+        return Attempt::Done(None);
     }
 
     let Some(wt_branch) = task
@@ -895,7 +973,7 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
             None,
         )
         .await;
-        return None;
+        return Attempt::Done(None);
     };
     let wt_path_str = match task
         .worktree_path
@@ -910,13 +988,13 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
         None => {
             drop(merge_guard);
             let _ = cancel_queued_merge_impl(state, &task.id).await;
-            return None;
+            return Attempt::Done(None);
         }
     };
 
     if !state.orchestrator.try_claim_active_merge(&task.id).await {
         drop(merge_guard);
-        return None;
+        return Attempt::Done(None);
     }
     // A turn may have registered, or the queue been cancelled, before the claim was taken.
     let turn_started = state.orchestrator.is_task_active(&task.id).await;
@@ -927,7 +1005,7 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
     let Some(task) = claimed else {
         state.orchestrator.release_active_merge(&task.id).await;
         drop(merge_guard);
-        return None;
+        return Attempt::Done(None);
     };
 
     // Persist merge intent before touching git so startup reconciliation can finish cleanup
@@ -951,11 +1029,6 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
 
     let base_hint = resolve_task_base_branch_hint(state, &task);
     let git_strategy = parse_queued_merge_strategy(task.merge_queued_strategy.as_deref());
-    let wip_commit_message = state
-        .orchestrator
-        .take_queued_merge_wip_message(&task.id)
-        .await;
-
     let auto_push_to_origin = resolve_task_auto_push_on_merge(state, &task);
     media_snapshot::refresh(&state.db, &task.id);
     let merge_wt_path = match prepare_merge_worktree(state, &task, &repo_dir, &wt_path_str, &wt_branch).await {
@@ -964,9 +1037,27 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
             state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
             clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
-            return None;
+            return Attempt::Done(None);
         }
     };
+    if !merge_gate::still_clear(state, &task).await {
+        state.orchestrator.release_active_merge(&task.id).await;
+        drop(merge_guard);
+        let waiting = UpdateOrchTaskParams {
+            merge_in_progress: Some(false),
+            ..Default::default()
+        };
+        if let Ok(Some(task)) = store::update_task(&state.db, &task.id, waiting) {
+            state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskUpdated { task });
+        }
+        return Attempt::NeedsNewTests;
+    }
+    let wip_commit_message = state
+        .orchestrator
+        .take_queued_merge_wip_message(&task.id)
+        .await;
     let merge_res = git_diff::merge_worktree_to_base_with_options(
         &repo_dir,
         &state.db.worktrees_dir,
@@ -991,21 +1082,8 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
         Err(MergeWorktreeError::Conflict { message, blocker }) => {
             state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
-            let retry = task.conflict_resolution.clone().filter(|r| {
-                r.mode == AfterResolve::Merge
-                    && r.attempts < MAX_RESOLUTION_ATTEMPTS
-                    && blocker.code == MergeBlockerCode::MergeConflict
-                    && !blocker.files.is_empty()
-            });
-            if let Some(resolution) = retry {
-                return Some(ConflictRetry {
-                    task,
-                    resolution,
-                    message,
-                    blocker,
-                });
-            }
-            clear_queued_merge_and_emit_blocked(state, &task, message, Some(blocker)).await;
+            let retry = retry_or_block(state, task, message, blocker).await;
+            return Attempt::Done(retry.map(Box::new));
         }
         Err(MergeWorktreeError::BadRequest(msg) | MergeWorktreeError::Internal(msg)) => {
             state.orchestrator.release_active_merge(&task.id).await;
@@ -1013,7 +1091,7 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
             clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
         }
     }
-    None
+    Attempt::Done(None)
 }
 
 
@@ -1139,6 +1217,22 @@ pub(super) fn retry_conflict_resolution(
 }
 
 
+fn retry_test_fix(
+    state: &AppState,
+    task: OrchTask,
+    attempt: u32,
+    blocker: MergeBlockerInfo,
+) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    Box::pin(async move {
+        if let Err(e) = merge_gate::start_fix(state, &task, attempt).await {
+            eprintln!("[orchestrator] could not fix the tests of {}: {e}", task.id);
+            let message = blocker.summary.clone();
+            clear_queued_merge_and_emit_blocked(state, &task, message, Some(blocker)).await;
+        }
+    })
+}
+
+
 pub(crate) async fn resolve_task_merge_base(state: &AppState, task: &OrchTask, repo_dir: &FsPath) -> String {
     match resolve_task_base_branch_hint(state, task) {
         Some(base) => base,
@@ -1235,8 +1329,12 @@ pub(crate) async fn maybe_run_queued_merge(state: AppState, task_id: String) {
             .release_queued_merge_runner(&task_id)
             .await;
         // Only now: a quick turn queues its own merge, which needs the runner released.
-        if let Some(retry) = retry {
-            retry_conflict_resolution(&state, retry).await;
+        match retry {
+            Some(MergeRetry::Conflict(retry)) => retry_conflict_resolution(&state, retry).await,
+            Some(MergeRetry::FixTests { task, attempt, blocker }) => {
+                retry_test_fix(&state, task, attempt, blocker).await;
+            }
+            None => {}
         }
     });
 }

@@ -1,7 +1,7 @@
 use crate::common::double_option;
 use crate::routing::RoutingSlot;
 use crate::{
-    Attachment, ConflictResolution, MergeBlockerInfo, OrchArtifact, OrchDecision,
+    Attachment, ConflictResolution, MergeBlockerInfo, MergeCheck, OrchArtifact, OrchDecision,
     OrchTaskMergeResult, RunCommandSpec, ToolCallRecord,
 };
 use serde::{Deserialize, Serialize};
@@ -252,6 +252,8 @@ pub struct OrchTask {
     pub auto_resume_count: i64,
     #[serde(default)]
     pub merge_blocker: Option<MergeBlockerInfo>,
+    #[serde(default)]
+    pub merge_check: Option<MergeCheck>,
     #[serde(default)]
     pub conflict_resolution: Option<ConflictResolution>,
     #[serde(default)]

@@ -14,6 +14,6 @@ pub mod review_ranking;
 pub mod terminal;
 
 pub use roger_workspace::{
-    attachments, cargo_seed, change_guide, file_range, git_diff, repo_index, review_hunks,
-    run_targets,
+    affected_tests, attachments, cargo_seed, change_guide, file_range, git_diff, repo_index,
+    review_hunks, run_targets,
 };

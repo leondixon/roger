@@ -2,6 +2,7 @@ use super::{blocker_err_resp, err_resp};
 use super::super::blockers;
 use super::super::bus::has_remaining_pending_gates;
 use super::super::media_snapshot;
+use super::super::merge_gate;
 use super::super::merging::{
     cancel_queued_merge_impl, canonical_repo_lock_key, clear_queued_merge_and_emit_blocked,
     finalize_merged_task, find_current_merge_blocker, maybe_run_queued_merge,
@@ -32,6 +33,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::future::Future;
 use std::path::{Path as FsPath, PathBuf};
 
 #[derive(Debug, Default, Deserialize)]
@@ -143,6 +145,15 @@ async fn queue_merge(
 }
 
 
+// why: a client that disconnects drops its handler, and must not take a started merge with it.
+async fn detached(work: impl Future<Output = Response> + Send + 'static) -> Response {
+    match tokio::spawn(work).await {
+        Ok(resp) => resp,
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("Merge failed: {e}")),
+    }
+}
+
+
 /// Merges the thread's worktree now, or queues it behind another merge in the same repository.
 async fn merge_now(
     state: AppState,
@@ -154,6 +165,16 @@ async fn merge_now(
     wip_commit_message: Option<String>,
 ) -> Response {
     let id = task.id.clone();
+    if merge_gate::is_gated(&state, &task).await {
+        let status = Some(OrchTaskStatus::Shipping);
+        return match queue_merge(&state, &id, strategy, wip_commit_message, status).await {
+            Ok(queued) => {
+                maybe_run_queued_merge(state, id).await;
+                queued_resp(queued)
+            }
+            Err(resp) => resp,
+        };
+    }
     let base_hint = resolve_task_base_branch_hint(&state, &task);
 
     // Serialize merges per repository so parallel threads never collide on `.git/index.lock`.
@@ -1105,6 +1126,7 @@ pub(super) async fn api_merge_task(
                     files: vec![],
                     total_files: 0,
                     suggested_strategies: vec![],
+                    checks: None,
                 },
             );
         }
@@ -1141,6 +1163,7 @@ pub(super) async fn api_merge_task(
                         files: vec![],
                         total_files: 0,
                         suggested_strategies: vec![],
+                        checks: None,
                     },
                 );
             }
@@ -1210,11 +1233,27 @@ pub(super) async fn api_merge_task(
         };
     }
 
+    if merge_body.strategy == MergeTaskStrategy::FixChecks {
+        if state.orchestrator.is_task_busy(&id).await {
+            return still_working_resp();
+        }
+        return detached(async move {
+            match merge_gate::start_fix(&state, &task, 1).await {
+                Ok(updated) => Json(json!({ "queued": true, "task": updated, "merge": null }))
+                    .into_response(),
+                Err(e) => err_resp(StatusCode::CONFLICT, e),
+            }
+        })
+        .await;
+    }
+
     let git_strategy = match merge_body.strategy {
         MergeTaskStrategy::Default => MergeStrategy::Default,
         MergeTaskStrategy::StashAndMerge => MergeStrategy::StashAndMerge,
         MergeTaskStrategy::CommitWipAndMerge => MergeStrategy::CommitWipAndMerge,
-        MergeTaskStrategy::RebaseInThread | MergeTaskStrategy::RetryPush => unreachable!(),
+        MergeTaskStrategy::RebaseInThread
+        | MergeTaskStrategy::RetryPush
+        | MergeTaskStrategy::FixChecks => unreachable!(),
     };
 
     // Never queue or execute a merge while the thread is paused on a decision/permission/approval.
@@ -1297,15 +1336,26 @@ pub(super) async fn api_merge_task(
         return queued_resp(updated);
     }
 
-    merge_now(
-        state,
-        task,
-        repo_dir,
-        PathBuf::from(wt_path_str),
-        wt_branch,
-        git_strategy,
-        merge_body.wip_commit_message,
-    )
+    detached(async move {
+        let task = if merge_body.override_checks {
+            match merge_gate::override_check(&state, &task).await {
+                Ok(task) => task,
+                Err(e) => return err_resp(StatusCode::CONFLICT, e),
+            }
+        } else {
+            task
+        };
+        merge_now(
+            state,
+            task,
+            repo_dir,
+            PathBuf::from(wt_path_str),
+            wt_branch,
+            git_strategy,
+            merge_body.wip_commit_message,
+        )
+        .await
+    })
     .await
 }
 
