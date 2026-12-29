@@ -1,4 +1,6 @@
 use super::bus::LoopCheckAbortReason;
+use super::merging::resolve_task_merge_base;
+use super::remote_exec;
 use super::runner::{resolve_task_workspace, COMPUTE_PAUSE_RESUME_PROMPT};
 use super::settle;
 use super::store::{self, CreateOrchDecisionParams, QueuedStart, UpdateOrchTaskParams};
@@ -13,6 +15,8 @@ use crate::app::AppState;
 use crate::models::Attachment;
 use crate::runtime::build_slots;
 use crate::runtime::process_tree::{self, ProcessSnapshot};
+use crate::worker::protocol::WorkerExecState;
+use crate::workspace::git_diff;
 use axum::http::StatusCode;
 use ring::digest;
 use serde_json::{json, Value};
@@ -470,6 +474,15 @@ async fn run_shell_verify(
     let settings = state.db.get_settings().unwrap_or_default();
     let workspace = resolve_task_base_dir(state, task)
         .unwrap_or_else(|| resolve_task_workspace(state, task, &settings));
+    let is_project_work = task.project_id.as_deref().is_some_and(|id| !id.trim().is_empty());
+    if settings.local_no_project_work && is_project_work {
+        return tokio::select! {
+            outcome = run_worker_verify(state, task, &workspace, iteration, command, timeout_secs) => outcome,
+            abort = &mut cancel_rx => {
+                ShellVerifyOutcome::Aborted(abort.unwrap_or(LoopCheckAbortReason::UserStopped))
+            }
+        };
+    }
 
     let mut cmd = shell_command(command, &workspace, &task.id);
 
@@ -594,6 +607,80 @@ async fn run_shell_verify(
             })
         }
     }
+}
+
+async fn run_worker_verify(
+    state: &AppState,
+    task: &OrchTask,
+    workspace: &std::path::Path,
+    iteration: u32,
+    command: &str,
+    timeout_secs: u64,
+) -> ShellVerifyOutcome {
+    let started = Instant::now();
+    let checking = store::get_task(&state.db, &task.id)
+        .ok()
+        .flatten()
+        .and_then(|task| task.current_activity);
+    let mut note = |waiting: Option<String>| {
+        let patch = UpdateOrchTaskParams {
+            current_activity: Some(waiting.or_else(|| checking.clone())),
+            ..Default::default()
+        };
+        if let Ok(Some(task)) = store::update_task(&state.db, &task.id, patch) {
+            state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskUpdated { task });
+        }
+    };
+    let status = async {
+        let head = remote_exec::snapshot_head(workspace).await?;
+        let base = resolve_task_merge_base(state, task, workspace).await;
+        let mut job = remote_exec::Job::new(
+            state,
+            task,
+            workspace,
+            head,
+            command.to_string(),
+            Duration::from_secs(timeout_secs),
+        );
+        job.base_sha = git_diff::resolve_commit(workspace, &base).await.ok();
+        remote_exec::run(state, &job, &mut note, "Waiting for a worker to run the check").await
+    }
+    .await;
+
+    let (passed, exit_code, timed_out, raw_output) = match status {
+        Ok(status) if status.state == WorkerExecState::TimedOut => {
+            let mut output = status.output;
+            if !output.is_empty() && !output.ends_with('\n') {
+                output.push('\n');
+            }
+            output.push_str(&format!("[loop check timed out after {timeout_secs}s]"));
+            (false, None, true, output)
+        }
+        Ok(status) => (
+            status.exit_code == Some(0),
+            status.exit_code,
+            false,
+            status.output,
+        ),
+        Err(e) => (
+            false,
+            None,
+            false,
+            format!("Could not run the check on a worker: {e}"),
+        ),
+    };
+    ShellVerifyOutcome::Completed(OrchLoopCheckResult {
+        iteration,
+        passed,
+        exit_code,
+        timed_out,
+        duration_ms: started.elapsed().as_millis() as u64,
+        output_tail: truncate_output_tail(&raw_output, MAX_OUTPUT_TAIL_BYTES),
+        fingerprint: (!passed).then(|| fingerprint_failure(exit_code, &raw_output)),
+        checked_at: store::now_rfc3339(),
+    })
 }
 
 fn take_queued_user_notes(state: &AppState, task_id: &str) -> (Option<String>, Vec<Attachment>) {
@@ -2074,6 +2161,52 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_hub_with_no_project_work_verifies_on_a_worker() {
+        use crate::coordination::orchestrator::lifecycle_tests::fixture;
+        use crate::coordination::orchestrator::merge_gate_tests::{
+            pair, run_no_project_work, FakeWorker,
+        };
+
+        let f = fixture().await;
+        let (worker, url) = FakeWorker::start(&f).await;
+        pair(&f.state, &url);
+        run_no_project_work(&f.state);
+        let (task, dir) = f.thread("verified remotely", None).await;
+        std::fs::write(dir.join("uncommitted.txt"), "only on the hub\n").unwrap();
+
+        let (_tx, rx) = oneshot::channel();
+        let command = "cat uncommitted.txt && exit 3";
+        match run_shell_verify(&f.state, &task, 1, command, 30, rx).await {
+            ShellVerifyOutcome::Completed(result) => {
+                assert_eq!(result.exit_code, Some(3), "{result:?}");
+                assert!(result.output_tail.contains("only on the hub"), "{result:?}");
+            }
+            ShellVerifyOutcome::Aborted(reason) => panic!("aborted: {reason:?}"),
+        }
+        assert_eq!(worker.exec_count(), 1);
+
+        let (tx, rx) = oneshot::channel();
+        let stop = async {
+            while worker.exec_count() < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tx.send(LoopCheckAbortReason::UserStopped).unwrap();
+        };
+        let (outcome, ()) = tokio::join!(
+            run_shell_verify(&f.state, &task, 2, "sleep 30", 60, rx),
+            stop
+        );
+        assert!(matches!(outcome, ShellVerifyOutcome::Aborted(_)));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while worker.deleted.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the worker should be told to stop");
     }
 
     #[tokio::test]
