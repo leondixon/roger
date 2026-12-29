@@ -2,7 +2,7 @@ use crate::logic::threads::test_results::{
     normalize_check_command, ParsedTestResults, TestResultsFormat,
 };
 use roger_protocol::{
-    LoopMode, LoopPhase, LoopStopReason, OrchLoopCheckResult, OrchLoopConfig, OrchLoopState,
+    LoopMode, LoopPhase, LoopStopReason, MergeCheckState, OrchLoopCheckResult, OrchLoopConfig, OrchLoopState,
     OrchTask, OrchTaskStatus, TaskTestRun,
 };
 
@@ -41,6 +41,18 @@ pub fn review_checks(task: &OrchTask, run: Option<&TaskTestRun>) -> Vec<ReviewCh
     }
     if let Some(run) = run {
         items.push(test_run_item(run));
+    }
+    let check = task.merge_check.as_ref();
+    if task.merged_at.is_some() && check.is_some_and(|c| c.state == MergeCheckState::Overridden) {
+        items.push(ReviewCheckItem {
+            id: "merge-override".to_string(),
+            label: "Merged".to_string(),
+            detail: "without passing tests".to_string(),
+            tooltip: "You merged this thread although its tests did not pass — click to view Activity"
+                .to_string(),
+            tone: ReviewCheckTone::Warning,
+            target: ReviewCheckTarget::Activity,
+        });
     }
     if items.is_empty() && task.status == OrchTaskStatus::Testing {
         items.push(ReviewCheckItem {

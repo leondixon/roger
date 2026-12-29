@@ -9,6 +9,7 @@ pub enum MergeStrategy {
     CommitWipAndMerge,
     RebaseInThread,
     RetryPush,
+    FixChecks,
     #[serde(other)]
     Unknown,
 }
@@ -25,6 +26,8 @@ pub enum MergeBlockerCode {
     TaskRunning,
     RemoteDiverged,
     ResolutionIncomplete,
+    ChecksFailed,
+    ChecksUnavailable,
     #[serde(other)]
     Unknown,
 }
@@ -57,6 +60,47 @@ pub struct MergeBlockerInfo {
     pub total_files: usize,
     #[serde(default)]
     pub suggested_strategies: Vec<MergeStrategy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<MergeCheck>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeCheckState {
+    #[default]
+    Running,
+    Passed,
+    Failed,
+    Unavailable,
+    Overridden,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct MergeCheck {
+    #[serde(default)]
+    pub state: MergeCheckState,
+    #[serde(default)]
+    pub head_sha: String,
+    #[serde(default)]
+    pub base_sha: String,
+    #[serde(default)]
+    pub crates: Vec<String>,
+    #[serde(default)]
+    pub failed_tests: Vec<String>,
+    #[serde(default)]
+    pub failed_total: usize,
+    #[serde(default)]
+    pub output_tail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub fix_attempts: u32,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -135,6 +179,8 @@ pub struct MergeTaskBody {
     pub cancel: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ship_now: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_checks: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

@@ -11,6 +11,7 @@ use roger_kit::{badge, label, paragraph, scroll_area, ButtonVariant, Tone};
 use roger_layout::{Align, Element, ElementKind, Justify, LayoutStyle};
 use roger_protocol::{Attachment, OrchQueuedMessage, OrchTask, OrchTaskStatus};
 use roger_state::features::inspector::{queued_edit_draft, QUEUED_EDIT_FIELD};
+use roger_state::logic::threads::threads_hud::testing_before_merge;
 
 pub(crate) fn style_followup_stop(el: &mut Element, stop_id: &str, hovered: bool, danger: Color) {
     if el.test_id.as_deref() == Some(stop_id) {
@@ -272,10 +273,14 @@ fn queued_icon_button(
         .child(Element::icon(icon, fg, 12.0))
 }
 
-fn queued_header(status: OrchTaskStatus, count: usize) -> &'static str {
-    match status {
+fn queued_header(task: &OrchTask) -> &'static str {
+    let count = task.queued_messages.len();
+    match task.status {
         OrchTaskStatus::Running if count > 1 => "Queued · sends together when turn finishes",
         OrchTaskStatus::Running => "Queued · sends when turn finishes",
+        OrchTaskStatus::Shipping if testing_before_merge(task).is_some() => {
+            "Queued · testing before merge"
+        }
         OrchTaskStatus::Shipping => "Queued · merging",
         OrchTaskStatus::NeedsDecision | OrchTaskStatus::NeedsApproval => {
             "Queued · waiting on decision"
@@ -290,7 +295,7 @@ fn queued_header(status: OrchTaskStatus, count: usize) -> &'static str {
 fn queued_tray(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
     let messages = &task.queued_messages;
-    let header = queued_header(task.status, messages.len());
+    let header = queued_header(task);
     let parked = !matches!(
         task.status,
         OrchTaskStatus::Running | OrchTaskStatus::Shipping

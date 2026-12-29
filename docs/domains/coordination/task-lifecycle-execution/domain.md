@@ -4,11 +4,20 @@ Part of [Coordination](../domain.md). Global maps: [domain.md](../../../domain.m
 
 ## Owning Paths
 
-`orchestrator/{spawn,runner,task_lifecycle,settle,merging,restart_resume,sleep,worktree_gc,test_runner,origin_sync,outcome_text,status_refs,workspace_files}.rs`, `work.rs`
+`orchestrator/{spawn,runner,task_lifecycle,settle,merging,merge_gate,restart_resume,sleep,worktree_gc,test_runner,origin_sync,outcome_text,status_refs,workspace_files}.rs`, `work.rs`
 
 ## Core Types
 
 `SpawnTaskRequest`/`Outcome`/`Error`, `PromoteWorktreeResult`, `ClaimedThreads`, `OrphanWorktreeReport`, `TaskTestRunner`, `SafeFileError`, `extract_linear_keys`
+
+## Merge Gate
+
+A repo is gated when `.agents/roger/merge-gate.toml` exists on its base branch; other repos merge as before.
+
+- **Where:** `merging::run_queued_merge_inner` asks `merge_gate::clear_to_merge` before it takes the repo lock. Every merge route of a gated repo is queued through it.
+- **What runs:** `affected_tests` maps the changed files to crates and adds every crate that depends on them. The gate brings the base branch into the thread's branch, runs the rule file's `prepare` steps, then `cargo nextest run` for those crates only.
+- **What counts:** a pass is stored on the thread as `merge_check` and belongs to one branch commit. `still_clear` checks it again under the repo lock. If the base branch moved, the pass holds unless the new changes affect a tested crate.
+- **Held merges:** `checks_failed` and `checks_unavailable` blockers. The user can have the agent fix the tests (`fix_checks`), run them again, or merge anyway (`override_checks`), which is recorded as `overridden`.
 
 ## Events
 

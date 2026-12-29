@@ -723,6 +723,8 @@ pub enum MergeBlockerCode {
     RemoteDiverged,
     /// Conflict resolution stopped before the branch could be merged.
     ResolutionIncomplete,
+    ChecksFailed,
+    ChecksUnavailable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -749,6 +751,8 @@ pub struct MergeBlockerInfo {
     pub total_files: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggested_strategies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Box<roger_protocol::MergeCheck>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -950,6 +954,7 @@ pub fn merge_conflict_blocker(
         files: conflict_blocker_files(conflicts),
         total_files: conflicts.len(),
         suggested_strategies: vec!["rebase_in_thread".to_string()],
+        checks: None,
     }
 }
 
@@ -969,6 +974,7 @@ pub fn resolution_incomplete_blocker(
         files: conflict_blocker_files(conflicts),
         total_files: conflicts.len(),
         suggested_strategies: vec!["rebase_in_thread".to_string()],
+        checks: None,
     }
 }
 
@@ -1145,6 +1151,83 @@ pub async fn commit_all(worktree_dir: &Path, message: &str) -> Result<(), String
     }
     run_git(worktree_dir, &["add", "-A"]).await?;
     run_git_commit_or_merge(worktree_dir, &["commit", "--no-verify", "-m", message])
+        .await
+        .map(|_| ())
+}
+
+pub async fn resolve_commit(dir: &Path, rev: &str) -> Result<String, String> {
+    let spec = format!("{rev}^{{commit}}");
+    run_git(dir, &["rev-parse", "--verify", "--quiet", &spec])
+        .await
+        .map(|sha| sha.trim().to_string())
+        .map_err(|_| format!("'{rev}' does not name a commit"))
+}
+
+pub async fn read_file_at(dir: &Path, rev: &str, path: &str) -> Result<Option<String>, String> {
+    if run_git(dir, &["ls-tree", "--name-only", rev, "--", path])
+        .await?
+        .trim()
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    run_git(dir, &["show", &format!("{rev}:{path}")])
+        .await
+        .map(Some)
+}
+
+pub async fn files_changed_since_fork(
+    dir: &Path,
+    base: &str,
+    head: &str,
+) -> Result<Vec<String>, String> {
+    let range = format!("{base}...{head}");
+    let out = run_git(dir, &["diff", "--name-only", "--no-renames", "-z", &range]).await?;
+    Ok(out
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+pub async fn is_ancestor(dir: &Path, ancestor: &str, of: &str) -> bool {
+    run_git(dir, &["merge-base", "--is-ancestor", ancestor, of])
+        .await
+        .is_ok()
+}
+
+pub async fn unfinished_work(worktree_dir: &Path) -> Result<Option<String>, String> {
+    let status = run_git(worktree_dir, &["-c", "core.quotePath=false", "status", "--porcelain"])
+        .await
+        .map_err(|e| format!("Failed to check worktree status: {e}"))?;
+    Ok(unfinished_worktree_op(worktree_dir, &status).await)
+}
+
+pub fn thread_commit_subject(title: &str, branch: &str) -> String {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        format!("Changes from {branch}")
+    } else {
+        title.chars().take(120).collect()
+    }
+}
+
+pub async fn commit_pending(worktree_dir: &Path, subject: &str) -> Result<(), String> {
+    if !worktree_has_uncommitted_files(worktree_dir).await? {
+        return Ok(());
+    }
+    run_git_with_timeout(worktree_dir, &["add", "-A"], 15)
+        .await
+        .map_err(|e| format!("Failed to stage worktree changes: {e}"))?;
+    run_git_commit_or_merge(worktree_dir, &["commit", "-m", subject])
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("Failed to commit worktree changes: {e}"))
+}
+
+pub async fn add_detached_worktree(repo_dir: &Path, path: &Path, rev: &str) -> Result<(), String> {
+    let path = path.to_string_lossy();
+    run_git_with_timeout(repo_dir, &["worktree", "add", "--detach", &path, rev], 60)
         .await
         .map(|_| ())
 }
@@ -1490,6 +1573,7 @@ pub async fn merge_worktree_to_base_with_options(
                 files: vec![],
                 total_files: 0,
                 suggested_strategies: vec![],
+                checks: None,
             },
         });
     }
@@ -1608,6 +1692,7 @@ pub async fn merge_worktree_to_base_with_options(
                 files: vec![],
                 total_files: 0,
                 suggested_strategies: vec![],
+                checks: None,
             },
         });
     }
@@ -1634,6 +1719,7 @@ pub async fn merge_worktree_to_base_with_options(
                 files: primary_files,
                 total_files: primary_total,
                 suggested_strategies: vec![],
+                checks: None,
             },
         });
     }
@@ -1690,6 +1776,7 @@ pub async fn merge_worktree_to_base_with_options(
                         files: primary_files,
                         total_files: primary_total,
                         suggested_strategies: suggested,
+                        checks: None,
                     },
                 });
             }
@@ -1726,6 +1813,7 @@ pub async fn merge_worktree_to_base_with_options(
                             files: primary_files,
                             total_files: primary_total,
                             suggested_strategies: vec!["stash_and_merge".to_string()],
+                            checks: None,
                         },
                     });
                 }
@@ -1793,6 +1881,7 @@ pub async fn merge_worktree_to_base_with_options(
                     files: vec![],
                     total_files: 0,
                     suggested_strategies: vec![],
+                    checks: None,
                 },
             });
         }
@@ -1865,6 +1954,7 @@ pub async fn merge_worktree_to_base_with_options(
                         files: vec![],
                         total_files: 0,
                         suggested_strategies: vec![],
+                        checks: None,
                     },
                 });
             }
@@ -1872,15 +1962,7 @@ pub async fn merge_worktree_to_base_with_options(
     }
 
     // Auto-stage and commit any uncommitted/untracked edits inside the worktree.
-    let clean_title: String = commit_title
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let commit_subject = if clean_title.is_empty() {
-        format!("Changes from {wt_branch}")
-    } else {
-        clean_title.chars().take(120).collect()
-    };
+    let commit_subject = thread_commit_subject(commit_title, &wt_branch);
 
     let mut auto_committed = false;
     if !branch_only_merge {

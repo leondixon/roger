@@ -31,6 +31,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 pub const CLOSE_CANCEL_ID: &str = "review-close-cancel";
+pub const MERGE_ANYWAY_CANCEL_ID: &str = "review-merge-anyway-cancel";
 
 pub fn review_draft(task_id: &str) -> String {
     format!("review:{task_id}")
@@ -72,6 +73,7 @@ pub struct ReviewCard {
     // why: the backend says the thread is gone before it answers the delete.
     deleting_title: Option<String>,
     pub confirming_close: bool,
+    pub confirming_merge_anyway: bool,
     pub fixing_manually: bool,
     pub show_all_files: bool,
     pub show_raw_summary: bool,
@@ -380,6 +382,7 @@ impl AppState {
             let view = describe_merge_blocker(blocker, &facts.base_branch);
             let fixing = self.review_card(&id).is_some_and(|c| c.fixing_manually);
             match (view.can_resolve_conflicts, fixing) {
+                _ if view.can_fix_checks => merge(MergeChoice::FixChecks),
                 (true, true) => ReviewAction::CheckAgain(id.clone()),
                 (true, false) => merge(MergeChoice::ResolveAndMerge),
                 (false, _) if facts.mergeable => {
@@ -654,6 +657,17 @@ impl AppState {
                 };
                 return self.close_review(&task_id, ReviewBusy::CloseUnmerged, Some(body));
             }
+            ReviewAction::AskMergeAnyway(task_id) => {
+                self.card_mut(&task_id).confirming_merge_anyway = true;
+                return Some(BackendEffect::Ui(UiCommand::Focus {
+                    id: MERGE_ANYWAY_CANCEL_ID.to_string(),
+                }));
+            }
+            ReviewAction::CancelMergeAnyway(task_id) => {
+                if self.review_busy(&task_id).is_none() {
+                    self.card_mut(&task_id).confirming_merge_anyway = false;
+                }
+            }
             ReviewAction::Delete(task_id) => return self.delete_reviewed(&task_id),
             ReviewAction::Submit(task_id) => {
                 let read_only = self.review_facts(self.task_by_id(&task_id)?).read_only;
@@ -732,6 +746,10 @@ impl AppState {
             self.merge_demo_thread(task_id);
             self.set_info_toast(format!("Merged: {title}"));
             self.sync_task_to_selected_deck();
+            return None;
+        }
+        if choice == MergeChoice::MergeAnyway && !self.review_card(task_id)?.confirming_merge_anyway
+        {
             return None;
         }
         let body = merge_body(task, choice);
@@ -913,6 +931,7 @@ impl AppState {
         match (command, reply) {
             (TaskCommand::Merge { task_id, .. }, TaskReply::Merge(reply)) => {
                 self.take_busy(task_id, command);
+                self.card_mut(task_id).confirming_merge_anyway = false;
                 self.review_merged(task_id, reply);
             }
             (TaskCommand::Accept { task_id, .. }, TaskReply::Accept(reply)) => {
@@ -988,6 +1007,7 @@ impl AppState {
         match command {
             TaskCommand::Merge { task_id, .. } => {
                 self.take_busy(task_id, command);
+                self.card_mut(task_id).confirming_merge_anyway = false;
                 self.review_merge_failed(task_id, error);
                 true
             }
@@ -1246,5 +1266,10 @@ fn merge_body(task: &OrchTask, choice: MergeChoice) -> Option<MergeTaskBody> {
         MergeChoice::ResolveAndMerge => resolve(AfterResolve::Merge),
         MergeChoice::ResolveThenReview => resolve(AfterResolve::Review),
         MergeChoice::RetryPush => strategy(MergeStrategy::RetryPush),
+        MergeChoice::FixChecks => strategy(MergeStrategy::FixChecks),
+        MergeChoice::MergeAnyway => MergeTaskBody {
+            override_checks: Some(true),
+            ..MergeTaskBody::default()
+        },
     })
 }

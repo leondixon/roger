@@ -441,6 +441,7 @@ fn decision_chat_session_id_and_context_block() {
         auto_resumed_at: None,
         auto_resume_count: 0,
         merge_blocker: None,
+        merge_check: None,
         conflict_resolution: None,
         work_stage: "building".into(),
         parent_task_id: None,

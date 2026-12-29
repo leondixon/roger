@@ -428,6 +428,7 @@ fn worker_context_and_task_complete_guide_plain_english_outcome_notes() {
         auto_resumed_at: None,
         auto_resume_count: 0,
         merge_blocker: None,
+        merge_check: None,
         conflict_resolution: None,
         work_stage: "building".into(),
         parent_task_id: None,

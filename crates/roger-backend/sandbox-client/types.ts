@@ -236,6 +236,7 @@ export interface OrchTask {
   auto_resumed_at?: string | null;
   auto_resume_count?: number;
   merge_blocker?: MergeBlockerInfo | null;
+  merge_check?: MergeCheck | null;
   conflict_resolution?: ConflictResolution | null;
   /** Threads this one waits for. Kept once all have ended, until its next turn starts. */
   blocked_by?: OrchTaskBlocker[];
@@ -889,7 +890,8 @@ export type MergeStrategy =
   | 'stash_and_merge'
   | 'commit_wip_and_merge'
   | 'rebase_in_thread'
-  | 'retry_push';
+  | 'retry_push'
+  | 'fix_checks';
 
 export type MergeBlockerCode =
   | 'dirty_primary'
@@ -899,7 +901,25 @@ export type MergeBlockerCode =
   | 'worktree_missing'
   | 'task_running'
   | 'remote_diverged'
-  | 'resolution_incomplete';
+  | 'resolution_incomplete'
+  | 'checks_failed'
+  | 'checks_unavailable';
+
+export type MergeCheckState = 'running' | 'passed' | 'failed' | 'unavailable' | 'overridden';
+
+export interface MergeCheck {
+  state: MergeCheckState;
+  head_sha: string;
+  base_sha: string;
+  crates: string[];
+  failed_tests: string[];
+  failed_total: number;
+  output_tail: string;
+  reason?: string | null;
+  fix_attempts: number;
+  started_at: string;
+  finished_at?: string | null;
+}
 
 export interface MergeBlockerFile {
   path: string;
@@ -916,6 +936,7 @@ export interface MergeBlockerInfo {
   files?: MergeBlockerFile[];
   total_files?: number;
   suggested_strategies?: MergeStrategy[];
+  checks?: MergeCheck | null;
 }
 
 export type AfterResolve = 'merge' | 'review';
@@ -936,6 +957,7 @@ export interface MergeOrchestratorTaskRequest {
   conflict_files?: string[];
   cancel?: boolean;
   ship_now?: boolean;
+  override_checks?: boolean;
 }
 
 export interface AcceptOrchestratorTaskRequest {

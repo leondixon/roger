@@ -83,6 +83,7 @@ Click a robot to open its card. When you merge, the robot flies home.
 - Agents ask before they write to Linear or post to Slack. You can approve, edit or reject each one.
 - Linear, Slack and Anthropic keys are removed from the environment agents run in. Agents reach Linear and Slack through Roger.
 - Nothing reaches your main branch until you merge it.
+- A Rust repo can also ask for its tests to pass first. Add `.agents/roger/merge-gate.toml`, and Roger runs the tests a change affects before it merges.
 
 ## Get started
 

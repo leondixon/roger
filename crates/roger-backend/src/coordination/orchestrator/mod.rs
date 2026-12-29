@@ -16,6 +16,7 @@ pub mod home;
 pub mod linear_blockers;
 pub mod loop_runner;
 pub mod media_snapshot;
+mod merge_gate;
 pub(crate) mod merging;
 pub mod node_routing;
 pub mod nodes;
@@ -82,6 +83,8 @@ mod fallback_tests;
 mod handoff_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod merge_gate_tests;
 #[cfg(test)]
 mod pair_card_tests;
 #[cfg(test)]

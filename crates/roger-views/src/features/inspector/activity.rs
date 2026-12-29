@@ -9,7 +9,7 @@ use roger_core::{
 use roger_kit::{label, mono_line, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    AutofixLinkState, LoopMode, LoopPhase, LoopStopReason, OrchActivityStep, OrchActivitySummary,
+    AutofixLinkState, LoopMode, LoopPhase, LoopStopReason, MergeCheckState, OrchActivityStep, OrchActivitySummary,
     OrchAutofixLink, OrchTask, OrchTaskMessage, OrchTaskStatus, TaskCommand, ToolCallRecord,
 };
 use roger_state::logic::integrations::engine_setup::needs_setup;
@@ -20,6 +20,7 @@ use roger_state::logic::threads::restart_resume::is_resumed_after_restart;
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
 use roger_state::logic::threads::threads_hud::{
     can_cancel_merge, describe_task_loop_badge, is_compute_paused_task,
+    testing_before_merge,
 };
 
 const LIST: &str = "inspector-activity";
@@ -1453,6 +1454,7 @@ enum Notice {
     Ready,
     Parked,
     Resumed,
+    Overridden,
 }
 
 fn merge_notice(task: &OrchTask) -> Option<Notice> {
@@ -1477,6 +1479,13 @@ fn merge_notice(task: &OrchTask) -> Option<Notice> {
         Notice::Parked
     } else if is_resumed_after_restart(task) {
         Notice::Resumed
+    } else if task.merged_at.is_some()
+        && task
+            .merge_check
+            .as_ref()
+            .is_some_and(|check| check.state == MergeCheckState::Overridden)
+    {
+        Notice::Overridden
     } else {
         return None;
     })
@@ -1533,11 +1542,17 @@ fn merge_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             actions.extend(cancel_if_possible());
             notice_of(Tone::Accent, "Testing", &message, actions)
         }
-        Notice::Shipping => notice_of(
-            Tone::Accent,
-            "Shipping",
-            &format!("Waiting to merge into {base}…"),
-            cancel_if_possible(),
+        Notice::Shipping => {
+            let testing = testing_before_merge(task);
+            let title = if testing.is_some() { "Testing" } else { "Shipping" };
+            let message = testing.unwrap_or_else(|| format!("Waiting to merge into {base}…"));
+            notice_of(Tone::Accent, title, &message, cancel_if_possible())
+        }
+        Notice::Overridden => notice_of(
+            Tone::Warning,
+            "Merged without passing tests",
+            "You chose to merge although this thread's tests did not pass.",
+            Vec::new(),
         ),
         Notice::Conflicts => {
             let message = if cancellable {
