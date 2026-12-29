@@ -1,8 +1,8 @@
 use crate::features::composer::LAUNCHER_DRAFT;
 use crate::AppState;
 use roger_core::{
-    AppUpdateState, AppUpdateStatus, CaptureStatus, InspectorTab, NativeEvent, PerfSample,
-    QuickEntryStatus, UiAction, WebEvent, WebEventKind,
+    AppUpdateState, AppUpdateStatus, CaptureStatus, NativeEvent, PerfSample, QuickEntryStatus,
+    UiAction, WebEvent, WebEventKind,
 };
 use roger_protocol::{OrchEvent, OrchTask, ServerEvent};
 use serde::{Deserialize, Serialize};
@@ -136,10 +136,7 @@ impl AppState {
             });
         match card {
             Some(index) => Some(UiAction::SelectDeckIndex(index)),
-            None => task.map(|task| UiAction::OpenInspector {
-                task_id: task.id.clone(),
-                tab: InspectorTab::Activity,
-            }),
+            None => task.map(|task| UiAction::OpenThreadCard(task.id.clone())),
         }
     }
 

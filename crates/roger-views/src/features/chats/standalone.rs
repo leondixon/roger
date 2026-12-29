@@ -8,7 +8,7 @@ use crate::features::widgets::{icon_button, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, ChatPane, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind,
-    InspectorAction, InspectorTab, Role, ThemeMode, UiAction, UiCommand,
+    InspectorAction, Role, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{button, divider, label, spacer, ButtonVariant};
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
@@ -193,10 +193,7 @@ fn decision_strip(ctx: &RenderCtx<'_>) -> Option<Element> {
         "Open",
         ButtonVariant::Secondary,
         Some(IconKind::ArrowUpRight),
-        UiAction::OpenInspector {
-            task_id: task_id.to_string(),
-            tab: InspectorTab::Activity,
-        },
+        UiAction::OpenThreadCard(task_id.to_string()),
     );
     Some(
         Element::column(Role::Region)
@@ -331,10 +328,7 @@ fn context_strip(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Eleme
             title.clone(),
             format!("Open thread: {title}"),
             IconKind::MessageSquare,
-            UiAction::OpenInspector {
-                task_id: item.ref_id.clone(),
-                tab: InspectorTab::Activity,
-            },
+            UiAction::OpenThreadCard(item.ref_id.clone()),
         ));
     }
     let mut seen: Vec<&str> = Vec::new();

@@ -3,8 +3,8 @@ use crate::features::widgets::{banner, loading, small_button, text_line, wrapped
 use crate::main_view::RenderCtx;
 use roger_core::{
     BlockBreak, Border, Color, CursorKind, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
-    InspectorAction, InspectorTab, MdEvent, ResolvedTokens, RichText, Role, Selectable, SetupStep,
-    TextAlign, TextSpan, TextStyle, UiAction, Wave,
+    InspectorAction, MdEvent, ResolvedTokens, RichText, Role, Selectable, SetupStep, TextAlign,
+    TextSpan, TextStyle, UiAction, Wave,
 };
 use roger_kit::{label, mono_line, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -543,10 +543,7 @@ fn parent_line(ctx: &RenderCtx<'_>, parent: &OrchTask) -> Element {
         .with_test_id(id)
         .with_label(parent.title.clone())
         .with_style(LayoutStyle::row().shrink(0.0).align(Align::Center))
-        .with_action(UiAction::OpenInspector {
-            task_id: parent.id.clone(),
-            tab: InspectorTab::Activity,
-        })
+        .with_action(UiAction::OpenThreadCard(parent.id.clone()))
         .with_focusable(true)
         .with_focused(ctx.is_focused(id))
         .with_cursor(CursorKind::Pointer)

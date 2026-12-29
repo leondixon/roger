@@ -992,10 +992,7 @@ mod tests {
             .is_some());
         assert_eq!(
             insp_followup.action_for_test_id("inspector-source-chip-otask_research"),
-            Some(&UiAction::OpenInspector {
-                task_id: "otask_research".to_string(),
-                tab: roger_core::InspectorTab::Activity,
-            })
+            Some(&UiAction::OpenThreadCard("otask_research".to_string()))
         );
     }
 

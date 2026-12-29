@@ -416,7 +416,9 @@ fn the_palette_is_driven_from_the_keyboard() {
             {"op":"press_key","key":"enter"}
         ]"#,
     );
-    assert_eq!(harness.state().inspector_task_id.as_deref(), Some("a"));
+    assert_eq!(harness.state().inspector_task_id, None);
+    assert_eq!(harness.state().canvas_mode, roger_core::CanvasMode::Cards);
+    assert_eq!(harness.state().selected_task_id.as_deref(), Some("a"));
 }
 
 #[test]

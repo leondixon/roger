@@ -476,10 +476,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                     format!("From {source_ref}"),
                     ButtonVariant::Secondary,
                     None,
-                    UiAction::OpenInspector {
-                        task_id: source.clone(),
-                        tab: InspectorTab::Activity,
-                    },
+                    UiAction::OpenThreadCard(source.clone()),
                 )
                 .with_tooltip(format!("Open source thread {source_ref}")),
             );
@@ -540,10 +537,7 @@ pub fn switcher_menu(ctx: &RenderCtx<'_>, current: &OrchTask) -> Option<Element>
             MenuItem::new(
                 format!("insp-switch-{}", task.id),
                 format!("{prefix}{}", clip_title(&task.title)),
-                UiAction::OpenInspector {
-                    task_id: task.id.clone(),
-                    tab: InspectorTab::Activity,
-                },
+                UiAction::OpenThreadCard(task.id.clone()),
             )
             .checked(task.id == current.id)
         })
