@@ -428,6 +428,7 @@ impl WorkerPairCards {
                         routing_priority: None,
                         max_slots_override: None,
                         projects_root: clean_projects_root.clone(),
+                        no_project_work: None,
                     },
                 )
                 .await

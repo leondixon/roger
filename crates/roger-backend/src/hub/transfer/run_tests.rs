@@ -35,6 +35,7 @@ struct Sessions {
 struct FakeWorker {
     down: Arc<AtomicBool>,
     sessions: Sessions,
+    os: String,
 }
 
 async fn gate(State(worker): State<FakeWorker>, request: Request, next: Next) -> Response {
@@ -49,14 +50,19 @@ async fn gate(State(worker): State<FakeWorker>, request: Request, next: Next) ->
     next.run(request).await
 }
 
-async fn probe() -> Json<Value> {
+async fn probe(State(worker): State<FakeWorker>) -> Json<Value> {
+    let os = if worker.os.is_empty() {
+        "macos"
+    } else {
+        worker.os.as_str()
+    };
     Json(json!({
         "ok": true,
         "node_id": "n",
         "worker_version": env!("CARGO_PKG_VERSION"),
         "protocol_version": crate::worker::protocol::WORKER_PROTOCOL_VERSION,
         "hostname": "mini",
-        "os": "macos",
+        "os": os,
         "arch": "aarch64",
         "commit": crate::hub::build_commit(),
         "capabilities": { "agents": [{ "id": "claude", "available": true, "logged_in": true }] },
@@ -438,4 +444,222 @@ async fn a_failed_check_changes_nothing_and_names_the_fix() {
         .iter()
         .all(|s| s.state == TransferStepState::Waiting));
     world.assert_old_setup().await;
+}
+
+struct PiHost {
+    inner: Arc<FakeHost>,
+}
+
+impl crate::hub::transfer::host::HubHost for PiHost {
+    fn layout(&self) -> crate::hub::transfer::host::Layout {
+        self.inner.layout()
+    }
+
+    fn facts(&self, _https_port: u16) -> Result<crate::hub::transfer::host::MachineFacts, String> {
+        Ok(crate::hub::transfer::host::MachineFacts {
+            name: "Raspberry Pi 5".to_string(),
+            free_bytes: 32_000_000_000,
+            total_ram_bytes: 8_000_000_000,
+            available_ram_bytes: 5_000_000_000,
+            web_client: false,
+            tailscale_name: Some("pi5.test.ts.net".to_string()),
+            https_port_free: true,
+            funnel_off: true,
+            ..Default::default()
+        })
+    }
+
+    fn bind_address(&self) -> Result<(std::net::IpAddr, u16), String> {
+        self.inner.bind_address()
+    }
+
+    fn start_service(&self, config_path: &Path) -> Result<(), String> {
+        self.inner.start_service(config_path)
+    }
+
+    fn stop_service(&self, config_path: &Path) -> Result<(), String> {
+        self.inner.stop_service(config_path)
+    }
+
+    fn publish(&self, ip: std::net::IpAddr, port: u16, https_port: u16) -> Result<String, String> {
+        self.inner.publish(ip, port, https_port)
+    }
+
+    fn unpublish(&self, https_port: u16) -> Result<(), String> {
+        self.inner.unpublish(https_port)
+    }
+
+    fn remove_worker_service(&self) -> Result<(), String> {
+        self.inner.remove_worker_service()
+    }
+}
+
+async fn pi_world(no_project_work: bool) -> World {
+    let base = temp_base();
+    let host = fake_host(&base.join("pi5"));
+    host.web_client.store(false, Ordering::SeqCst);
+    let receiver = Receiver::new(Arc::new(PiHost {
+        inner: host.clone(),
+    }));
+    receiver.follow_projects_root(Arc::new(RwLock::new(base.join("projects"))));
+    receiver.set_ready_timeout(Duration::from_secs(20));
+    let mini = FakeWorker {
+        os: "linux".to_string(),
+        ..Default::default()
+    };
+    let other = FakeWorker::default();
+    let mini_url = serve_worker(mini.clone(), Some(receiver)).await;
+    let other_url = serve_worker(other.clone(), None).await;
+
+    let dir = base.join("macbook");
+    fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(&dir).unwrap();
+    let agents = AgentRegistry::open(&dir).unwrap();
+    let mut state = AppState::new_with_data_dir(db, agents, dir, 0);
+    state.hub_identity.name = "MacBook".to_string();
+    state.hub_transfer = Arc::new(TransferService::new(surroundings(None)));
+    drop(build_app(
+        state.clone(),
+        Arc::new("window-token".to_string()),
+    ));
+
+    let no_project_work_flag = if no_project_work { "1" } else { "0" };
+    for (id, name, url, npw) in [
+        (MINI, "Raspberry Pi 5", &mini_url, no_project_work_flag),
+        (OTHER, "Linux", &other_url, "0"),
+    ] {
+        state
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO worker_nodes(id,name,tailscale_url,token_secret_key,auto_sync_configs,no_project_work,created_at,updated_at)
+                     VALUES(?1,?2,?3,?4,0,?5,'2026','2026')",
+                    [id, name, url, &worker_token_secret_key(id), npw],
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        state
+            .mcp
+            .secrets()
+            .set(&worker_token_secret_key(id), WORKER_TOKEN)
+            .unwrap();
+    }
+    state
+        .mcp
+        .secrets()
+        .set(PROVIDER_KEY_NAME, PROVIDER_KEY)
+        .unwrap();
+    source::restore_settings(&state, true, false).unwrap();
+    state
+        .workers
+        .ensure_connection(state.clone(), OTHER.to_string())
+        .await;
+    until("this Mac drives the worker", || {
+        other.sessions.open.load(Ordering::SeqCst) == 1
+    })
+    .await;
+
+    let local_thread = thread(&state, "Local work", None);
+    let worker_thread = thread(&state, "Worker work", Some(OTHER));
+    World {
+        base,
+        host,
+        mini,
+        other,
+        state,
+        local_thread,
+        worker_thread,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn linux_pi_coordinator_check_passes_with_warnings() {
+    let world = pi_world(true).await;
+    let report = check(&world.state, MINI).await.unwrap();
+    assert!(report.passed(), "{report:?}");
+
+    let secret_check = report
+        .checks
+        .iter()
+        .find(|c| c.name == "Secret storage")
+        .expect("Secret storage check on Linux");
+    assert!(secret_check.ok);
+    assert!(report.checks.iter().all(|c| c.name != "Keychain"));
+
+    let phone_check = report
+        .checks
+        .iter()
+        .find(|c| c.name == "Phone app")
+        .expect("Phone app check");
+    assert!(phone_check.ok);
+    assert!(
+        phone_check
+            .detail
+            .contains("Not built on this Linux machine"),
+        "{phone_check:?}"
+    );
+
+    assert!(
+        report.warnings.iter().any(|w| w.contains("below 100 GB")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("project work is disabled")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("scripts/build-web.sh")),
+        "{:?}",
+        report.warnings
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn linux_pi_project_worker_check_fails_thresholds() {
+    let world = pi_world(false).await;
+    let report = check(&world.state, MINI).await.unwrap();
+    assert!(!report.passed(), "{report:?}");
+
+    let disk = report
+        .checks
+        .iter()
+        .find(|c| c.name == "Disk space")
+        .expect("Disk space check");
+    assert!(!disk.ok, "{disk:?}");
+
+    let mem = report
+        .checks
+        .iter()
+        .find(|c| c.name == "Memory")
+        .expect("Memory check");
+    assert!(!mem.ok, "{mem:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn linux_pi_coordinator_transfer_succeeds_without_web_client() {
+    let world = pi_world(true).await;
+    let done = world.run_until(TransferState::Done).await;
+    assert_eq!(done.failure, None, "{done:?}");
+    assert!(done
+        .steps
+        .iter()
+        .all(|s| s.state == TransferStepState::Done));
+    assert!(
+        done.warnings
+            .iter()
+            .all(|w| !w.contains("Pair your phones again")),
+        "{:?}",
+        done.warnings
+    );
+    assert!(world.hub().is_some(), "the new Pi hub runs");
+    assert!(connection(&world.state).unwrap().is_some());
 }

@@ -22,7 +22,8 @@ use crate::worker::protocol::{
     WorkerNodeRecord, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerProbeResponse,
     WorkerPushBranchReq, WorkerPushBranchResp, WorkerRefsResponse, WorkerRepoSyncReq,
     WorkerRepoSyncResp, WorkerSeedOriginReq, WorkerSetProjectsRootReq, WorkerSyncedSettings,
-    WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateFromGitResp, WorkerUpdateState,
+    WorkerTelemetry, WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateFromGitResp,
+    WorkerUpdateState,
     WorkerUpdateStatus, TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
 };
 use crate::worker::self_update;
@@ -76,6 +77,12 @@ const EXPORT_UNREACHABLE: &str = "Failed to export remote branch bundle";
 const WORKER_SECRET_PREFIX: &str = "worker/";
 const MCP_SECRET_PREFIX: &str = "mcp/";
 const B64_STANDARD: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+
+pub const PROJECT_WORKER_MIN_RAM_GB: f32 = 15.0;
+
+pub fn defaults_to_no_project_work(telemetry: &WorkerTelemetry) -> bool {
+    telemetry.ram_total_gb > 0.0 && telemetry.ram_total_gb < PROJECT_WORKER_MIN_RAM_GB
+}
 
 pub fn is_worker_offline_error(err: &str) -> bool {
     err.starts_with(WORKER_OFFLINE_ERR_PREFIX)
@@ -537,7 +544,7 @@ impl WorkerNodeManager {
             .list_worker_nodes()
             .unwrap_or_default()
             .into_iter()
-            .filter(|n| n.enabled)
+            .filter(|n| n.enabled && !n.no_project_work)
             .map(|n| n.id)
             .collect();
         let senders: Vec<mpsc::UnboundedSender<HubToWorkerFrame>> = {
@@ -2276,6 +2283,9 @@ impl WorkerNodeManager {
                 }
             }
         }
+        let no_project_work = req
+            .no_project_work
+            .unwrap_or_else(|| defaults_to_no_project_work(&probe.telemetry));
         let now = Utc::now().to_rfc3339();
         let rec = WorkerNodeRecord {
             id: node_id.clone(),
@@ -2283,6 +2293,7 @@ impl WorkerNodeManager {
             tailscale_url: normalized_url,
             token_secret_key: secret_key.clone(),
             enabled: true,
+            no_project_work,
             auto_sync_configs: req.auto_sync_configs,
             routing_priority: req.routing_priority.unwrap_or(100),
             max_slots_override: req.max_slots_override.map(|v| v.clamp(1, 32)),
@@ -3457,8 +3468,14 @@ impl WorkerNodeManager {
         let nodes = loaded_worker_nodes(state);
         let settings = state.db.get_settings().unwrap_or_default();
         let excluded_nodes = &settings.node_routing_excluded_nodes;
+        let has_project = task
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let local_blocked_for_project = has_project && settings.local_no_project_work;
         if task.is_turbo_lead() {
-            return local_only_placement(excluded_nodes);
+            return local_only_placement(excluded_nodes, local_blocked_for_project);
         }
         let target = placement_target(task, project, excluded_nodes);
         if target.eq_ignore_ascii_case("auto")
@@ -3471,7 +3488,7 @@ impl WorkerNodeManager {
                 !path.is_dir() || !has_origin_remote_sync(path)
             })
         {
-            return local_only_placement(excluded_nodes);
+            return local_only_placement(excluded_nodes, local_blocked_for_project);
         }
         let running_here = super::turbo::running_here(state);
         let snap = state.compute.latest_snapshot(&settings, running_here, 0, 0);
@@ -3501,6 +3518,7 @@ impl WorkerNodeManager {
             AutoRoutingPolicy {
                 mode: settings.node_routing_mode,
                 excluded_nodes: &settings.node_routing_excluded_nodes,
+                local_no_project_work: settings.local_no_project_work,
             },
             is_turbo_slice,
         )
@@ -5277,6 +5295,9 @@ fn rank_overflow_candidates_with_pending(
             if is_projectless && !n.capabilities.supports_projectless_tasks {
                 return None;
             }
+            if !is_projectless && n.no_project_work {
+                return None;
+            }
             if !n.capabilities.agents.is_empty()
                 && !n
                     .capabilities
@@ -5391,8 +5412,13 @@ fn excluded_target_placement(nodes: &[WorkerNodeRecord], node_id: &str,
     }
 }
 
-fn local_only_placement(excluded_nodes: &[String]) -> NodePlacement {
-    if is_node_excluded(excluded_nodes, "local") {
+fn local_only_placement(excluded_nodes: &[String], local_no_project_work: bool) -> NodePlacement {
+    if local_no_project_work {
+        NodePlacement::WaitForNode {
+            node_id: "local".to_string(),
+            reason: "This machine is set to machine actions only (no project work)".to_string(),
+        }
+    } else if is_node_excluded(excluded_nodes, "local") {
         NodePlacement::WaitForNode {
             node_id: "auto".to_string(),
             reason: "This Mac is excluded and this thread can only run there".to_string(),
@@ -5402,10 +5428,11 @@ fn local_only_placement(excluded_nodes: &[String]) -> NodePlacement {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct AutoRoutingPolicy<'a> {
     mode: NodeRoutingMode,
     excluded_nodes: &'a [String],
+    local_no_project_work: bool,
 }
 
 #[cfg(test)]
@@ -5426,6 +5453,7 @@ pub fn select_node_from_list_with_policy(
         AutoRoutingPolicy {
             mode: routing_mode,
             excluded_nodes: &[],
+            local_no_project_work: false,
         },
         is_turbo_slice,
     )
@@ -5440,10 +5468,16 @@ fn select_node_from_list_with_pending(
     policy: AutoRoutingPolicy<'_>,
     is_turbo_slice: bool,
 ) -> NodePlacement {
+    let has_project = task
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let local_blocked_for_project = has_project && policy.local_no_project_work;
     let routing_mode = policy.mode;
     let excluded_nodes = policy.excluded_nodes;
     if task.is_turbo_lead() {
-        return local_only_placement(excluded_nodes);
+        return local_only_placement(excluded_nodes, local_blocked_for_project);
     }
 
     let raw_target = placement_target(task, project, excluded_nodes);
@@ -5451,6 +5485,12 @@ fn select_node_from_list_with_pending(
         return excluded_target_placement(nodes, raw_target);
     }
     if raw_target.eq_ignore_ascii_case("local") {
+        if local_blocked_for_project {
+            return NodePlacement::WaitForNode {
+                node_id: "local".to_string(),
+                reason: "This machine is set to machine actions only (no project work)".to_string(),
+            };
+        }
         return NodePlacement::Local;
     }
 
@@ -5462,12 +5502,15 @@ fn select_node_from_list_with_pending(
 
     if raw_target.eq_ignore_ascii_case("auto") {
         if !is_remote_eligible(task, project) {
-            return local_only_placement(excluded_nodes);
+            return local_only_placement(excluded_nodes, local_blocked_for_project);
         }
         let local_excluded = is_node_excluded(excluded_nodes, "local");
+        let local_ineligible = local_excluded || local_blocked_for_project;
         let auto_nodes: Vec<WorkerNodeRecord> = nodes
             .iter()
-            .filter(|n| !is_node_excluded(excluded_nodes, &n.id))
+            .filter(|n| {
+                !is_node_excluded(excluded_nodes, &n.id) && (!has_project || !n.no_project_work)
+            })
             .cloned()
             .collect();
         let eligible_workers = rank_overflow_candidates_with_pending(
@@ -5477,13 +5520,20 @@ fn select_node_from_list_with_pending(
             task.project_id.as_deref(),
             caps,
         );
-        let wait_when_local_excluded = || NodePlacement::WaitForNode {
+        let wait_when_local_ineligible = || NodePlacement::WaitForNode {
             node_id: "auto".to_string(),
-            reason: if auto_nodes.is_empty() {
+            reason: if local_blocked_for_project {
+                if auto_nodes.is_empty() {
+                    "No eligible project workers available (this machine is set to machine actions only)"
+                        .to_string()
+                } else {
+                    "Waiting for an available project worker (this machine is set to machine actions only)"
+                        .to_string()
+                }
+            } else if auto_nodes.is_empty() {
                 "All machines are excluded".to_string()
             } else {
-                "Waiting for an available non-excluded worker (This Mac is excluded)"
-                    .to_string()
+                "Waiting for an available non-excluded worker (This Mac is excluded)".to_string()
             },
         };
 
@@ -5493,14 +5543,14 @@ fn select_node_from_list_with_pending(
                 .next()
                 .map(|(n, _, _)| NodePlacement::Remote(n.id))
                 .unwrap_or_else(|| {
-                    if local_excluded {
-                        wait_when_local_excluded()
+                    if local_ineligible {
+                        wait_when_local_ineligible()
                     } else {
                         NodePlacement::Local
                     }
                 }),
             NodeRoutingMode::LocalFirst => {
-                if !local_excluded && local.admission_err.is_none() && !local.metric_throttled {
+                if !local_ineligible && local.admission_err.is_none() && !local.metric_throttled {
                     NodePlacement::Local
                 } else {
                     eligible_workers
@@ -5508,8 +5558,8 @@ fn select_node_from_list_with_pending(
                         .next()
                         .map(|(n, _, _)| NodePlacement::Remote(n.id))
                         .unwrap_or_else(|| {
-                            if local_excluded {
-                                wait_when_local_excluded()
+                            if local_ineligible {
+                                wait_when_local_ineligible()
                             } else {
                                 NodePlacement::Local
                             }
@@ -5517,7 +5567,7 @@ fn select_node_from_list_with_pending(
                 }
             }
             NodeRoutingMode::Balanced => {
-                let local_ready_for_pool = !local_excluded
+                let local_ready_for_pool = !local_ineligible
                     && local.admission_err.is_none()
                     && !local.metric_throttled
                     && local.active_slots < local.max_slots;
@@ -5554,8 +5604,8 @@ fn select_node_from_list_with_pending(
                 if let Some(best) = pick_best_candidate(&candidates) {
                     return best.placement.clone();
                 }
-                if local_excluded {
-                    return wait_when_local_excluded();
+                if local_ineligible {
+                    return wait_when_local_ineligible();
                 }
                 if is_turbo_slice && local.admission_err.is_some() {
                     return NodePlacement::WaitForNode {
@@ -5575,6 +5625,15 @@ fn select_node_from_list_with_pending(
             reason: "Waiting for worker (missing)".to_string(),
         };
     };
+    if has_project && node.no_project_work {
+        return NodePlacement::WaitForNode {
+            node_id: node.id.clone(),
+            reason: format!(
+                "{} is set to machine actions only (no project work)",
+                node.name
+            ),
+        };
+    }
     let (allowance, unseen) = pending_by_node.get(&node.id).copied().unwrap_or((0, 0));
     match evaluate_worker_admission_inner(
         node,
@@ -6375,6 +6434,7 @@ mod tests {
             tailscale_url: "http://100.64.0.10:47822".to_string(),
             token_secret_key: worker_token_secret_key(id),
             enabled: true,
+            no_project_work: false,
             auto_sync_configs: true,
             routing_priority: priority,
             max_slots_override: None,
@@ -7067,6 +7127,7 @@ mod tests {
                     routing_priority: None,
                     max_slots_override: None,
                     projects_root: None,
+                    no_project_work: None,
                 },
             )
             .await
@@ -7181,6 +7242,7 @@ mod tests {
                     routing_priority: Some(50),
                     max_slots_override: Some(4),
                     projects_root: None,
+                    no_project_work: None,
                 },
             )
             .await
@@ -7344,6 +7406,7 @@ mod tests {
                     routing_priority: Some(50),
                     max_slots_override: Some(4),
                     projects_root: None,
+                    no_project_work: None,
                 },
             )
             .await
@@ -7527,6 +7590,7 @@ mod tests {
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
                     projects_root: None,
+                    no_project_work: None,
                 },
             )
             .await
@@ -7692,6 +7756,7 @@ mod tests {
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
                     projects_root: None,
+                    no_project_work: None,
                 },
             )
             .await
@@ -7877,6 +7942,7 @@ mod tests {
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
                     projects_root: None,
+                    no_project_work: None,
                 },
             )
             .await
@@ -7999,6 +8065,7 @@ mod tests {
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
                     projects_root: None,
+                    no_project_work: None,
                 },
             )
             .await
@@ -8187,6 +8254,7 @@ mod tests {
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
                     projects_root: None,
+                    no_project_work: None,
                 },
             )
             .await
@@ -8349,6 +8417,7 @@ mod tests {
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
                     projects_root: None,
+                    no_project_work: None,
                 },
             )
             .await
@@ -8497,6 +8566,7 @@ mod tests {
             tailscale_url: url.to_string(),
             token_secret_key: secret_key,
             enabled: true,
+            no_project_work: false,
             auto_sync_configs,
             routing_priority: 100,
             max_slots_override: None,
@@ -9964,6 +10034,7 @@ mod tests {
                 AutoRoutingPolicy {
                     mode: NodeRoutingMode::Balanced,
                     excluded_nodes: &[],
+                    local_no_project_work: false,
                 },
                 false,
             );
@@ -10001,6 +10072,7 @@ mod tests {
             AutoRoutingPolicy {
                 mode: NodeRoutingMode::PreferWorkers,
                 excluded_nodes: &["n_studio".to_string()],
+                local_no_project_work: false,
             },
             false,
         );
@@ -10015,6 +10087,7 @@ mod tests {
             AutoRoutingPolicy {
                 mode: NodeRoutingMode::LocalFirst,
                 excluded_nodes: &["local".to_string()],
+                local_no_project_work: false,
             },
             false,
         );
@@ -10029,6 +10102,7 @@ mod tests {
             AutoRoutingPolicy {
                 mode: NodeRoutingMode::Balanced,
                 excluded_nodes: &["local".to_string(), "n_studio".to_string()],
+                local_no_project_work: false,
             },
             false,
         );
@@ -10043,6 +10117,7 @@ mod tests {
             AutoRoutingPolicy {
                 mode: NodeRoutingMode::Balanced,
                 excluded_nodes: &["local".to_string(), "n_studio".to_string(), "n_mini".to_string()],
+                local_no_project_work: false,
             },
             false,
         );
@@ -10061,6 +10136,7 @@ mod tests {
                 AutoRoutingPolicy {
                     mode: NodeRoutingMode::PreferWorkers,
                     excluded_nodes: policy_excluded,
+                    local_no_project_work: false,
                 },
                 false,
             )
@@ -10712,6 +10788,7 @@ for raw in sys.stdin:
                     routing_priority: Some(50),
                     max_slots_override: None,
                     projects_root: None,
+                    no_project_work: None,
                 },
             )
             .await
@@ -11216,5 +11293,180 @@ for raw in sys.stdin:
         );
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn defaults_to_no_project_work_uses_ram_threshold() {
+        let pi = WorkerTelemetry {
+            ram_total_gb: 8.0,
+            ..Default::default()
+        };
+        assert!(defaults_to_no_project_work(&pi));
+
+        let vm = WorkerTelemetry {
+            ram_total_gb: 14.9,
+            ..Default::default()
+        };
+        assert!(defaults_to_no_project_work(&vm));
+
+        let mac = WorkerTelemetry {
+            ram_total_gb: 16.0,
+            ..Default::default()
+        };
+        assert!(!defaults_to_no_project_work(&mac));
+
+        let boundary = WorkerTelemetry {
+            ram_total_gb: PROJECT_WORKER_MIN_RAM_GB,
+            ..Default::default()
+        };
+        assert!(!defaults_to_no_project_work(&boundary));
+
+        let unknown = WorkerTelemetry::default();
+        assert!(!defaults_to_no_project_work(&unknown));
+    }
+
+    #[test]
+    fn no_project_work_enforces_worker_and_local_project_placement() {
+        let project = make_project("proj_1", true, "/tmp/repo");
+        let local = make_local(0, 4, 15.0, 20.0);
+
+        let mut pi = make_load_node(
+            "n_pi",
+            "Raspberry Pi",
+            4,
+            8.0,
+            0,
+            5.0,
+            10.0,
+            None,
+            LoadStage::Open,
+            None,
+        );
+        pi.no_project_work = true;
+        pi.capabilities.supports_projectless_tasks = true;
+
+        let studio = make_load_node(
+            "n_studio",
+            "Studio",
+            16,
+            64.0,
+            0,
+            20.0,
+            30.0,
+            None,
+            LoadStage::Open,
+            None,
+        );
+        let nodes = vec![pi.clone(), studio.clone()];
+
+        let auto_project_task = make_task(Some("proj_1"));
+        let placement = select_node_from_list_with_policy(
+            &nodes,
+            &auto_project_task,
+            Some(&project),
+            &local,
+            NodeRoutingMode::PreferWorkers,
+            false,
+        );
+        assert_eq!(placement, NodePlacement::Remote("n_studio".to_string()));
+
+        let mut explicit_pi_project = make_task(Some("proj_1"));
+        explicit_pi_project.requested_node_id = Some("n_pi".to_string());
+        let placement = select_node_from_list_with_policy(
+            &nodes,
+            &explicit_pi_project,
+            Some(&project),
+            &local,
+            NodeRoutingMode::Balanced,
+            false,
+        );
+        assert!(
+            matches!(&placement, NodePlacement::WaitForNode { node_id, reason }
+                if node_id == "n_pi" && reason.contains("Raspberry Pi") && reason.contains("no project work")),
+            "expected WaitForNode for no_project_work worker, got {placement:?}"
+        );
+
+        let mut explicit_pi_projectless = make_task(None);
+        explicit_pi_projectless.requested_node_id = Some("n_pi".to_string());
+        let placement = select_node_from_list_with_policy(
+            &nodes,
+            &explicit_pi_projectless,
+            None,
+            &local,
+            NodeRoutingMode::Balanced,
+            false,
+        );
+        assert_eq!(placement, NodePlacement::Remote("n_pi".to_string()));
+
+        let mut explicit_local_project = make_task(Some("proj_1"));
+        explicit_local_project.requested_node_id = Some("local".to_string());
+        let placement = select_node_from_list_with_pending(
+            &nodes,
+            &HashMap::new(),
+            &explicit_local_project,
+            Some(&project),
+            &local,
+            AutoRoutingPolicy {
+                mode: NodeRoutingMode::LocalFirst,
+                excluded_nodes: &[],
+                local_no_project_work: true,
+            },
+            false,
+        );
+        assert!(
+            matches!(&placement, NodePlacement::WaitForNode { node_id, reason }
+                if node_id == "local" && reason.contains("no project work")),
+            "expected WaitForNode for local_no_project_work explicit local, got {placement:?}"
+        );
+
+        let placement = select_node_from_list_with_pending(
+            &[pi.clone()],
+            &HashMap::new(),
+            &auto_project_task,
+            Some(&project),
+            &local,
+            AutoRoutingPolicy {
+                mode: NodeRoutingMode::LocalFirst,
+                excluded_nodes: &[],
+                local_no_project_work: true,
+            },
+            false,
+        );
+        assert!(
+            matches!(&placement, NodePlacement::WaitForNode { node_id, .. } if node_id == "auto"),
+            "expected WaitForNode(auto) when local_no_project_work and only no_project_work worker, got {placement:?}"
+        );
+
+        let placement = select_node_from_list_with_pending(
+            &nodes,
+            &HashMap::new(),
+            &auto_project_task,
+            Some(&project),
+            &local,
+            AutoRoutingPolicy {
+                mode: NodeRoutingMode::LocalFirst,
+                excluded_nodes: &[],
+                local_no_project_work: true,
+            },
+            false,
+        );
+        assert_eq!(placement, NodePlacement::Remote("n_studio".to_string()));
+
+        let mut explicit_local_projectless = make_task(None);
+        explicit_local_projectless.requested_node_id = Some("local".to_string());
+        let placement = select_node_from_list_with_pending(
+            &nodes,
+            &HashMap::new(),
+            &explicit_local_projectless,
+            None,
+            &local,
+            AutoRoutingPolicy {
+                mode: NodeRoutingMode::LocalFirst,
+                excluded_nodes: &[],
+                local_no_project_work: true,
+            },
+            false,
+        );
+        assert_eq!(placement, NodePlacement::Local);
     }
 }

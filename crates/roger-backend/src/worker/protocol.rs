@@ -119,6 +119,8 @@ pub struct WorkerNodeView {
     pub name: String,
     pub tailscale_url: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub no_project_work: bool,
     pub auto_sync_configs: bool,
     pub routing_priority: i32,
     pub max_slots_override: Option<u32>,
@@ -178,6 +180,7 @@ impl WorkerNodeView {
             name: rec.name,
             tailscale_url: rec.tailscale_url,
             enabled: rec.enabled,
+            no_project_work: rec.no_project_work,
             auto_sync_configs: rec.auto_sync_configs,
             routing_priority: rec.routing_priority,
             max_slots_override: rec.max_slots_override,
@@ -818,6 +821,8 @@ pub struct WorkerPairReq {
     pub max_slots_override: Option<u32>,
     #[serde(default)]
     pub projects_root: Option<String>,
+    #[serde(default)]
+    pub no_project_work: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -1992,6 +1992,7 @@ mod tests {
                 token_secret_key: "worker/node_gpu_box/token".to_string(),
                 enabled: true,
                 auto_sync_configs: true,
+                no_project_work: false,
                 routing_priority: 10,
                 max_slots_override: Some(4),
                 status: WorkerNodeStatus::Online,

@@ -321,6 +321,17 @@ fn prepare_for_hub(conn: &Connection, spec: &CopySpec<'_>) -> Result<(), String>
     )
     .map_err(|e| format!("save this machine's name: {e}"))?;
 
+    let hub_no_project_work = conn
+        .query_row(
+            "SELECT no_project_work FROM worker_nodes WHERE id = ?1",
+            [spec.mini_node],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(text)?
+        .unwrap_or(0)
+        != 0;
+
     conn.execute("DELETE FROM worker_nodes WHERE id = ?1", [spec.mini_node])
         .map_err(text)?;
     conn.execute(
@@ -337,7 +348,7 @@ fn prepare_for_hub(conn: &Connection, spec: &CopySpec<'_>) -> Result<(), String>
          DELETE FROM devices;
          DELETE FROM settings WHERE key = 'ready_engines';",
     )
-    .map_err(|e| format!("clear this Mac's data from the copy: {e}"))?;
+    .map_err(|e| format!("clear this machine's data from the copy: {e}"))?;
 
     let kept = serde_json::to_string(spec.handed).map_err(text)?;
     conn.execute(
@@ -346,12 +357,16 @@ fn prepare_for_hub(conn: &Connection, spec: &CopySpec<'_>) -> Result<(), String>
     )
     .map_err(text)?;
 
-    clear_settings(conn, spec.mini_node)?;
+    clear_settings(conn, spec.mini_node, hub_no_project_work)?;
     // why: deleted rows stay readable in free pages until the file is rewritten.
     conn.execute_batch("VACUUM").map_err(text)
 }
 
-fn clear_settings(conn: &Connection, mini_node: &str) -> Result<(), String> {
+fn clear_settings(
+    conn: &Connection,
+    mini_node: &str,
+    hub_no_project_work: bool,
+) -> Result<(), String> {
     let saved = Database::setting_value(conn, "app")?;
     let mut settings: AppSettings = match saved {
         Some(json) => serde_json::from_str(&json).map_err(|e| format!("read settings: {e}"))?,
@@ -367,6 +382,7 @@ fn clear_settings(conn: &Connection, mini_node: &str) -> Result<(), String> {
     settings
         .node_routing_excluded_nodes
         .retain(|node| node != "local" && node != mini_node);
+    settings.local_no_project_work = hub_no_project_work;
     settings.ticket_manager_autopilot = false;
     settings.compute_queue_paused = true;
     let json = serde_json::to_string(&settings).map_err(text)?;
@@ -506,7 +522,7 @@ pub fn hand_over(state: &AppState, ids: &[String], hub_machine: &str) -> Result<
         all_or_none(conn, || {
             for id in ids {
                 if home_of(conn, id)?.is_some_and(|home| home != hub_machine) {
-                    return Err(format!("Thread '{id}' already lives on another Mac."));
+                    return Err(format!("Thread '{id}' already lives on another machine."));
                 }
                 match &journal {
                     Some(journal) => journal

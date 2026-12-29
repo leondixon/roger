@@ -6,12 +6,10 @@ use super::wire::{
 use super::HUB_HTTPS_PORT;
 use crate::app::AppState;
 use crate::events::ServerEvent;
-use crate::hub::cli::HUB_LAUNCHD_LABEL;
 use crate::mcp::secrets::write_private;
 use crate::runtime::providers;
 use crate::sync;
 use crate::sync::wire::SyncState;
-use crate::worker::launchd::plist_path_for;
 use roger_protocol::{
     SyncHubConfig, TransferCheck, TransferProblem, TransferReport, TransferState, TransferStatus,
     TransferStep, TransferStepName, TransferStepState,
@@ -36,6 +34,9 @@ const TOKEN_KEY: &str = "hub-transfer/token";
 const NEEDED_FREE_BYTES: u64 = 100_000_000_000;
 const NEEDED_TOTAL_RAM_BYTES: u64 = 16_000_000_000;
 const NEEDED_AVAILABLE_RAM_BYTES: u64 = 4_000_000_000;
+const NON_WORKING_FREE_BYTES: u64 = 10_000_000_000;
+const NON_WORKING_TOTAL_RAM_BYTES: u64 = 2_000_000_000;
+const NON_WORKING_AVAILABLE_RAM_BYTES: u64 = 512_000_000;
 const SPARE_BYTES: u64 = 1_000_000_000;
 const QUICK_REQUEST: Duration = Duration::from_secs(120);
 /// why: cloning every project and copying a large database both take this long on a slow link.
@@ -116,6 +117,7 @@ struct Mini {
     name: String,
     url: String,
     token: String,
+    no_project_work: bool,
     client: reqwest::Client,
 }
 
@@ -197,6 +199,7 @@ fn worker(state: &AppState, node_id: &str) -> Result<Mini, String> {
         name: node.name,
         url: node.tailscale_url.trim_end_matches('/').to_string(),
         token: token.trim().to_string(),
+        no_project_work: node.no_project_work,
         client,
     })
 }
@@ -331,7 +334,7 @@ async fn signed_in_here(state: &AppState) -> Result<Vec<String>, String> {
 fn hub_installed_here(state: &AppState) -> Result<bool, String> {
     match state.hub_transfer.surroundings.hub_installed_here {
         Some(installed) => Ok(installed),
-        None => Ok(plist_path_for(HUB_LAUNCHD_LABEL)?.is_file()),
+        None => super::host::hub_service_installed(),
     }
 }
 
@@ -344,20 +347,26 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
         ..Default::default()
     };
     let checks = &mut report.checks;
+    let warnings = &mut report.warnings;
 
+    let (this_machine_title, this_machine_lower) = if cfg!(target_os = "macos") {
+        ("This Mac", "this Mac")
+    } else {
+        ("This machine", "this machine")
+    };
     let alone = !state.hub_identity.hub && !sync::is_connected(state);
     let installed = hub_installed_here(state)?;
     checks.push(checked(
-        "This Mac",
+        this_machine_title,
         alone && !installed,
         if !alone {
-            "This Mac already uses or is a hub".to_string()
+            format!("{this_machine_title} already uses or is a hub")
         } else if installed {
-            "A hub service is installed on this Mac".to_string()
+            format!("A hub service is installed on {this_machine_lower}")
         } else {
             "Only this Roger holds your threads".to_string()
         },
-        "Disconnect in Settings, or run `roger-backend hub uninstall` on this Mac.",
+        &format!("Disconnect in Settings, or run `roger-backend hub uninstall` on {this_machine_lower}."),
     ));
 
     let probe = match state.workers.probe_node(&mini.url, &mini.token).await {
@@ -404,30 +413,82 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
         }
     };
 
-    checks.push(checked(
-        "Disk space",
-        reply.free_bytes >= NEEDED_FREE_BYTES,
-        format!("{name} has {} GB free", gigabytes(reply.free_bytes)),
-        &format!("Free up space on {name}; 100 GB is needed."),
-    ));
-    checks.push(checked(
-        "Memory",
-        reply.total_ram_bytes >= NEEDED_TOTAL_RAM_BYTES
-            && reply.available_ram_bytes >= NEEDED_AVAILABLE_RAM_BYTES,
-        format!(
-            "{name} has {} GB, {} GB available",
-            gigabytes(reply.total_ram_bytes),
-            gigabytes(reply.available_ram_bytes)
-        ),
-        &format!("Close apps on {name}; 16 GB with 4 GB available is needed."),
-    ));
+    let is_linux = probe.os.eq_ignore_ascii_case("linux");
+    let is_non_working = mini.no_project_work;
+    warnings.extend(reply.warnings);
+
     let size = source::data_size(state)?;
+    if is_non_working {
+        let min_free =
+            NON_WORKING_FREE_BYTES.max(size.saturating_mul(2).saturating_add(2_000_000_000));
+        let disk_ok = reply.free_bytes >= min_free;
+        if disk_ok && reply.free_bytes < NEEDED_FREE_BYTES {
+            warnings.push(format!(
+                "{name} has {} GB free (below 100 GB). That's enough for a coordinator/machine-actions hub, but keep an eye on disk space for repo clones and backups.",
+                gigabytes(reply.free_bytes)
+            ));
+        }
+        checks.push(checked(
+            "Disk space",
+            disk_ok,
+            format!("{name} has {} GB free", gigabytes(reply.free_bytes)),
+            &format!(
+                "Free up space on {name}; at least {} GB is needed.",
+                gigabytes(min_free)
+            ),
+        ));
+    } else {
+        checks.push(checked(
+            "Disk space",
+            reply.free_bytes >= NEEDED_FREE_BYTES,
+            format!("{name} has {} GB free", gigabytes(reply.free_bytes)),
+            &format!("Free up space on {name}; 100 GB is needed."),
+        ));
+    }
+    if is_non_working {
+        let mem_ok = reply.total_ram_bytes >= NON_WORKING_TOTAL_RAM_BYTES
+            && reply.available_ram_bytes >= NON_WORKING_AVAILABLE_RAM_BYTES;
+        if mem_ok
+            && (reply.total_ram_bytes < NEEDED_TOTAL_RAM_BYTES
+                || reply.available_ram_bytes < NEEDED_AVAILABLE_RAM_BYTES)
+        {
+            warnings.push(format!(
+                "{name} has {} GB RAM ({} GB available). That's enough for a hub coordinating remote workers, though project work is disabled on {name}.",
+                gigabytes(reply.total_ram_bytes),
+                gigabytes(reply.available_ram_bytes)
+            ));
+        }
+        checks.push(checked(
+            "Memory",
+            mem_ok,
+            format!(
+                "{name} has {} GB, {} GB available",
+                gigabytes(reply.total_ram_bytes),
+                gigabytes(reply.available_ram_bytes)
+            ),
+            &format!(
+                "Free up memory on {name}; at least 2 GB total with 512 MB available is needed for a coordinator hub."
+            ),
+        ));
+    } else {
+        checks.push(checked(
+            "Memory",
+            reply.total_ram_bytes >= NEEDED_TOTAL_RAM_BYTES
+                && reply.available_ram_bytes >= NEEDED_AVAILABLE_RAM_BYTES,
+            format!(
+                "{name} has {} GB, {} GB available",
+                gigabytes(reply.total_ram_bytes),
+                gigabytes(reply.available_ram_bytes)
+            ),
+            &format!("Close apps on {name}; 16 GB with 4 GB available is needed."),
+        ));
+    }
     let room = free_bytes(&state.data_dir)?;
     checks.push(checked(
         "Room for the backup",
         room >= size.saturating_mul(2).saturating_add(SPARE_BYTES),
-        format!("This Mac has {} GB free", gigabytes(room)),
-        "Free up space on this Mac.",
+        format!("{this_machine_title} has {} GB free", gigabytes(room)),
+        &format!("Free up space on {this_machine_lower}."),
     ));
     let missing: Vec<String> = signed_in_here(state)
         .await?
@@ -444,44 +505,67 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
         "Agents signed in",
         missing.is_empty(),
         if missing.is_empty() {
-            format!("{name} has the same agents as this Mac")
+            format!("{name} has the same agents as {this_machine_lower}")
         } else {
             format!("Not signed in on {name}: {}", listed(&missing))
         },
         &format!("Sign in those agents on {name}."),
     ));
-    let phone_problem = if !reply.web_client {
-        Some("Its Roger has no phone app")
-    } else if reply.tailscale_name.is_none() {
-        Some("Tailscale gives it no name")
-    } else if !reply.https_port_free {
-        Some("HTTPS port 8443 is already in use")
-    } else if !reply.funnel_off {
-        Some("Tailscale Funnel is on for port 8443")
+    if is_linux && !reply.web_client {
+        checks.push(checked(
+            "Phone app",
+            true,
+            "Not built on this Linux machine (hub will run without /m/)".to_string(),
+            "",
+        ));
+        warnings.push(format!(
+            "{name} has no built phone app (web/ folder). The hub will work for desktop clients and workers; build it with `scripts/build-web.sh` if you want /m/."
+        ));
     } else {
-        None
-    };
-    let phone_fix = if reply.web_client {
-        format!("Fix this in Tailscale on {name}, then check again.")
+        let phone_problem = if !reply.web_client {
+            Some("Its Roger has no phone app")
+        } else if reply.tailscale_name.is_none() {
+            Some("Tailscale gives it no name")
+        } else if !reply.https_port_free {
+            Some("HTTPS port 8443 is already in use")
+        } else if !reply.funnel_off {
+            Some("Tailscale Funnel is on for port 8443")
+        } else {
+            None
+        };
+        let phone_fix = if reply.web_client {
+            format!("Fix this in Tailscale on {name}, then check again.")
+        } else if is_linux {
+            format!("Build the phone app on {name} with `scripts/build-web.sh`.")
+        } else {
+            format!(
+                "On {name}, run `/Applications/Roger.app/Contents/MacOS/roger-backend worker install`."
+            )
+        };
+        checks.push(checked(
+            "Phone app",
+            phone_problem.is_none(),
+            phone_problem
+                .unwrap_or("Can be served over HTTPS on port 8443")
+                .to_string(),
+            &phone_fix,
+        ));
+    }
+    if is_linux {
+        checks.push(checked(
+            "Secret storage",
+            reply.keychain_ok,
+            format!("Saved keys are encrypted with {name}'s local key file"),
+            &format!("Ensure ~/.config/roger/mcp_secrets.key is readable and writable on {name}."),
+        ));
     } else {
-        format!(
-            "On {name}, run `/Applications/Roger.app/Contents/MacOS/roger-backend worker install`."
-        )
-    };
-    checks.push(checked(
-        "Phone app",
-        phone_problem.is_none(),
-        phone_problem
-            .unwrap_or("Can be served over HTTPS on port 8443")
-            .to_string(),
-        &phone_fix,
-    ));
-    checks.push(checked(
-        "Keychain",
-        reply.keychain_ok,
-        format!("Saved keys are locked with {name}'s Keychain"),
-        &format!("Log in on {name} and unlock its Keychain."),
-    ));
+        checks.push(checked(
+            "Keychain",
+            reply.keychain_ok,
+            format!("Saved keys are locked with {name}'s Keychain"),
+            &format!("Log in on {name} and unlock its Keychain."),
+        ));
+    }
     checks.push(checked(
         "Projects",
         reply.unreadable_repos.is_empty(),
@@ -550,10 +634,9 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
         &format!("Run `roger-backend hub uninstall` on {name}."),
     ));
 
-    report.warnings = reply.warnings;
     let handed = source::handover_threads(state, node_id)?.len();
     if handed > 0 {
-        report.warnings.push(format!(
+        warnings.push(format!(
             "{handed} unfinished worker thread(s) move to {name}."
         ));
     }

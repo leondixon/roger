@@ -52,6 +52,7 @@ fn insert_online_worker(state: &AppState, id: &str, url: &str) {
         token_secret_key: secret_key,
         enabled: true,
         auto_sync_configs: false,
+        no_project_work: false,
         routing_priority: 100,
         max_slots_override: Some(4),
         status: WorkerNodeStatus::Online,

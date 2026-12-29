@@ -912,6 +912,7 @@ async fn backend_autofix_waits_for_the_threads_worker_to_run_the_fix() {
         token_secret_key: "worker_token_node_old".into(),
         enabled: true,
         auto_sync_configs: true,
+        no_project_work: false,
         routing_priority: 100,
         max_slots_override: None,
         status: WorkerNodeStatus::Online,

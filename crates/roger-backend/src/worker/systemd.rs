@@ -249,6 +249,114 @@ pub fn is_running_under_systemd() -> bool {
     std::env::var_os("INVOCATION_ID").is_some()
 }
 
+#[cfg_attr(
+    all(not(target_os = "linux"), not(test)),
+    expect(dead_code, reason = "used on Linux and in unit tests")
+)]
+pub fn is_active_state(state: &str) -> bool {
+    matches!(
+        state.trim().to_ascii_lowercase().as_str(),
+        "active" | "reloading" | "activating" | "deactivating"
+    )
+}
+
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "called from SystemHost on Linux")
+)]
+pub fn systemd_unit_active(unit_name: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("systemctl")
+            .args(["--user", "show", "-p", "ActiveState", "--value", unit_name])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| is_active_state(&String::from_utf8_lossy(&out.stdout)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = unit_name;
+        false
+    }
+}
+
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "called from SystemHost on Linux")
+)]
+pub fn remove_systemd_unit(unit_name: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("systemctl")
+            .args(["--user", "disable", unit_name])
+            .output();
+    }
+    let path = unit_path_for(unit_name)?;
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("remove {}: {e}", path.display())),
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .output();
+        let _ = Command::new("systemctl")
+            .args(["--user", "stop", unit_name])
+            .output();
+        let _ = Command::new("systemctl")
+            .args(["--user", "reset-failed", unit_name])
+            .output();
+    }
+    Ok(())
+}
+
+#[cfg_attr(
+    all(not(target_os = "linux"), not(test)),
+    expect(dead_code, reason = "used on Linux and in unit tests")
+)]
+pub fn parse_linger_output(stdout: &str) -> Option<bool> {
+    match stdout.trim().to_ascii_lowercase().as_str() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "called from SystemHost on Linux")
+)]
+pub fn linger_enabled() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let user = std::env::var("USER").ok().filter(|u| !u.is_empty());
+        if user
+            .as_deref()
+            .is_some_and(|u| Path::new("/var/lib/systemd/linger").join(u).exists())
+        {
+            return Some(true);
+        }
+        let mut cmd = Command::new("loginctl");
+        cmd.arg("show-user");
+        if let Some(ref user) = user {
+            cmd.arg(user);
+        }
+        cmd.args(["-p", "Linger", "--value"]);
+        let output = cmd.output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        parse_linger_output(&String::from_utf8_lossy(&output.stdout))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +478,32 @@ mod tests {
             res,
             Err("systemd service installation is only supported on Linux".to_string())
         );
+    }
+
+    #[test]
+    fn classifies_systemd_active_states() {
+        for state in [
+            "active",
+            "active\n",
+            "  reloading  ",
+            "activating",
+            "deactivating",
+            "ACTIVE",
+        ] {
+            assert!(is_active_state(state), "expected active for {state:?}");
+        }
+        for state in ["inactive", "failed", "", "   ", "unknown"] {
+            assert!(!is_active_state(state), "expected inactive for {state:?}");
+        }
+    }
+
+    #[test]
+    fn parses_loginctl_linger_output() {
+        assert_eq!(parse_linger_output("yes\n"), Some(true));
+        assert_eq!(parse_linger_output("  YES  "), Some(true));
+        assert_eq!(parse_linger_output("no\n"), Some(false));
+        assert_eq!(parse_linger_output("No"), Some(false));
+        assert_eq!(parse_linger_output(""), None);
+        assert_eq!(parse_linger_output("maybe"), None);
     }
 }

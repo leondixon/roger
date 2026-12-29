@@ -854,6 +854,7 @@ async fn unencrypted_worker_gets_no_secrets_and_no_drop_read() {
             token_secret_key: "worker/node_plain".into(),
             enabled: true,
             auto_sync_configs: false,
+            no_project_work: false,
             routing_priority: 0,
             max_slots_override: None,
             status: Default::default(),

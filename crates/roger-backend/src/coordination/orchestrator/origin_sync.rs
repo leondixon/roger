@@ -178,6 +178,7 @@ pub async fn sync_project_origin_for_branch(
         let nodes = state.db.list_worker_nodes().unwrap_or_default();
         for node in nodes {
             if !node.enabled
+                || node.no_project_work
                 || !matches!(
                     node.status,
                     WorkerNodeStatus::Online | WorkerNodeStatus::Degraded
@@ -205,7 +206,7 @@ pub async fn sync_worker_projects_origin(state: &AppState, node_id: &str) {
     let Ok(Some(node)) = state.db.get_worker_node(node_id) else {
         return;
     };
-    if !node.enabled {
+    if !node.enabled || node.no_project_work {
         return;
     }
     let projects = state.db.list_projects().unwrap_or_default();
@@ -267,7 +268,7 @@ pub(crate) fn should_poll_origin(state: &AppState) -> bool {
     let has_workers = state
         .db
         .list_worker_nodes()
-        .map(|nodes| nodes.iter().any(|n| n.enabled))
+        .map(|nodes| nodes.iter().any(|n| n.enabled && !n.no_project_work))
         .unwrap_or(false);
     has_workers || state.sync.has_active_peers(state.hub_identity.hub)
 }

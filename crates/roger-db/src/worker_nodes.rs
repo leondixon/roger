@@ -28,7 +28,8 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), String> {
             worker_build_id TEXT,
             worker_commit TEXT,
             protocol_version INTEGER,
-            can_self_update INTEGER
+            can_self_update INTEGER,
+            no_project_work INTEGER NOT NULL DEFAULT 0
         );",
     )
     .map_err(|e| format!("init worker_nodes: {e}"))?;
@@ -43,6 +44,7 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), String> {
             ("worker_commit", "TEXT"),
             ("protocol_version", "INTEGER"),
             ("can_self_update", "INTEGER"),
+            ("no_project_work", "INTEGER NOT NULL DEFAULT 0"),
         ],
     )
 }
@@ -76,6 +78,7 @@ impl Database {
             tailscale_url: r.get(2)?,
             token_secret_key: r.get(3)?,
             enabled: r.get::<_, i64>(4).unwrap_or(1) != 0,
+            no_project_work: r.get::<_, i64>(21).unwrap_or(0) != 0,
             auto_sync_configs: r.get::<_, i64>(5).unwrap_or(1) != 0,
             routing_priority: r.get::<_, i64>(6).unwrap_or(100) as i32,
             max_slots_override: r.get::<_, Option<i64>>(7)?.and_then(|v| u32::try_from(v).ok()),
@@ -91,7 +94,7 @@ impl Database {
         })
     }
 
-    const WORKER_NODE_COLS: &'static str = "id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at, worker_build_id, worker_commit, protocol_version, can_self_update";
+    const WORKER_NODE_COLS: &'static str = "id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at, worker_build_id, worker_commit, protocol_version, can_self_update, no_project_work";
 
     pub fn list_worker_nodes(&self) -> Result<Vec<WorkerNodeRecord>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -130,8 +133,8 @@ impl Database {
         let tel_json = serde_json::to_string(&rec.telemetry).map_err(|e| e.to_string())?;
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO worker_nodes (id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at, worker_build_id, worker_commit, protocol_version, can_self_update)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            "INSERT INTO worker_nodes (id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at, worker_build_id, worker_commit, protocol_version, can_self_update, no_project_work)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 rec.id,
                 rec.name,
@@ -154,6 +157,7 @@ impl Database {
                 rec.capabilities.commit,
                 rec.capabilities.protocol_version.map(|v| v as i64),
                 rec.capabilities.can_self_update.map(|v| if v { 1i64 } else { 0i64 }),
+                if rec.no_project_work { 1i64 } else { 0i64 },
             ],
         )
         .map_err(|e| {
@@ -180,6 +184,9 @@ impl Database {
         if let Some(enabled) = req.enabled {
             rec.enabled = enabled;
         }
+        if let Some(no_project_work) = req.no_project_work {
+            rec.no_project_work = no_project_work;
+        }
         if let Some(auto_sync) = req.auto_sync_configs {
             rec.auto_sync_configs = auto_sync;
         }
@@ -192,13 +199,14 @@ impl Database {
         rec.updated_at = Utc::now().to_rfc3339();
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "UPDATE worker_nodes SET name = ?1, enabled = ?2, auto_sync_configs = ?3, routing_priority = ?4, max_slots_override = ?5, updated_at = ?6 WHERE id = ?7",
+            "UPDATE worker_nodes SET name = ?1, enabled = ?2, auto_sync_configs = ?3, routing_priority = ?4, max_slots_override = ?5, no_project_work = ?6, updated_at = ?7 WHERE id = ?8",
             params![
                 rec.name,
                 if rec.enabled { 1i64 } else { 0i64 },
                 if rec.auto_sync_configs { 1i64 } else { 0i64 },
                 rec.routing_priority as i64,
                 rec.max_slots_override.map(|v| v as i64),
+                if rec.no_project_work { 1i64 } else { 0i64 },
                 rec.updated_at,
                 rec.id
             ],
@@ -295,6 +303,7 @@ mod tests {
             tailscale_url: "http://100.64.0.2:47822".into(),
             token_secret_key: "worker/node_persist/token".into(),
             enabled: true,
+            no_project_work: false,
             auto_sync_configs: true,
             routing_priority: 100,
             max_slots_override: None,
@@ -350,6 +359,20 @@ mod tests {
         assert_eq!(reloaded.capabilities.commit.as_deref(), Some("fed9876cba54"));
         assert_eq!(reloaded.capabilities.protocol_version, Some(3));
         assert_eq!(reloaded.capabilities.can_self_update, Some(false));
+        assert!(!reloaded.no_project_work);
+
+        let updated = db
+            .update_worker_node(
+                "node_persist",
+                &PatchWorkerReq {
+                    no_project_work: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(updated.no_project_work);
+        assert!(db.get_worker_node("node_persist").unwrap().unwrap().no_project_work);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

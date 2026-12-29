@@ -655,7 +655,7 @@ async fn start_handler(
         let (facts, (ip, port)) =
             blocking(move || Ok((host.facts(HUB_HTTPS_PORT)?, host.bind_address()?))).await?;
         if facts.hub_service_installed {
-            return Err(Fail::conflict("A hub is already installed on this Mac"));
+            return Err(Fail::conflict("A hub is already installed on this machine"));
         }
         let address = SocketAddr::new(ip, port);
         if blocking(move || Ok(port_is_open(address))).await? {
@@ -666,7 +666,16 @@ async fn start_handler(
 
         record.phase = Phase::Starting;
         save_record(&layout, &record)?;
-        match bring_up(&receiver, &mut record, &ask, &keys, address).await {
+        match bring_up(
+            &receiver,
+            &mut record,
+            &ask,
+            &keys,
+            address,
+            facts.web_client,
+        )
+        .await
+        {
             Ok(mut reply) => {
                 record.phase = Phase::Started;
                 save_record(&layout, &record)?;
@@ -695,6 +704,7 @@ async fn bring_up(
     ask: &StartAsk,
     keys: &BTreeMap<String, String>,
     address: SocketAddr,
+    web_client: bool,
 ) -> Result<StartReply, String> {
     let layout = receiver.host().layout();
     let incoming = layout.incoming_dir(&record.id);
@@ -728,31 +738,36 @@ async fn bring_up(
 
     record.service = true;
     save_record(&layout, record)?;
-    start_and_wait(receiver, address, &token).await?;
+    start_and_wait(receiver, address, &token, web_client).await?;
 
-    record.published = true;
-    save_record(&layout, record)?;
-    let host = receiver.host().clone();
-    let published =
-        blocking(move || host.publish(address.ip(), address.port(), HUB_HTTPS_PORT)).await;
-    let public_url = match published {
-        Ok(url) => url,
-        Err(error) => {
-            // why: a refused publish means the port is someone else's, which undo must not turn off.
-            record.published = false;
-            save_record(&layout, record)?;
-            return Err(error);
-        }
+    let public_url = if web_client {
+        record.published = true;
+        save_record(&layout, record)?;
+        let host = receiver.host().clone();
+        let published =
+            blocking(move || host.publish(address.ip(), address.port(), HUB_HTTPS_PORT)).await;
+        let public_url = match published {
+            Ok(url) => url,
+            Err(error) => {
+                // why: a refused publish means the port is someone else's, which undo must not turn off.
+                record.published = false;
+                save_record(&layout, record)?;
+                return Err(error);
+            }
+        };
+        config.public_url = Some(public_url.clone());
+        save_hub_config(&layout, &config)?;
+        stop_hub(receiver).await?;
+        start_and_wait(receiver, address, &token, web_client).await?;
+        Some(public_url)
+    } else {
+        None
     };
-    config.public_url = Some(public_url.clone());
-    save_hub_config(&layout, &config)?;
-    stop_hub(receiver).await?;
-    start_and_wait(receiver, address, &token).await?;
 
     Ok(StartReply {
         address: format!("http://{address}"),
         token,
-        public_url: Some(public_url),
+        public_url,
         warnings,
     })
 }
@@ -981,8 +996,14 @@ async fn started_health(
     client: &reqwest::Client,
     address: SocketAddr,
     token: &str,
+    web_client: bool,
 ) -> Result<(), String> {
-    for path in ["/api/health", "/api/hub", "/m/"] {
+    let paths: &[&str] = if web_client {
+        &["/api/health", "/api/hub", "/m/"]
+    } else {
+        &["/api/health", "/api/hub"]
+    };
+    for path in paths {
         let response = client
             .get(format!("http://{address}{path}"))
             .bearer_auth(token)
@@ -1000,6 +1021,7 @@ async fn start_and_wait(
     receiver: &Receiver,
     address: SocketAddr,
     token: &str,
+    web_client: bool,
 ) -> Result<(), String> {
     let host = receiver.host().clone();
     let config_path = host.layout().config_path();
@@ -1012,7 +1034,7 @@ async fn start_and_wait(
     let timeout = Duration::from_millis(receiver.ready_timeout_ms.load(Ordering::Relaxed));
     let deadline = Instant::now() + timeout;
     loop {
-        match started_health(&client, address, token).await {
+        match started_health(&client, address, token, web_client).await {
             Ok(()) => return Ok(()),
             Err(error) if Instant::now() >= deadline => {
                 return Err(format!("The hub did not come up: {error}"));

@@ -92,7 +92,7 @@ fn offer(view: &View<'_>) -> Element {
     };
     let mut offer = block("hub-transfer-offer").child(view.setting_custom(
         "Always-on hub",
-        "Move your threads, settings and workers to a Mac that stays on.",
+        "Move your threads, settings and workers to a machine that stays on.",
         button,
         true,
     ));
@@ -107,7 +107,7 @@ fn offer(view: &View<'_>) -> Element {
             .collect();
         offer = offer.child(wrapping_row(8.0).child(view.segmented_xs(
             "hub-transfer-pick",
-            "Mac to become the hub",
+            "Machine to become the hub",
             options,
             &target.id.as_str(),
         )));
@@ -115,7 +115,7 @@ fn offer(view: &View<'_>) -> Element {
     match phase {
         TransferPhase::Checking { .. } => offer.child(line(
             "hub-transfer-checking",
-            "Checking both Macs. This can take up to a minute.",
+            "Checking both machines. This can take up to a minute.",
             tokens.text_secondary,
         )),
         TransferPhase::Checked(report) if !report.passed() => offer.child(failures(view, report)),
@@ -367,7 +367,7 @@ fn confirm_card(ctx: &RenderCtx<'_>, report: Option<&TransferReport>) -> Element
     );
     let happens = [
         "Autopilot and new threads pause.".to_string(),
-        "Both Macs are backed up.".to_string(),
+        "Both machines are backed up.".to_string(),
         format!("The database, settings and keys are copied to {target}."),
         format!("Workers move to {target}."),
         "This Mac becomes a member.".to_string(),

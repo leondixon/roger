@@ -21,6 +21,7 @@ pub(crate) struct FakeHost {
     fail_publish: AtomicBool,
     never_serves: AtomicBool,
     published: AtomicBool,
+    pub(crate) web_client: AtomicBool,
     pub(crate) worker_removed: AtomicUsize,
 }
 
@@ -38,7 +39,7 @@ impl HubHost for FakeHost {
             free_bytes: 500_000_000_000,
             total_ram_bytes: 32_000_000_000,
             available_ram_bytes: 16_000_000_000,
-            web_client: true,
+            web_client: self.web_client.load(Ordering::SeqCst),
             tailscale_name: Some("mini.test.ts.net".to_string()),
             https_port_free: true,
             funnel_off: true,
@@ -57,9 +58,6 @@ impl HubHost for FakeHost {
         }
         let config = load_config(config_path).map_err(|e| e.message().to_string())?;
         let token = fs::read_to_string(&config.token_path).map_err(|e| e.to_string())?;
-        let web = self.base.join("web");
-        fs::create_dir_all(&web).map_err(|e| e.to_string())?;
-        fs::write(web.join("index.html"), "<p>roger</p>").map_err(|e| e.to_string())?;
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, self.port))
             .map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -68,7 +66,12 @@ impl HubHost for FakeHost {
         let db = Database::open(&config.data_dir)?;
         let agents = AgentRegistry::open(&config.data_dir)?;
         let mut state = AppState::new_with_data_dir(db, agents, config.data_dir, self.port);
-        state.web_dir = Some(web);
+        if self.web_client.load(Ordering::SeqCst) {
+            let web = self.base.join("web");
+            fs::create_dir_all(&web).map_err(|e| e.to_string())?;
+            fs::write(web.join("index.html"), "<p>roger</p>").map_err(|e| e.to_string())?;
+            state.web_dir = Some(web);
+        }
         state.hub_identity.hub = true;
         state.hub_identity.name = config.name.clone();
         crate::sync::resume(&state)?;
@@ -170,6 +173,7 @@ pub(crate) fn fake_host(base: &Path) -> Arc<FakeHost> {
         fail_publish: AtomicBool::new(false),
         never_serves: AtomicBool::new(false),
         published: AtomicBool::new(false),
+        web_client: AtomicBool::new(true),
         worker_removed: AtomicUsize::new(0),
     })
 }
@@ -692,4 +696,49 @@ async fn the_worker_router_asks_for_its_token_on_transfer_routes() {
     server.abort();
     proxy.abort();
     let _ = fs::remove_dir_all(&base);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn start_without_web_client_skips_publish_and_rolls_back_cleanly() {
+    let mini = mini().await;
+    mini.host.web_client.store(false, Ordering::SeqCst);
+    mini.earlier_hub();
+    let layout = mini.layout();
+    let remote = remote_repo(&mini.base);
+    let earlier = snapshot(&layout.root);
+    mini.upload_hub("t1", &remote).await;
+
+    let response = mini.start("t1").await;
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert!(status.is_success(), "{body}");
+    let reply: StartReply = serde_json::from_str(&body).unwrap();
+
+    assert_eq!(reply.public_url, None);
+    assert!(!mini.host.published.load(Ordering::SeqCst));
+    let config = load_config(&layout.config_path()).unwrap();
+    assert_eq!(config.public_url, None);
+
+    let mobile = mini
+        .client
+        .get(format!("{}/m/", reply.address))
+        .bearer_auth(&reply.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mobile.status().as_u16(), 404);
+
+    let stopped = mini.post("t1/stop").await;
+    assert!(
+        stopped.status().is_success(),
+        "{}",
+        stopped.text().await.unwrap()
+    );
+    assert_eq!(snapshot(&layout.root), earlier);
+    assert!(!mini.base.join("projects/thing").exists());
+    assert!(!mini.host.published.load(Ordering::SeqCst));
+    assert!(!port_is_open(SocketAddr::from((
+        Ipv4Addr::LOCALHOST,
+        mini.host.port
+    ))));
 }

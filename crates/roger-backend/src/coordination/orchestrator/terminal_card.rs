@@ -1928,6 +1928,7 @@ mod tests {
                 token_secret_key: secret_key.clone(),
                 enabled: true,
                 auto_sync_configs: false,
+                no_project_work: false,
                 routing_priority: 0,
                 max_slots_override: None,
                 status: WorkerNodeStatus::Online,

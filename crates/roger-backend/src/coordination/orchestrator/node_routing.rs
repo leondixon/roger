@@ -250,23 +250,27 @@ pub fn build_deterministic_stack_proposals(
     local_hw: &LocalHardwareProfile,
     workers: &[WorkerNodeRecord],
 ) -> Vec<StackProposal> {
-    let gpu_worker = workers
+    let eligible_workers: Vec<&WorkerNodeRecord> =
+        workers.iter().filter(|w| !w.no_project_work).collect();
+    let gpu_worker = eligible_workers
         .iter()
+        .copied()
         .filter(|w| w.capabilities.gpu_model.is_some() || w.capabilities.gpu_vram_mb.unwrap_or(0) > 0)
         .max_by_key(|w| w.capabilities.gpu_vram_mb.unwrap_or(0));
 
-    let strongest_worker = workers.iter().max_by(|a, b| {
+    let strongest_worker = eligible_workers.iter().copied().max_by(|a, b| {
         a.telemetry
             .ram_total_gb
             .total_cmp(&b.telemetry.ram_total_gb)
             .then_with(|| a.telemetry.cpu_cores.cmp(&b.telemetry.cpu_cores))
     });
 
-    let linux_worker = workers
+    let linux_worker = eligible_workers
         .iter()
+        .copied()
         .find(|w| w.capabilities.os.as_deref().is_some_and(|os| os.eq_ignore_ascii_case("linux")));
 
-    let worker_names: Vec<&str> = workers.iter().map(|w| w.name.as_str()).collect();
+    let worker_names: Vec<&str> = eligible_workers.iter().map(|w| w.name.as_str()).collect();
     let workers_joined = worker_names.join(", ");
     let local_is_macos = local_hw.os.eq_ignore_ascii_case("macos");
 
@@ -380,10 +384,13 @@ pub fn spawn_stack_routing_evaluation(state: AppState, trigger_label: String) {
 }
 
 async fn evaluate_stack_routing(state: AppState, trigger_label: String) {
-    let workers = match state.db.list_worker_nodes() {
-        Ok(list) if !list.is_empty() => list,
+    let workers: Vec<WorkerNodeRecord> = match state.db.list_worker_nodes() {
+        Ok(list) => list.into_iter().filter(|w| !w.no_project_work).collect(),
         _ => return,
     };
+    if workers.is_empty() {
+        return;
+    }
     let settings = state.db.get_settings().unwrap_or_default();
     let local_hw = local_hardware_profile();
 
@@ -428,6 +435,7 @@ async fn evaluate_stack_routing(state: AppState, trigger_label: String) {
             "ram_total_gb": local_hw.ram_total_gb,
             "gpu_model": local_hw.gpu_model,
             "gpu_vram_mb": local_hw.gpu_vram_mb,
+            "no_project_work": settings.local_no_project_work,
         },
         "paired_workers": worker_specs,
     }))
@@ -610,6 +618,7 @@ fn is_worker_back_online(db: &Database, node_id: &str) -> bool {
 fn collect_online_candidates(
     state: &AppState,
     offline_node_id: &str,
+    has_project: bool,
 ) -> Vec<OnlineCandidate> {
     let settings = state.db.get_settings().unwrap_or_default();
     let local_hw = local_hardware_profile();
@@ -626,6 +635,7 @@ fn collect_online_candidates(
         .filter_map(|n| {
             if n.id == offline_node_id
                 || is_node_excluded(&settings.node_routing_excluded_nodes, &n.id)
+                || (has_project && n.no_project_work)
                 || !n.enabled
                 || !matches!(n.status, WorkerNodeStatus::Online | WorkerNodeStatus::Degraded)
                 || protocol_mismatch_version(&n).is_some()
@@ -676,7 +686,9 @@ fn collect_online_candidates(
     };
 
     let mut candidates = online_workers;
-    if !is_node_excluded(&settings.node_routing_excluded_nodes, "local") {
+    if !is_node_excluded(&settings.node_routing_excluded_nodes, "local")
+        && !(has_project && settings.local_no_project_work)
+    {
         candidates.push(local_candidate);
     }
     candidates
@@ -702,7 +714,12 @@ async fn evaluate_offline_fallback(
     }
     let initial_requested = task.requested_node_id.clone();
     let settings = state.db.get_settings().unwrap_or_default();
-    let candidates = collect_online_candidates(&state, &offline_node_id);
+    let has_project = task
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let candidates = collect_online_candidates(&state, &offline_node_id, has_project);
     if candidates.is_empty() {
         return;
     }
@@ -1141,6 +1158,7 @@ mod tests {
             tailscale_url: format!("http://100.64.0.1:47822/{id}"),
             token_secret_key: format!("worker/{id}/token"),
             enabled: true,
+            no_project_work: false,
             auto_sync_configs: true,
             routing_priority: 100,
             max_slots_override: None,
@@ -1312,7 +1330,7 @@ mod tests {
             }
 
             let ids = |f: &Fixture| {
-                collect_online_candidates(&f.state, "node_offline")
+                collect_online_candidates(&f.state, "node_offline", true)
                     .into_iter()
                     .map(|c| c.id)
                     .collect::<Vec<_>>()
@@ -1407,7 +1425,7 @@ mod tests {
             )
             .unwrap();
 
-            let candidates = collect_online_candidates(&f.state, "node_offline");
+            let candidates = collect_online_candidates(&f.state, "node_offline", true);
             let (best_id, reason) = deterministic_fallback_pick(&candidates);
             assert_eq!(best_id, "local");
 

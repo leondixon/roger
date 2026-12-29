@@ -260,6 +260,8 @@ pub struct WorkerNodeView {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
+    pub no_project_work: bool,
+    #[serde(default)]
     pub auto_sync_configs: bool,
     #[serde(default)]
     pub routing_priority: i32,
@@ -327,6 +329,8 @@ pub struct WorkerPairReq {
     pub max_slots_override: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_project_work: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -335,6 +339,8 @@ pub struct PatchWorkerReq {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_project_work: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_sync_configs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

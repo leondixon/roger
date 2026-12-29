@@ -1908,6 +1908,7 @@ mod tests {
                     routing_priority: None,
                     max_slots_override: Some(2),
                     projects_root: None,
+                    no_project_work: None,
                 },
             )
             .await

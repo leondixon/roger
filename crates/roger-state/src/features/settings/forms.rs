@@ -440,6 +440,7 @@ impl AppState {
             routing_priority: None,
             max_slots_override: None,
             projects_root: None,
+            no_project_work: None,
         };
         self.request(WorkerCommand::Pair { body })
     }

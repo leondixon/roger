@@ -143,6 +143,8 @@ pub struct WorkerNodeRecord {
     pub tailscale_url: String,
     pub token_secret_key: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub no_project_work: bool,
     pub auto_sync_configs: bool,
     pub routing_priority: i32,
     pub max_slots_override: Option<u32>,
@@ -161,6 +163,8 @@ pub struct WorkerNodeRecord {
 pub struct PatchWorkerReq {
     pub name: Option<String>,
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub no_project_work: Option<bool>,
     pub auto_sync_configs: Option<bool>,
     pub routing_priority: Option<i32>,
     pub max_slots_override: Option<Option<u32>>,

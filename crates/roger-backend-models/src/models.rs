@@ -472,6 +472,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub node_routing_excluded_nodes: Vec<String>,
     #[serde(default)]
+    pub local_no_project_work: bool,
+    #[serde(default)]
     pub projects_root: String,
 }
 
@@ -637,6 +639,7 @@ impl Default for AppSettings {
             node_routing_mode: NodeRoutingMode::default(),
             node_routing_instructions: String::new(),
             node_routing_excluded_nodes: Vec::new(),
+            local_no_project_work: false,
             projects_root: String::new(),
         }
     }
@@ -713,6 +716,8 @@ pub struct PatchSettingsReq {
     pub node_routing_instructions: Option<String>,
     #[serde(default)]
     pub node_routing_excluded_nodes: Option<Vec<String>>,
+    #[serde(default)]
+    pub local_no_project_work: Option<bool>,
     #[serde(default)]
     pub projects_root: Option<String>,
 }

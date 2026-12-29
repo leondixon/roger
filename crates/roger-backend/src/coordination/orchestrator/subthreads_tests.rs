@@ -1310,6 +1310,7 @@ mod excluded_machine {
                 token_secret_key: format!("worker_token_{WORKER_ID}"),
                 enabled: true,
                 auto_sync_configs: false,
+                no_project_work: false,
                 routing_priority: 100,
                 max_slots_override: None,
                 status: WorkerNodeStatus::Online,

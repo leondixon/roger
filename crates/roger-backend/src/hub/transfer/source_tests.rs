@@ -519,3 +519,34 @@ async fn a_switched_off_worker_has_no_connection_left_until_switched_on() {
     until("connected again", connected).await;
     switch_workers_off(&mac.state, &ids).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transfer_carries_worker_no_project_work_to_hub_local_no_project_work() {
+    let (book, threads) = source().await;
+    let handed = vec![threads.remote.clone()];
+
+    let out_working = temp("hub-working");
+    safe_copy(&book.state, &out_working, &spec(&book, &handed)).unwrap();
+    let copy_working = Connection::open(out_working.join("clankers.db")).unwrap();
+    let working_json: String = copy_working
+        .query_row("SELECT value_json FROM settings WHERE key='app'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let working_settings: AppSettings = serde_json::from_str(&working_json).unwrap();
+    assert!(!working_settings.local_no_project_work);
+
+    book.run_sql(&format!(
+        "UPDATE worker_nodes SET no_project_work = 1 WHERE id = '{MINI}'"
+    ));
+    let out_pi = temp("hub-no-project");
+    safe_copy(&book.state, &out_pi, &spec(&book, &handed)).unwrap();
+    let copy_pi = Connection::open(out_pi.join("clankers.db")).unwrap();
+    let pi_json: String = copy_pi
+        .query_row("SELECT value_json FROM settings WHERE key='app'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let pi_settings: AppSettings = serde_json::from_str(&pi_json).unwrap();
+    assert!(pi_settings.local_no_project_work);
+}

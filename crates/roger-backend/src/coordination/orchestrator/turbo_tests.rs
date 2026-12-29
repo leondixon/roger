@@ -179,6 +179,7 @@ pub(super) async fn pair_worker(f: &Fixture, name: &str, slots: u32, url: Option
                 tailscale_url: url,
                 pairing_token: token,
                 auto_sync_configs: false,
+                no_project_work: None,
                 routing_priority: None,
                 max_slots_override: Some(slots),
                 projects_root: None,

@@ -1069,7 +1069,30 @@ fn hub(view: &View<'_>) -> Element {
             );
         }
     }
-    card.child(actions).children(super::transfer::section(view))
+    let local_no_project_work = state
+        .settings
+        .as_ref()
+        .is_some_and(|s| s.local_no_project_work);
+    let local_no_project_work_label = "Machine actions only (no project work)";
+    let local_no_project_work_action: UiAction = SettingsAction::Patch(serde_json::json!({
+        "local_no_project_work": !local_no_project_work
+    }))
+    .into();
+    let local_no_project_work_switch = view.switch_small(
+        "hub-local-no-project-work",
+        local_no_project_work_label,
+        local_no_project_work,
+        local_no_project_work_action,
+    );
+    card.child(actions)
+        .child(divider(tokens))
+        .child(view.setting_custom(
+            local_no_project_work_label,
+            "Allows terminals, machine actions, and hub coordination on this machine while keeping project threads on workers.",
+            local_no_project_work_switch,
+            true,
+        ))
+        .children(super::transfer::section(view))
 }
 
 fn pair(view: &View<'_>) -> Element {
@@ -1744,6 +1767,12 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         view.status_badge(tone, status_label(worker.status)),
         view.status_badge(sync_tone, sync_label),
     ];
+    if worker.no_project_work {
+        badges.push(
+            view.status_badge(Tone::Neutral, "Machine actions only")
+                .with_test_id(format!("worker-no-project-work-badge-{id}")),
+        );
+    }
     if let Some(load) = worker.telemetry.load.as_ref() {
         let stage_badge = match load.stage {
             LoadStage::Open => Some((Tone::Success, "Open")),
@@ -2204,6 +2233,29 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         true,
     );
 
+    let no_project_work_label = "Machine actions only (no project work)";
+    let no_project_work_update = WorkerCommand::Update {
+        id: id.clone(),
+        body: PatchWorkerReq {
+            no_project_work: Some(!worker.no_project_work),
+            ..Default::default()
+        },
+    };
+    let no_project_work_id = format!("worker-no-project-work-{id}");
+    let mut no_project_work_switch = view.switch_small(
+        &no_project_work_id,
+        no_project_work_label,
+        worker.no_project_work,
+        run(no_project_work_update),
+    );
+    if view.state.hub_transfer_locked() {
+        no_project_work_switch.action = None;
+        no_project_work_switch = no_project_work_switch
+            .with_disabled(true)
+            .with_focusable(false)
+            .with_effects(0.5, 0.0, 0.0);
+    }
+
     let auto_sync = "Keep up to date";
     let update = WorkerCommand::Update {
         id: id.clone(),
@@ -2224,6 +2276,13 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     }
     card.child(divider(tokens))
         .child(thread_limit_row)
+        .child(divider(tokens))
+        .child(view.setting_custom(
+            no_project_work_label,
+            "Allows terminals and machine actions on this worker without routing project threads here.",
+            no_project_work_switch,
+            true,
+        ))
         .child(divider(tokens))
         .child(view.setting_custom(
             auto_sync,
@@ -3173,5 +3232,82 @@ mod tests {
             .ui_tree
             .find_by_test_id("worker-projects-offline-offline-box")
             .is_some());
+    }
+
+    #[test]
+    fn no_project_work_badge_and_toggles_render_for_workers_and_hub() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.settings_open = true;
+        state.settings_section = SettingsSection::Workers;
+        state.settings = Some(AppSettings {
+            local_no_project_work: true,
+            ..Default::default()
+        });
+        state.workers = vec![
+            WorkerNodeView {
+                id: "pi".to_string(),
+                name: "Raspberry Pi".to_string(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                no_project_work: true,
+                ..Default::default()
+            },
+            WorkerNodeView {
+                id: "mini".to_string(),
+                name: "Mac Mini".to_string(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                no_project_work: false,
+                ..Default::default()
+            },
+        ];
+
+        let bundle = TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let frame = render_view(
+            &state,
+            &tokens,
+            Size::new(1280.0, 2000.0),
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+
+        let pi_badge = frame
+            .ui_tree
+            .find_by_test_id("worker-no-project-work-badge-pi")
+            .expect("pi no_project_work badge");
+        assert_eq!(pi_badge.label, "Machine actions only");
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("worker-no-project-work-badge-mini")
+            .is_none());
+
+        let pi_toggle = frame
+            .ui_tree
+            .find_by_test_id("worker-no-project-work-pi")
+            .expect("pi toggle");
+        assert_eq!(pi_toggle.label, "Machine actions only (no project work)");
+        assert_eq!(pi_toggle.checked, Some(true));
+        assert!(!pi_toggle.disabled);
+
+        let mini_toggle = frame
+            .ui_tree
+            .find_by_test_id("worker-no-project-work-mini")
+            .expect("mini toggle");
+        assert_eq!(mini_toggle.checked, Some(false));
+        assert!(!mini_toggle.disabled);
+
+        let hub_toggle = frame
+            .ui_tree
+            .find_by_test_id("hub-local-no-project-work")
+            .expect("hub local_no_project_work toggle");
+        assert_eq!(hub_toggle.label, "Machine actions only (no project work)");
+        assert_eq!(hub_toggle.checked, Some(true));
     }
 }
