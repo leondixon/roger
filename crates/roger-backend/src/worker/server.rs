@@ -1,5 +1,6 @@
 use crate::db::{Database, PersistedAcpSession};
 use crate::events::{EventHub, ServerEvent};
+use crate::hub::transfer::receive::{self, Receiver};
 use crate::mcp::registry::McpRegistry;
 use crate::models::{ChatMessage, GitDiffResponse, PermissionDecisionReq, Project};
 use crate::runtime::acp_manager::{
@@ -871,6 +872,8 @@ async fn worker_auth_middleware(
 }
 
 pub fn build_worker_router(state: WorkerServerState) -> Router {
+    let receiver = Receiver::system();
+    receiver.follow_projects_root(state.projects_root.clone());
     Router::new()
         .route("/worker/health", get(health_handler))
         .route("/worker/probe", get(probe_handler))
@@ -916,11 +919,9 @@ pub fn build_worker_router(state: WorkerServerState) -> Router {
             post(update_handler).layer(DefaultBodyLimit::max(self_update::MAX_BUILD_BYTES)),
         )
         .route("/worker/update/from-git", post(update_from_git_handler))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            worker_auth_middleware,
-        ))
-        .with_state(state)
+        .with_state(state.clone())
+        .merge(receive::router(receiver))
+        .layer(middleware::from_fn_with_state(state, worker_auth_middleware))
 }
 
 async fn health_handler(State(state): State<WorkerServerState>) -> impl IntoResponse {
@@ -2955,7 +2956,8 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
         .await
         .map_err(|e| format!("Failed to bind worker on {bind_addr}: {e}"))?;
     println!("roger-worker '{worker_name}' listening on http://{bind_addr} (mcp-proxy :{proxy_port})");
-    let res = axum::serve(listener, app)
+    let service = app.into_make_service_with_connect_info::<SocketAddr>();
+    let res = axum::serve(listener, service)
         .with_graceful_shutdown(async move {
             worker_shutdown_signal().await;
             let _ = ws_shutdown.send(Some("Worker shutting down".to_string()));

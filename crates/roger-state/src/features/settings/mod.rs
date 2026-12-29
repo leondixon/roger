@@ -3,6 +3,7 @@ pub mod hub;
 mod models;
 mod recorder;
 mod replies;
+mod transfer;
 
 pub use forms::{
     effective_worker_max_slots, field, NumberSetting, CLI_PATHS, CREDENTIALS, NUMBERS,
@@ -16,6 +17,11 @@ pub(crate) use models::picked;
 pub use models::{fallback_key, ProviderModel};
 pub use recorder::command_name;
 pub use replies::status_label;
+pub use transfer::{
+    TransferPhase, TransferView, ACTION_TRANSFER_CANCEL, ACTION_TRANSFER_CHECK,
+    ACTION_TRANSFER_CONFIRM, ACTION_TRANSFER_DEMO_NEXT, ACTION_TRANSFER_DISMISS,
+    ACTION_TRANSFER_PICK, ACTION_TRANSFER_SAVE,
+};
 
 use crate::events::upsert_by_id;
 use crate::logic::integrations::shortcuts::{
@@ -74,6 +80,7 @@ pub struct SettingsState {
     pub worker_sync_results: Vec<WorkerSyncOutcome>,
     pub worker_github_tokens: Vec<WorkerGithubTokenView>,
     pub hub: HubState,
+    pub transfer: TransferView,
     pub draft: SettingsDraft,
     checking_update: bool,
     refreshing_models: bool,
@@ -208,7 +215,13 @@ impl AppState {
             SettingsAction::SetPairAutoSync(sync) => {
                 self.features.settings.draft.pair_without_sync = !sync;
             }
+            SettingsAction::PairWorker if self.hub_transfer_locked() => {}
             SettingsAction::PairWorker => return self.pair_worker(),
+            SettingsAction::UpdateBusyWorker { .. } | SettingsAction::DeleteWorker(_)
+                if self.hub_transfer_locked() =>
+            {
+                self.features.settings.draft.confirming = None;
+            }
             SettingsAction::UpdateBusyWorker { id, force } => {
                 self.features.settings.draft.confirming = None;
                 return self.request(if force {

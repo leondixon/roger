@@ -41,6 +41,7 @@ pub struct HubPrefs {
     pub connected: bool,
     pub hub_name: Option<String>,
     pub last_seen_ms: Option<i64>,
+    pub dismissed_transfer: Option<String>,
 }
 
 impl Default for UiPrefs {

@@ -3,13 +3,18 @@ use super::BackendClient;
 #[cfg(not(target_arch = "wasm32"))]
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 #[cfg(not(target_arch = "wasm32"))]
-use roger_protocol::SyncHubConfig;
+use roger_protocol::{SyncHubConfig, TransferAsk, TransferOverview, TransferReport, TransferStatus};
 use roger_protocol::{HubInfo, SyncStatus};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 use url::{Host, Url};
 
 pub const HUB_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// why: the check reaches both Macs and can take up to a minute.
+#[cfg(not(target_arch = "wasm32"))]
+const TRANSFER_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+#[cfg(not(target_arch = "wasm32"))]
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncApiOutcome {
@@ -109,6 +114,111 @@ impl BackendClient {
         let request = client.get(self.endpoint("/api/sync/status"));
         send_sync_request(request).await
     }
+
+    fn transfer_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<reqwest::RequestBuilder, String> {
+        if !is_loopback_backend_url(&self.base_url) {
+            return Err("Transferring the hub requires a local Roger backend.".to_string());
+        }
+        let client = self
+            .sync_http_client(timeout)
+            .ok_or_else(|| UNANSWERED.to_string())?;
+        Ok(client.request(method, self.endpoint(path)))
+    }
+
+    pub async fn check_hub_transfer(&self, node_id: &str) -> Result<TransferReport, String> {
+        let ask = TransferAsk {
+            node_id: node_id.to_string(),
+        };
+        let request = self.transfer_request(
+            reqwest::Method::POST,
+            "/api/hub/transfer/check",
+            TRANSFER_CHECK_TIMEOUT,
+        )?;
+        read_json(send_transfer(request.json(&ask)).await?).await
+    }
+
+    pub async fn start_hub_transfer(&self, node_id: &str) -> Result<TransferStatus, String> {
+        let ask = TransferAsk {
+            node_id: node_id.to_string(),
+        };
+        let request = self.transfer_request(
+            reqwest::Method::POST,
+            "/api/hub/transfer",
+            TRANSFER_TIMEOUT,
+        )?;
+        read_json(send_transfer(request.json(&ask)).await?).await
+    }
+
+    pub async fn hub_transfer_status(&self) -> Result<Option<TransferStatus>, String> {
+        let request = self.transfer_request(
+            reqwest::Method::GET,
+            "/api/hub/transfer",
+            TRANSFER_TIMEOUT,
+        )?;
+        let overview: TransferOverview = read_json(send_transfer(request).await?).await?;
+        Ok(overview.status)
+    }
+
+    /// why: `None` once the connection has been acknowledged.
+    pub async fn hub_transfer_connection(&self) -> Result<Option<SyncHubConfig>, String> {
+        let request = self.transfer_request(
+            reqwest::Method::GET,
+            "/api/hub/transfer/connection",
+            TRANSFER_TIMEOUT,
+        )?;
+        let response = request.send().await.map_err(|_| UNANSWERED.to_string())?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        read_json(accept_transfer(response).await?).await.map(Some)
+    }
+
+    pub async fn acknowledge_hub_transfer(&self) -> Result<(), String> {
+        let request = self.transfer_request(
+            reqwest::Method::DELETE,
+            "/api/hub/transfer/connection",
+            TRANSFER_TIMEOUT,
+        )?;
+        send_transfer(request).await.map(|_| ())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const UNANSWERED: &str = "Roger's backend did not answer.";
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn send_transfer(request: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+    let response = request.send().await.map_err(|_| UNANSWERED.to_string())?;
+    accept_transfer(response).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn accept_transfer(response: reqwest::Response) -> Result<reqwest::Response, String> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let detail = response
+        .json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|body| body["error"].as_str().map(str::trim).map(str::to_string))
+        .filter(|detail| !detail.is_empty());
+    Err(detail.unwrap_or_else(|| format!("Roger's backend answered {status}.")))
+}
+
+/// why: a decode error can quote the body, which may hold the hub token, so it is not passed on.
+#[cfg(not(target_arch = "wasm32"))]
+async fn read_json<T: serde::de::DeserializeOwned>(response: reqwest::Response) -> Result<T, String> {
+    response
+        .json()
+        .await
+        .map_err(|_| "Roger's backend sent an answer this app can't read.".to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -24,6 +24,7 @@ Settings, keys, agent sessions, workers, caches, side chats outside threads, and
 | Connection, hub routes, waiting changes, clash cards | `crates/roger-backend/src/sync` |
 | Which Mac a thread runs on | `coordination/orchestrator/home.rs` |
 | Settings and status line | `crates/roger-app/src/gui/hub.rs`, `roger-state/src/features/settings/hub.rs` |
+| Transferring the hub to a worker's Mac | `crates/roger-backend/src/hub/transfer` |
 
 Both Rogers must be the same version. If their tables differ, syncing stops and says which Macs to update.
 
@@ -42,9 +43,43 @@ Then enter its address and token in Settings, Workers, Hub.
 
 Pair a phone by making a code (`POST /api/devices/pairings` with the hub token), opening `https://<name>/m/` on the phone and entering it. A code works once, for five minutes, and is burned after five wrong tries. The phone then holds a per-device cookie that can be revoked with `DELETE /api/devices/{id}`. Paired phones cannot use `/mcp/*`, the vault, project secrets, workers, sync, device management or integration-token routes, and they never see API keys in settings.
 
+## Transferring the hub to another Mac
+
+In Settings, Workers, Hub, press **Transfer hub to <worker>**. It moves this Roger to the Mac of that paired worker, which becomes the hub, and this Mac becomes a member. It is for a Mac that is not yet connected to a hub.
+
+### Before
+
+1. Install the same Roger on both Macs. The worker on the new hub must run from `Roger.app`, or it cannot serve the phone app: `/Applications/Roger.app/Contents/MacOS/roger-backend worker install`.
+2. On that Mac sign in the same agents, turn off system sleep and log in automatically.
+3. Finish every thread whose files are on **its** worker. Unfinished threads on other workers are handed to the new hub.
+
+### What it does
+
+| Step | What happens |
+| --- | --- |
+| Check | Version, 100 GB free, memory, agents, phone app, Keychain, GitHub access, workers. Changes nothing, and names the fix |
+| Pause | Autopilot and the queue stop |
+| Back up | This Mac to `hub-transfer-backups/` in its data folder; the other to `roger-hub/transfer-backups/` |
+| Switch off workers here | So nothing changes after the copy, and only one Mac ever drives a worker |
+| Copy | Database, attachments, settings and keys |
+| Start the hub | Clones the projects, installs the hub service, serves HTTPS on port **8443** (443 is left alone), then gives it the workers |
+| Connect | This Mac syncs with the hub, autopilot goes on there only, and the worker service there is removed |
+
+Progress shows in Settings. A failure, or Roger quitting midway, puts the old setup back. Old workers are switched on again only after the new hub confirms it has stopped; until then Settings shows that it is waiting. If this Mac cannot reach it, run `/Applications/Roger.app/Contents/MacOS/roger-backend hub uninstall` on it to stop the hub; the undo finishes once the two can talk again.
+
+### Afterwards
+
+- Pair phones again at the new address, `https://<name>.<tailnet>.ts.net:8443/m/`.
+- Keep the workers on this Mac switched off.
+- The hub does not update itself. When you update Roger here, update it there too, or syncing stops until both match.
+- The hub runs the program file the worker ran. Keep `Roger.app` where it is.
+- The backups contain keys. Delete them when you no longer need them.
+
+Worktrees, build caches and agent sessions are not copied or backed up. The exception is the sessions of handed threads, whose files are on a worker.
+
 ## Moving the workers to the hub
 
-The hub is where threads live, so give it the workers too. Do the first stage any time. The rest interrupts work on the workers.
+The manual way, for when the hub already exists. Do the first stage any time. The rest interrupts work on the workers.
 
 ### Before
 

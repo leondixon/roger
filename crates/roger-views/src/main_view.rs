@@ -184,6 +184,7 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(settings_on_top.then(settings).flatten());
     root = root.children(crate::features::shell::api_key_modal(ctx));
     root = root.children(crate::features::settings::busy_update_modal(ctx));
+    root = root.children(crate::features::settings::transfer_confirm_modal(ctx));
     root = root.children(crate::features::shell::search_palette(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 

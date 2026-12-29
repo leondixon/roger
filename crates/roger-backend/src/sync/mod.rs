@@ -292,6 +292,14 @@ fn was_on(state: &AppState) -> Result<bool, String> {
     })
 }
 
+/// why: once installed the journal's triggers record every change, connected or not.
+pub(crate) fn installed_journal(state: &AppState) -> Result<Option<Arc<Journal>>, String> {
+    if !was_on(state)? {
+        return Ok(None);
+    }
+    turn_on(state).map(Some)
+}
+
 /// why: called before anything else runs; a hub always syncs, and a member keeps noting changes until it reconnects.
 pub fn resume(state: &AppState) -> Result<(), String> {
     if !state.hub_identity.hub && !was_on(state)? {
@@ -476,30 +484,52 @@ async fn connect(
         Ok(link) => link,
         Err(e) => return refuse(StatusCode::BAD_REQUEST, e),
     };
-    if let Err(e) = turn_on(&state) {
+    if let Err(e) = follow(&state, link).await {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
-    let _configuring = state.sync.configuring.lock().await;
-    let same = state.sync.link().is_some_and(|old| old.is_same(&link));
-    if same {
-        state.sync.nudge();
-    } else {
-        stop_loops(&state.sync).await;
-        state.sync.forget_shared_files();
-        *hold(&state.sync.link) = Some(link.clone());
-        *hold(&state.sync.hub_id) = None;
-        state.sync.set_repo_updates_seen(0);
-        hold(&state.sync.seen).clear();
-        take_asks(&state, Asks::default());
-        *hold(&state.sync.status) = SyncStatus {
-            on: true,
-            state: SyncState::Connecting,
-            ..SyncStatus::default()
-        };
-        *hold(&state.sync.loops) = member::start(&state, link);
-    }
-    drop(_configuring);
     get_status(State(state)).await
+}
+
+async fn follow(state: &AppState, link: Link) -> Result<(), String> {
+    turn_on(state)?;
+    let _configuring = state.sync.configuring.lock().await;
+    if state.sync.link().is_some_and(|old| old.is_same(&link)) {
+        state.sync.nudge();
+        return Ok(());
+    }
+    stop_loops(&state.sync).await;
+    state.sync.forget_shared_files();
+    *hold(&state.sync.link) = Some(link.clone());
+    *hold(&state.sync.hub_id) = None;
+    state.sync.set_repo_updates_seen(0);
+    hold(&state.sync.seen).clear();
+    take_asks(state, Asks::default());
+    *hold(&state.sync.status) = SyncStatus {
+        on: true,
+        state: SyncState::Connecting,
+        ..SyncStatus::default()
+    };
+    *hold(&state.sync.loops) = member::start(state, link);
+    Ok(())
+}
+
+pub(crate) async fn connect_to(state: &AppState, address: &str, token: &str) -> Result<(), String> {
+    follow(state, Link::new(address, token)?).await
+}
+
+pub(crate) fn is_connected(state: &AppState) -> bool {
+    state.sync.link().is_some()
+}
+
+pub(crate) async fn leave_hub(state: &AppState) {
+    let _configuring = state.sync.configuring.lock().await;
+    stop_loops(&state.sync).await;
+    *hold(&state.sync.link) = None;
+    *hold(&state.sync.hub_id) = None;
+    state.sync.set_repo_updates_seen(0);
+    hold(&state.sync.seen).clear();
+    *hold(&state.sync.status) = SyncStatus::default();
+    take_asks(state, Asks::default());
 }
 
 async fn stop_loops(sync: &SyncService) {
@@ -518,14 +548,7 @@ async fn disconnect(
         return refused;
     }
     if !state.hub_identity.hub {
-        let _configuring = state.sync.configuring.lock().await;
-        stop_loops(&state.sync).await;
-        *hold(&state.sync.link) = None;
-        *hold(&state.sync.hub_id) = None;
-        state.sync.set_repo_updates_seen(0);
-        hold(&state.sync.seen).clear();
-        *hold(&state.sync.status) = SyncStatus::default();
-        take_asks(&state, Asks::default());
+        leave_hub(&state).await;
     }
     get_status(State(state)).await
 }

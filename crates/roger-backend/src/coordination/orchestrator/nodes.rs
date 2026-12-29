@@ -227,6 +227,40 @@ struct ActiveRemoteRun {
     progress_tx: mpsc::Sender<RemoteTurnEvent>,
 }
 
+type LoopCounts = Arc<std::sync::Mutex<HashMap<String, usize>>>;
+
+/// why: a connection leaves the map as soon as it is told to stop, while its loop may still send.
+struct RunningLoop {
+    counts: LoopCounts,
+    node_id: String,
+}
+
+impl RunningLoop {
+    fn enter(counts: &LoopCounts, node_id: &str) -> Self {
+        *counts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(node_id.to_string())
+            .or_default() += 1;
+        Self {
+            counts: counts.clone(),
+            node_id: node_id.to_string(),
+        }
+    }
+}
+
+impl Drop for RunningLoop {
+    fn drop(&mut self) {
+        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = counts.get_mut(&self.node_id) {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(&self.node_id);
+            }
+        }
+    }
+}
+
 struct LiveConnection {
     id: Uuid,
     tx: mpsc::UnboundedSender<HubToWorkerFrame>,
@@ -319,6 +353,7 @@ pub struct WorkerNodeManager {
     checkout_unsupported_nodes: Arc<std::sync::Mutex<HashMap<String, Option<String>>>>,
     http: reqwest::Client,
     supervisor_started: Arc<AtomicBool>,
+    running_loops: LoopCounts,
     origin_sync_poller_started: Arc<AtomicBool>,
     update_trackers: Arc<std::sync::Mutex<HashMap<String, NodeUpdateTracker>>>,
     retry_base_backoff: Duration,
@@ -359,6 +394,7 @@ impl WorkerNodeManager {
             checkout_unsupported_nodes: Arc::new(std::sync::Mutex::new(HashMap::new())),
             http,
             supervisor_started: Arc::new(AtomicBool::new(false)),
+            running_loops: LoopCounts::default(),
             origin_sync_poller_started: Arc::new(AtomicBool::new(false)),
             update_trackers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             retry_base_backoff: UPDATE_RETRY_BASE_BACKOFF,
@@ -843,7 +879,9 @@ impl WorkerNodeManager {
 
         super::origin_sync::spawn_origin_sync_poller(state.clone());
         let manager = self.clone();
+        let running = RunningLoop::enter(&self.running_loops, &node_id);
         tokio::spawn(async move {
+            let _running = running;
             manager.connection_loop(state, node_id, conn_id, stop_rx).await;
         });
     }
@@ -856,6 +894,26 @@ impl WorkerNodeManager {
         };
         if let Some(conn) = removed {
             let _ = conn.stop_tx.send(true);
+        }
+    }
+
+    /// why: returns only once nothing is left that could send this worker a frame.
+    pub async fn stop_connection(&self, node_id: &str, within: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + within;
+        loop {
+            self.disconnect_node(node_id).await;
+            let running = self
+                .running_loops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(node_id);
+            if !running {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("The connection to worker '{node_id}' did not stop."));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
@@ -1085,11 +1143,13 @@ impl WorkerNodeManager {
                     _ = &mut writer_task => {}
                     _ = tokio::time::sleep(Duration::from_millis(200)) => {
                         writer_task.abort();
+                        let _ = writer_task.await;
                     }
                 }
                 break;
             }
             writer_task.abort();
+            let _ = writer_task.await;
             {
                 let mut guard = self.connections.lock().await;
                 if let Some(entry) = guard.get_mut(&node_id).filter(|e| e.id == conn_id) {

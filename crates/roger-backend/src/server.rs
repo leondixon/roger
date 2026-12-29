@@ -232,6 +232,7 @@ pub(crate) async fn serve(config: ServeConfig) {
     if let Err(e) = sync::resume(&state) {
         eprintln!("[sync] could not start: {e}");
     }
+    hub::transfer::run::recover(&state);
     let _hub_backups = hub_mode.then(|| hub::backup::spawn_hub_backup_task(state.data_dir.clone()));
     state.auto_fix = coordination::auto_fix::AutoFix::from_env();
     let startup_recovery = state.orchestrator.begin_startup_recovery();

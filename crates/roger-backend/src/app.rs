@@ -70,6 +70,7 @@ pub struct AppState {
     pub sync: Arc<SyncService>,
     pub devices: crate::auth::devices::DeviceService,
     pub web_dir: Option<PathBuf>,
+    pub hub_transfer: Arc<crate::hub::transfer::run::TransferService>,
 }
 
 impl AppState {
@@ -149,6 +150,7 @@ impl AppState {
             hub_identity,
             devices: crate::auth::devices::DeviceService::new(None),
             web_dir: None,
+            hub_transfer: Arc::default(),
         }
     }
 }

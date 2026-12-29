@@ -367,6 +367,24 @@ impl Journal {
         })
     }
 
+    /// why: the row becomes another machine's without being sent there, which already has it.
+    pub fn hand_to(&self, conn: &Connection, table: &str, id: &str, machine: &str) -> Result<()> {
+        let spec = self.catalog.table(table)?;
+        let Home::Column(column) = spec.home else {
+            return Err(SyncError::Domain(format!("{table} has no home to change")));
+        };
+        self.without_recording(conn, || {
+            conn.execute(
+                &format!(
+                    "UPDATE {table} SET {column}=?2 WHERE {}=?1",
+                    spec.id_sql("")
+                ),
+                [id, machine],
+            )?;
+            self.stamp_tree(conn, table, id, Some(machine))
+        })
+    }
+
     /// why: another Mac kept this thread first, so its version replaces the one here.
     pub fn give_up(&self, conn: &Connection, table: &str, id: &str) -> Result<()> {
         let spec = self.catalog.table(table)?;

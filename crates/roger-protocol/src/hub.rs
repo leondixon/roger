@@ -61,3 +61,132 @@ pub struct SyncStatus {
     pub clashes: u64,
     pub machines: Vec<SyncMachine>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferState {
+    #[default]
+    Running,
+    Done,
+    RollingBack,
+    RolledBack,
+    WaitingToUndo,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferStepName {
+    #[default]
+    Check,
+    Pause,
+    Backup,
+    SwitchOff,
+    Copy,
+    Start,
+    Connect,
+    #[serde(other)]
+    Unknown,
+}
+
+impl TransferStepName {
+    pub const ALL: [Self; 7] = [
+        Self::Check,
+        Self::Pause,
+        Self::Backup,
+        Self::SwitchOff,
+        Self::Copy,
+        Self::Start,
+        Self::Connect,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Check => "Check",
+            Self::Pause => "Pause",
+            Self::Backup => "Back up",
+            Self::Copy => "Copy",
+            Self::SwitchOff => "Switch off workers here",
+            Self::Start => "Start the hub",
+            Self::Connect => "Connect",
+            Self::Unknown => "Step",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferStepState {
+    #[default]
+    Waiting,
+    Running,
+    Done,
+    Failed,
+    Undone,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferStep {
+    pub name: TransferStepName,
+    pub state: TransferStepState,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferProblem {
+    pub step: TransferStepName,
+    pub what: String,
+    pub fix: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferStatus {
+    pub id: String,
+    pub node_id: String,
+    pub target: String,
+    pub state: TransferState,
+    pub steps: Vec<TransferStep>,
+    pub failure: Option<TransferProblem>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferCheck {
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
+    pub fix: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferReport {
+    pub node_id: String,
+    pub target: String,
+    pub checks: Vec<TransferCheck>,
+    pub warnings: Vec<String>,
+}
+
+impl TransferReport {
+    pub fn passed(&self) -> bool {
+        !self.checks.is_empty() && self.checks.iter().all(|check| check.ok)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TransferAsk {
+    pub node_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferOverview {
+    pub status: Option<TransferStatus>,
+}

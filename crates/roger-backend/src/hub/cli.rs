@@ -16,7 +16,7 @@ use crate::ServeConfig;
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -582,16 +582,16 @@ fn cmd_serve(args: &[String]) -> Result<(), HubCliError> {
 
 pub const TAILSCALE_HTTPS_PORT: u16 = 443;
 
-pub fn tailscale_serve_args(bind_ip: IpAddr, port: u16) -> Vec<String> {
-    let target = match bind_ip {
-        IpAddr::V4(ip) => format!("http://{ip}:{port}"),
-        IpAddr::V6(ip) => format!("http://[{ip}]:{port}"),
-    };
+fn serve_target(bind_ip: IpAddr, port: u16) -> String {
+    format!("http://{}", SocketAddr::new(bind_ip, port))
+}
+
+pub fn tailscale_serve_args(bind_ip: IpAddr, port: u16, https_port: u16) -> Vec<String> {
     vec![
         "serve".to_string(),
         "--bg".to_string(),
-        format!("--https={TAILSCALE_HTTPS_PORT}"),
-        target,
+        format!("--https={https_port}"),
+        serve_target(bind_ip, port),
     ]
 }
 
@@ -648,11 +648,103 @@ pub fn funnel_is_on_for_port(funnel_status: &str, https_port: u16) -> bool {
     false
 }
 
-pub fn public_url_for(dns_name: &str) -> String {
-    format!("https://{dns_name}")
+pub fn public_url_for(dns_name: &str, https_port: u16) -> String {
+    if https_port == TAILSCALE_HTTPS_PORT {
+        format!("https://{dns_name}")
+    } else {
+        format!("https://{dns_name}:{https_port}")
+    }
 }
 
-fn run_tailscale(args: &[String]) -> Result<String, HubCliError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServePort {
+    Free,
+    Ours,
+    Taken,
+}
+
+/// why: `ours` is the proxy target this hub would publish; serving exactly that may be redone.
+pub fn serve_port_state(
+    serve_status_json: &str,
+    https_port: u16,
+    ours: Option<&str>,
+) -> Result<ServePort, HubCliError> {
+    let trimmed = serve_status_json.trim();
+    if trimmed.is_empty() {
+        return Ok(ServePort::Free);
+    }
+    let status: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
+        HubCliError::Runtime(format!("Could not parse `tailscale serve status --json`: {e}"))
+    })?;
+    let port = https_port.to_string();
+    let suffix = format!(":{https_port}");
+    let foreground = status
+        .get("Foreground")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flat_map(|sessions| sessions.values());
+    let mut found = ServePort::Free;
+    for config in std::iter::once(&status).chain(foreground) {
+        if config.get("TCP").and_then(|tcp| tcp.get(&port)).is_none() {
+            continue;
+        }
+        let handlers: Vec<&serde_json::Value> = config
+            .get("Web")
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(host, _)| host.ends_with(&suffix))
+            .filter_map(|(_, web)| web.get("Handlers")?.as_object())
+            .flat_map(|handlers| handlers.values())
+            .collect();
+        let only_ours = !handlers.is_empty()
+            && handlers
+                .iter()
+                .all(|h| h.get("Proxy").and_then(serde_json::Value::as_str) == ours && ours.is_some());
+        if !only_ours {
+            return Ok(ServePort::Taken);
+        }
+        found = ServePort::Ours;
+    }
+    Ok(found)
+}
+
+fn current_serve_port(https_port: u16, ours: Option<&str>) -> Result<ServePort, HubCliError> {
+    let args = ["serve", "status", "--json"].map(str::to_string);
+    serve_port_state(&run_tailscale(&args)?, https_port, ours)
+}
+
+pub fn publish_https(bind_ip: IpAddr, port: u16, https_port: u16) -> Result<String, HubCliError> {
+    let funnel = run_tailscale(&["funnel".to_string(), "status".to_string()])?;
+    if funnel_is_on_for_port(&funnel, https_port) {
+        return Err(HubCliError::Runtime(format!(
+            "Tailscale Funnel is on for port {https_port}, which would expose the hub to the public internet. Turn it off with `tailscale funnel --https={https_port} off` and run this again."
+        )));
+    }
+    let status = run_tailscale(&["status".to_string(), "--json".to_string()])?;
+    let dns_name = parse_tailscale_dns_name(&status)?;
+    if current_serve_port(https_port, Some(&serve_target(bind_ip, port)))? == ServePort::Taken {
+        return Err(HubCliError::Runtime(format!(
+            "Port {https_port} is already serving something else with `tailscale serve`. Choose another with --https-port."
+        )));
+    }
+    run_tailscale(&tailscale_serve_args(bind_ip, port, https_port))?;
+    Ok(public_url_for(&dns_name, https_port))
+}
+
+pub fn unpublish_https(https_port: u16) -> Result<(), HubCliError> {
+    if current_serve_port(https_port, None)? == ServePort::Free {
+        return Ok(());
+    }
+    let args = [
+        "serve".to_string(),
+        format!("--https={https_port}"),
+        "off".to_string(),
+    ];
+    run_tailscale(&args).map(|_| ())
+}
+
+pub fn run_tailscale(args: &[String]) -> Result<String, HubCliError> {
     let out = std::process::Command::new("tailscale")
         .args(args)
         .output()
@@ -670,17 +762,19 @@ fn run_tailscale(args: &[String]) -> Result<String, HubCliError> {
 fn cmd_serve_https(args: &[String]) -> Result<(), HubCliError> {
     let mut config_path = default_config_path();
     let mut print_only = false;
+    let mut https_port = TAILSCALE_HTTPS_PORT;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Usage: roger-backend hub serve-https [--config <file>] [--print]\n\n\
+                    "Usage: roger-backend hub serve-https [--config <file>] [--https-port <port>] [--print]\n\n\
                      Publish the hub over HTTPS on your tailnet with `tailscale serve`, then save\n\
                      the public URL in the hub config. The phone app lives at <url>/m/.\n\n\
                      Options:\n\
-                       --config <file>  Path to hub config.json\n\
-                       --print          Print the tailscale command instead of running it"
+                       --config <file>      Path to hub config.json\n\
+                       --https-port <port>  Tailnet HTTPS port (default: {TAILSCALE_HTTPS_PORT})\n\
+                       --print              Print the tailscale command instead of running it"
                 );
                 return Ok(());
             }
@@ -690,6 +784,13 @@ fn cmd_serve_https(args: &[String]) -> Result<(), HubCliError> {
                 );
             }
             "--print" => print_only = true,
+            "--https-port" => {
+                let raw = parse_flag_value(args, &mut i, "--https-port")
+                    .map_err(HubCliError::Usage)?;
+                https_port = raw.parse::<u16>().map_err(|e| {
+                    HubCliError::Usage(format!("Invalid --https-port '{raw}': {e}"))
+                })?;
+            }
             other => {
                 return Err(HubCliError::Usage(format!(
                     "Unknown option '{other}' for hub serve-https"
@@ -703,39 +804,30 @@ fn cmd_serve_https(args: &[String]) -> Result<(), HubCliError> {
     let bind_ip: IpAddr = cfg.bind_ip.trim().parse().map_err(|e| {
         HubCliError::Runtime(format!("Invalid bind IP '{}' in hub config: {e}", cfg.bind_ip))
     })?;
-    let serve_args = tailscale_serve_args(bind_ip, cfg.port);
     if print_only {
+        let serve_args = tailscale_serve_args(bind_ip, cfg.port, https_port);
         println!("tailscale {}", serve_args.join(" "));
         return Ok(());
     }
 
-    let funnel = run_tailscale(&["funnel".to_string(), "status".to_string()])?;
-    if funnel_is_on_for_port(&funnel, TAILSCALE_HTTPS_PORT) {
-        return Err(HubCliError::Runtime(format!(
-            "Tailscale Funnel is on for port {TAILSCALE_HTTPS_PORT}, which would expose the hub to the public internet. Turn it off with `tailscale funnel --https={TAILSCALE_HTTPS_PORT} off` and run this again."
-        )));
-    }
-    let status = run_tailscale(&["status".to_string(), "--json".to_string()])?;
-    let dns_name = parse_tailscale_dns_name(&status)?;
-    run_tailscale(&serve_args)?;
-
-    cfg.public_url = Some(public_url_for(&dns_name));
+    let url = publish_https(bind_ip, cfg.port, https_port)?;
+    cfg.public_url = Some(url.clone());
     save_config(&config_path, &cfg)?;
-    println!("Roger is available at https://{dns_name}/m/");
+    println!("Roger is available at {url}/m/");
     println!("Restart the hub so it picks up the new public URL.");
     if web::resolve_web_dir().is_none() {
-        eprintln!("{}", missing_web_warning(&dns_name, &web::web_dir_search_paths()));
+        eprintln!("{}", missing_web_warning(&url, &web::web_dir_search_paths()));
     }
     Ok(())
 }
 
-fn missing_web_warning(dns_name: &str, searched: &[PathBuf]) -> String {
+fn missing_web_warning(url: &str, searched: &[PathBuf]) -> String {
     let searched: String = searched
         .iter()
         .map(|dir| format!("  {}\n", dir.display()))
         .collect();
     format!(
-        "Warning: no web client found, so https://{dns_name}/m/ will answer \"Roger web client not built\".\n\
+        "Warning: no web client found, so {url}/m/ will answer \"Roger web client not built\".\n\
          Looked in:\n{searched}\
          Run the hub from Roger.app, or build the client with scripts/build-web.sh."
     )
@@ -1024,11 +1116,11 @@ mod serve_https_tests {
     #[test]
     fn serve_command_targets_the_bind_address() {
         assert_eq!(
-            tailscale_serve_args("100.64.0.7".parse().unwrap(), 47820),
+            tailscale_serve_args("100.64.0.7".parse().unwrap(), 47820, 443),
             ["serve", "--bg", "--https=443", "http://100.64.0.7:47820"]
         );
         assert_eq!(
-            tailscale_serve_args("fd7a::1".parse().unwrap(), 1)[3],
+            tailscale_serve_args("fd7a::1".parse().unwrap(), 1, 443)[3],
             "http://[fd7a::1]:1"
         );
     }
@@ -1040,7 +1132,11 @@ mod serve_https_tests {
             parse_tailscale_dns_name(json).unwrap(),
             "mac-mini.tail1234.ts.net"
         );
-        assert_eq!(public_url_for("mac-mini.tail1234.ts.net"), "https://mac-mini.tail1234.ts.net");
+        assert_eq!(public_url_for("mac-mini.tail1234.ts.net", 443), "https://mac-mini.tail1234.ts.net");
+        assert_eq!(
+            public_url_for("mac-mini.tail1234.ts.net", 8443),
+            "https://mac-mini.tail1234.ts.net:8443"
+        );
         assert!(parse_tailscale_dns_name(r#"{"Self":{}}"#).is_err());
         assert!(parse_tailscale_dns_name("not json").is_err());
     }
@@ -1056,6 +1152,21 @@ mod serve_https_tests {
         let off = "# Funnel off:\n#     - https://mac.tail1234.ts.net\n";
         assert!(!funnel_is_on_for_port(off, 443));
         assert!(!funnel_is_on_for_port("No serve config\n", 443));
+    }
+
+    #[test]
+    fn a_port_serving_something_else_is_taken() {
+        let status = r#"{"TCP":{"443":{"HTTPS":true}},
+            "Web":{"mini.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}"#;
+        let ours = Some("http://100.64.0.7:47820");
+        assert_eq!(serve_port_state(status, 443, ours), Ok(ServePort::Taken));
+        assert_eq!(serve_port_state(status, 443, None), Ok(ServePort::Taken));
+        assert_eq!(
+            serve_port_state(status, 443, Some("http://127.0.0.1:3000")),
+            Ok(ServePort::Ours)
+        );
+        assert_eq!(serve_port_state(status, 8443, ours), Ok(ServePort::Free));
+        assert_eq!(serve_port_state("{}", 443, ours), Ok(ServePort::Free));
     }
 
     #[test]

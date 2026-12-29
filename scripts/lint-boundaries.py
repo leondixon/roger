@@ -140,6 +140,7 @@ KNOWN_EXCEPTIONS = {
     ("coordination", "setup"): 2,
     ("events", "coordination"): 1,
     ("events", "worker"): 1,
+    ("worker", "hub"): 1,
     ("mcp", "app"): 9,
     ("mcp", "coordination"): 21,
     ("mcp", "sync"): 1,

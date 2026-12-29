@@ -4,7 +4,7 @@ use crate::effect::HubEffect;
 use crate::logic::integrations::dates::parse_iso_ms;
 use crate::{AppState, BackendEffect};
 use roger_core::SettingsSection;
-use roger_protocol::{SyncState, SyncStatus};
+use roger_protocol::{HubInfo, SyncState, SyncStatus, TransferReport, TransferStatus};
 use serde::{Deserialize, Serialize};
 
 pub const ACTION_TEST: &str = "hub:test";
@@ -275,6 +275,26 @@ pub enum HubEvent {
     },
     SyncUnsupported,
     SyncRefusedNonLoopback,
+    TransferChecked {
+        node_id: String,
+        result: Result<TransferReport, String>,
+    },
+    TransferStarted {
+        result: Result<TransferStatus, String>,
+    },
+    TransferStatusLoaded {
+        status: TransferStatus,
+    },
+    TransferAdopted {
+        address: String,
+        info: Option<HubInfo>,
+        target: String,
+        at_ms: i64,
+    },
+    TransferSaveFailed {
+        message: String,
+    },
+    TransferSettled,
 }
 
 impl HubState {
@@ -418,7 +438,7 @@ impl AppState {
         if query.is_empty() {
             return self.settings_section == SettingsSection::Workers;
         }
-        let haystack = "hub keeps this mac's threads in step with a roger that is always on each thread still runs on the mac it was started on sync remote tailscale address token connect disconnect status workers";
+        let haystack = "hub keeps this mac's threads in step with a roger that is always on each thread still runs on the mac it was started on sync remote tailscale address token connect disconnect status workers transfer always-on move mac mini";
         query
             .split_whitespace()
             .all(|term| haystack.contains(&term.to_ascii_lowercase()))
@@ -429,7 +449,7 @@ impl AppState {
             ACTION_TEST => self.hub_test(),
             ACTION_CONNECT => self.hub_connect(),
             ACTION_DISCONNECT => self.hub_disconnect(),
-            _ => None,
+            _ => self.apply_transfer_action(action),
         }
     }
 
@@ -530,6 +550,9 @@ impl AppState {
     }
 
     fn hub_connect(&mut self) -> Option<BackendEffect> {
+        if self.hub_transfer_locked() {
+            return None;
+        }
         if self.connection.is_demo() {
             self.features.settings.hub.status = HubStatus::NotConnected;
             return None;
@@ -557,6 +580,7 @@ impl AppState {
             return None;
         }
         self.features.shell.fields.remove(field::HUB_TOKEN);
+        self.dismiss_transfer();
         let hub = &mut self.features.settings.hub;
         hub.connected = false;
         hub.hub_name = None;
@@ -577,6 +601,42 @@ impl AppState {
             prefs.hub.last_seen_ms = None;
         });
         Some(BackendEffect::Hub(HubEffect::Disconnect))
+    }
+
+    pub(crate) fn adopt_hub(
+        &mut self,
+        address: String,
+        info: HubInfo,
+        saved_token: bool,
+        at_ms: i64,
+    ) {
+        // why: once stored in Keychain, drop the plaintext draft from UI state.
+        self.features.shell.fields.remove(field::HUB_TOKEN);
+        self.features
+            .shell
+            .fields
+            .insert(field::HUB_ADDRESS.to_string(), address.clone());
+        let hub = &mut self.features.settings.hub;
+        hub.connected = true;
+        hub.hub_name = Some(info.name.clone());
+        hub.machine_id = Some(info.machine_id);
+        hub.version = Some(info.version);
+        hub.commit = info.commit;
+        hub.last_seen_ms = Some(at_ms);
+        hub.has_saved_token = saved_token;
+        hub.token_for_address = Some(address.clone());
+        hub.status = HubStatus::Connected {
+            name: info.name.clone(),
+        };
+        hub.sync_status = None;
+        hub.sync_unsupported = false;
+        hub.sync_refused_non_loopback = false;
+        self.edit_prefs(|prefs| {
+            prefs.hub.address = Some(address);
+            prefs.hub.connected = true;
+            prefs.hub.hub_name = Some(info.name);
+            prefs.hub.last_seen_ms = Some(at_ms);
+        });
     }
 
     pub fn apply_hub_event(&mut self, event: HubEvent) {
@@ -631,33 +691,7 @@ impl AppState {
                 self.features.settings.hub.busy = None;
                 match outcome {
                     HubProbeOutcome::Connected(info) => {
-                        // why: once stored in Keychain, drop the plaintext draft from UI state.
-                        self.features.shell.fields.remove(field::HUB_TOKEN);
-                        self.features
-                            .shell
-                            .fields
-                            .insert(field::HUB_ADDRESS.to_string(), address.clone());
-                        let hub = &mut self.features.settings.hub;
-                        hub.connected = true;
-                        hub.hub_name = Some(info.name.clone());
-                        hub.machine_id = Some(info.machine_id);
-                        hub.version = Some(info.version);
-                        hub.commit = info.commit;
-                        hub.last_seen_ms = Some(at_ms);
-                        hub.has_saved_token = saved_token;
-                        hub.token_for_address = Some(address.clone());
-                        hub.status = HubStatus::Connected {
-                            name: info.name.clone(),
-                        };
-                        hub.sync_status = None;
-                        hub.sync_unsupported = false;
-                        hub.sync_refused_non_loopback = false;
-                        self.edit_prefs(|prefs| {
-                            prefs.hub.address = Some(address);
-                            prefs.hub.connected = true;
-                            prefs.hub.hub_name = Some(info.name);
-                            prefs.hub.last_seen_ms = Some(at_ms);
-                        });
+                        self.adopt_hub(address, info, saved_token, at_ms);
                     }
                     other => {
                         self.features.settings.hub.status = status_from_failure(other);
@@ -737,6 +771,21 @@ impl AppState {
                 hub.sync_unsupported = false;
                 hub.sync_refused_non_loopback = true;
             }
+            HubEvent::TransferChecked { node_id, result } => {
+                self.apply_transfer_checked(&node_id, result);
+            }
+            HubEvent::TransferStarted { result } => self.apply_transfer_started(result),
+            HubEvent::TransferStatusLoaded { status } => self.apply_transfer_status(status),
+            HubEvent::TransferAdopted {
+                address,
+                info,
+                target,
+                at_ms,
+            } => self.adopt_transferred_hub(address, info, target, at_ms),
+            HubEvent::TransferSaveFailed { message } => {
+                self.features.settings.transfer.save_error = Some(message);
+            }
+            HubEvent::TransferSettled => self.features.settings.transfer.save_error = None,
         }
         self.sync_worker_alert();
         self.bump_rev();
