@@ -350,9 +350,9 @@ fn tabs_switch_open_and_close() {
 }
 
 #[test]
-fn many_tabs_keep_their_width_and_the_selected_one_stays_in_view() {
+fn many_chats_scroll_in_the_side_list_and_the_selected_one_stays_in_view() {
     let mut state = live();
-    for position in 3..10 {
+    for position in 3..20 {
         let id = format!("c{position}");
         state
             .standalone_chats
@@ -360,20 +360,19 @@ fn many_tabs_keep_their_width_and_the_selected_one_stays_in_view() {
     }
     let mut harness = harness(state);
     dispatch(&mut harness, ChatsAction::SetStandaloneOpen(true));
-    dispatch(&mut harness, UiAction::SelectStandaloneChat("c9".into()));
-    // why: a click is what hands the state's own requests to the toolkit.
+    dispatch(&mut harness, UiAction::SelectStandaloneChat("c19".into()));
     click(&mut harness, "standalone-starter-0");
     frame(&mut harness);
 
     let shown = frame(&mut harness);
     let bounds = |id: &str| shown.ui_tree.find_by_test_id(id).expect(id).bounds;
-    let (list, last) = (bounds("standalone-tabs"), bounds("standalone-tab-c9"));
+    let (list, last) = (bounds("chat-rail-list"), bounds("standalone-tab-c19"));
     assert!(last.width > 100.0, "{last:?}");
     assert!(
-        last.x >= list.x && last.right() <= list.right() + 0.5,
+        last.y >= list.y - 0.5 && last.bottom() <= list.bottom() + 0.5,
         "{last:?} in {list:?}"
     );
-    shoot(&mut harness, "chat-many-tabs");
+    shoot(&mut harness, "chat-many-chats");
 }
 
 #[test]
@@ -393,31 +392,29 @@ fn a_chat_is_archived_restored_and_deleted() {
         commands(&mut harness).as_slice(),
         [ChatCommand::PatchStandalone { chat_id, .. }] if chat_id == "a"
     ));
-    click(&mut harness, "standalone-archived");
-    assert!(shown(&mut harness, "standalone-restore-a"));
-    shoot(&mut harness, "chat-archived");
-    click(&mut harness, "standalone-restore-a");
-    assert!(matches!(
-        commands(&mut harness).as_slice(),
-        [ChatCommand::PatchStandalone { chat_id, .. }] if chat_id == "a"
-    ));
 
+    assert!(!shown(&mut harness, "standalone-restore-z"));
     click(&mut harness, "standalone-archived");
+    assert!(shown(&mut harness, "standalone-restore-z"));
+    shoot(&mut harness, "chat-archived");
     click(&mut harness, "standalone-delete-z");
     assert!(matches!(
         commands(&mut harness).as_slice(),
         [ChatCommand::DiscardStandalone { chat_id }] if chat_id == "z"
     ));
+
+    click(&mut harness, "standalone-restore-a");
+    assert!(matches!(
+        commands(&mut harness).as_slice(),
+        [ChatCommand::PatchStandalone { chat_id, .. }] if chat_id == "a"
+    ));
 }
 
 #[test]
-fn the_tab_can_be_closed_from_the_footer() {
+fn the_footer_no_longer_closes_the_chat() {
     let mut harness = opened();
-    click(&mut harness, "standalone-close-tab");
-    assert!(matches!(
-        commands(&mut harness).as_slice(),
-        [ChatCommand::DiscardStandalone { chat_id }] if chat_id == "a"
-    ));
+    assert!(!shown(&mut harness, "standalone-close-tab"));
+    assert!(shown(&mut harness, "standalone-start-thread"));
 }
 
 #[test]
@@ -1819,4 +1816,114 @@ fn stopping_a_working_plan_side_chat_dispatches_cancel_and_clears_stop_button() 
     let after_reply = frame(&mut harness);
     assert!(after_reply.ui_tree.find_by_test_id(&stop_id).is_none());
     assert!(after_reply.ui_tree.find_by_test_id(&send_id).is_some());
+}
+
+fn task(id: &str, title: &str, status: OrchTaskStatus) -> OrchTask {
+    OrchTask {
+        id: id.into(),
+        title: title.into(),
+        status,
+        ..Default::default()
+    }
+}
+
+fn pill(harness: &mut Harness, test_id: &str) -> Option<String> {
+    frame(harness)
+        .ui_tree
+        .find_by_test_id(test_id)
+        .and_then(|node| node.value.clone())
+}
+
+#[test]
+fn chat_and_terminal_share_one_toggle_and_the_chats_sit_in_the_side_list() {
+    let mut harness = opened();
+    assert!(shown(&mut harness, "chat-pane-toggle"));
+    assert!(!shown(&mut harness, "standalone-tabs"));
+    assert!(shown(&mut harness, "standalone-tab-a"));
+    assert!(shown(&mut harness, "standalone-tab-b"));
+    assert!(shown(&mut harness, "standalone-new-tab"));
+    shoot(&mut harness, "chat-side-list");
+
+    click(&mut harness, "standalone-tab-b");
+    assert_eq!(
+        harness.state().active_standalone_chat_id.as_deref(),
+        Some("b")
+    );
+
+    click(&mut harness, "chat-pane-terminal");
+    assert!(shown(&mut harness, "terminal-machine:local"));
+    assert!(!shown(&mut harness, "standalone-tab-a"));
+    click(&mut harness, "chat-pane-chat");
+    assert!(shown(&mut harness, "standalone-tab-b"));
+    assert_eq!(
+        harness.state().active_standalone_chat_id.as_deref(),
+        Some("b")
+    );
+}
+
+#[test]
+fn a_chat_row_shows_the_state_of_the_thread_it_is_about() {
+    let cases = [
+        (OrchTaskStatus::Running, Some("Building")),
+        (OrchTaskStatus::Testing, Some("Running")),
+        (OrchTaskStatus::NeedsDecision, Some("Decision")),
+        (OrchTaskStatus::Completed, Some("Done")),
+        (OrchTaskStatus::Failed, None),
+    ];
+    for (status, expected) in cases {
+        let mut state = live();
+        state.tasks = vec![task("task-7", "Fix the export", status)];
+        let mut harness = harness(state);
+        dispatch(&mut harness, ChatsAction::SetStandaloneOpen(true));
+        assert_eq!(
+            pill(&mut harness, "standalone-tab-a").as_deref(),
+            expected,
+            "{status:?}"
+        );
+        assert_eq!(pill(&mut harness, "standalone-tab-b"), None);
+    }
+}
+
+#[test]
+fn a_chat_waiting_on_a_decision_is_listed_first_and_links_to_the_thread() {
+    let mut state = live();
+    state.tasks = vec![task("task-7", "Fix the export", OrchTaskStatus::NeedsDecision)];
+    state.active_standalone_chat_id = Some("a".into());
+    let mut harness = harness(state);
+    dispatch(&mut harness, ChatsAction::SetStandaloneOpen(true));
+    assert!(shown(&mut harness, "standalone-decision-strip"));
+    let shown_frame = frame(&mut harness);
+    let y = |id: &str| shown_frame.ui_tree.find_by_test_id(id).expect(id).bounds.y;
+    assert!(y("standalone-tab-a") < y("standalone-tab-b"));
+
+    click(&mut harness, "standalone-decision-open");
+    assert_eq!(harness.state().inspector_task_id.as_deref(), Some("task-7"));
+
+    let mut quiet = live();
+    quiet.tasks = vec![task("task-7", "Fix the export", OrchTaskStatus::Running)];
+    let mut harness = self::harness(quiet);
+    dispatch(&mut harness, ChatsAction::SetStandaloneOpen(true));
+    assert!(!shown(&mut harness, "standalone-decision-strip"));
+}
+
+#[test]
+fn a_narrow_window_collapses_the_side_panel_to_an_icon_strip() {
+    let mut harness = opened();
+    harness.set_viewport(Size::new(700.0, 860.0));
+    assert!(shown(&mut harness, "chat-rail-strip"));
+    assert!(!shown(&mut harness, "chat-rail"));
+    assert!(shown(&mut harness, "chat-pane-chat"));
+    assert!(!shown(&mut harness, "standalone-tab-b"));
+    shoot(&mut harness, "chat-narrow-strip");
+
+    click(&mut harness, "chat-rail-toggle");
+    assert!(shown(&mut harness, "standalone-tab-b"));
+    shoot(&mut harness, "chat-narrow-overlay");
+
+    click(&mut harness, "standalone-tab-b");
+    assert_eq!(
+        harness.state().active_standalone_chat_id.as_deref(),
+        Some("b")
+    );
+    assert!(!shown(&mut harness, "standalone-tab-b"));
 }

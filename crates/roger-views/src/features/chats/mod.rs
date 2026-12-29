@@ -1,5 +1,6 @@
 mod brand;
 mod decision;
+mod side_panel;
 mod standalone;
 mod terminal_pane;
 mod thread_proposal;
