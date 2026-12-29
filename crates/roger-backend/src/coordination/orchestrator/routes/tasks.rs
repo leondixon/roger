@@ -18,7 +18,7 @@ use super::super::types::{
     TaskRunTargetsResponse,
 };
 use super::super::waits::{self, WaitRule};
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::Attachment;
 use axum::{
     body::Bytes,

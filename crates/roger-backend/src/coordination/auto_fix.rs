@@ -19,7 +19,7 @@ use crate::coordination::orchestrator::store::{self, CreateOrchTaskParams};
 use crate::coordination::orchestrator::types::{compact_single_line, OrchTask, OrchTaskStatus};
 use crate::coordination::orchestrator::OrchEvent;
 use crate::workspace::attachments::write_attachment;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::Attachment;
 use crate::runtime::engine_errors::OPEN_SETUP_SUFFIX;
 use axum::{

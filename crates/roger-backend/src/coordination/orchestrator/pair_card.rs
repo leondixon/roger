@@ -1,4 +1,4 @@
-use crate::app::{AppState, AuthContext};
+use crate::coordination::state::{AppState, AuthContext};
 use crate::coordination::orchestrator::store;
 use crate::coordination::orchestrator::types::OrchEvent;
 use crate::mcp::secrets::{write_private, SecretStore};

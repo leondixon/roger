@@ -1,5 +1,5 @@
 use super::fixtures::{git_sync, init_temp_git_repo, spawn_test_server};
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::coordination::orchestrator::nodes::{
     worker_token_secret_key, NodePlacement, WorkerNodeManager,
 };

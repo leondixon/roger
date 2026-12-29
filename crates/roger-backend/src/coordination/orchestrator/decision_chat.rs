@@ -5,7 +5,7 @@ use super::store;
 use super::types::{
     cap_text, OrchArtifact, OrchDecision, OrchDecisionChatMessage, OrchDecisionOption, OrchTask,
 };
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::{AppSettings, Attachment, ChatMessage, ToolCallRecord};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
 use axum::{

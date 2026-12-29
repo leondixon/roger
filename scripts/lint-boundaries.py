@@ -38,6 +38,7 @@ ALL_BACKEND_MODULES = frozenset(
         "sync",
         "main",
         "app",
+        "ports",
         "server",
         "sandbox_mode",
         "setup",
@@ -52,7 +53,9 @@ BACKEND_ALLOWED = {
     "workspace": frozenset({"models", "events", "ticket_prefix", "db"}),
     "llm": frozenset({"models", "events", "ticket_prefix", "db"}),
     "runtime": frozenset({"models", "events", "ticket_prefix", "db", "workspace", "llm"}),
-    "auth": frozenset({"models", "events", "ticket_prefix", "db", "workspace", "llm", "runtime"}),
+    "auth": frozenset(
+        {"models", "events", "ticket_prefix", "db", "workspace", "llm", "runtime", "coordination"}
+    ),
     "integrations": frozenset(
         {"models", "events", "ticket_prefix", "db", "workspace", "llm", "runtime", "auth"}
     ),
@@ -108,12 +111,10 @@ BACKEND_ALLOWED = {
             "workspace",
             "llm",
             "runtime",
-            "auth",
             "integrations",
             "mcp",
             "vault",
             "worker",
-            "app",
         }
     ),
     "sync": frozenset(
@@ -131,13 +132,13 @@ BACKEND_ALLOWED = {
     "hub": ALL_BACKEND_MODULES,
     "main": ALL_BACKEND_MODULES,
     "app": ALL_BACKEND_MODULES,
+    "ports": ALL_BACKEND_MODULES,
     "server": ALL_BACKEND_MODULES,
     "sandbox_mode": ALL_BACKEND_MODULES,
     "setup": ALL_BACKEND_MODULES,
 }
 
 KNOWN_EXCEPTIONS = {
-    ("coordination", "sandbox_mode"): 4,
     ("coordination", "setup"): 2,
     ("events", "coordination"): 1,
     ("events", "worker"): 1,

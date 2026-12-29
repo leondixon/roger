@@ -4,7 +4,7 @@ use super::ticket_manager;
 use super::types::{
     OrchDecision, OrchDecisionOption, OrchEvent, OrchTask, OrchTaskStatus, RoutingSlot,
 };
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::db::Database;
 use crate::events::ServerEvent;
 use crate::models::{is_node_excluded, NodeRoutingMode, PatchSettingsReq};

@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::build_app;
 use crate::db::Database;
 use crate::hub::transfer::host::MachineFacts;
@@ -14,7 +14,7 @@ const PROVIDER_KEY: &str = "sk-very-secret-provider-key";
 
 pub(crate) struct FakeHost {
     base: PathBuf,
-    pub(crate) running: StdMutex<Option<AppState>>,
+    pub(crate) running: StdMutex<Option<ServerState>>,
     port: u16,
     hub: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     runtime: tokio::runtime::Handle,
@@ -65,7 +65,7 @@ impl HubHost for FakeHost {
         let listener = tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())?;
         let db = Database::open(&config.data_dir)?;
         let agents = AgentRegistry::open(&config.data_dir)?;
-        let mut state = AppState::new_with_data_dir(db, agents, config.data_dir, self.port);
+        let mut state = ServerState::new_with_data_dir(db, agents, config.data_dir, self.port);
         if self.web_client.load(Ordering::SeqCst) {
             let web = self.base.join("web");
             fs::create_dir_all(&web).map_err(|e| e.to_string())?;

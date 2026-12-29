@@ -7,7 +7,7 @@ use super::wire::{
     START_ROUTE,
 };
 use super::{arrived, files, hold, link::LONG_POLL, only_the_window, refuse, requests, start};
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
@@ -23,7 +23,7 @@ use tokio::time::Instant;
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 const MAX_PUSH_BYTES: usize = 64 * 1024 * 1024;
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route(PULL_ROUTE, post(pull))
         .route(PUSH_ROUTE, post(push))
@@ -40,7 +40,7 @@ pub fn router() -> Router<AppState> {
 }
 
 pub(super) fn welcome(
-    state: &AppState,
+    state: &ServerState,
     auth: &AuthContext,
     caller: &Caller,
 ) -> Result<Arc<Journal>, Response> {
@@ -81,7 +81,7 @@ pub(super) fn welcome(
     Ok(journal)
 }
 
-async fn asks_here(state: &AppState) -> Asks {
+async fn asks_here(state: &ServerState) -> Asks {
     Asks {
         permissions: state.acp_manager.list_pending_permissions().await,
         approvals: state.approval_gate.list_pending().await,
@@ -90,7 +90,7 @@ async fn asks_here(state: &AppState) -> Asks {
 
 /// why: a Mac that heard something this database has no record of has outlived a restore.
 fn keeps_up(
-    state: &AppState,
+    state: &ServerState,
     journal: &Journal,
     caller: &Caller,
     marks: &Marks,
@@ -110,7 +110,7 @@ fn keeps_up(
 }
 
 async fn pull(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Json(ask): Json<PullAsk>,
 ) -> Response {
@@ -203,7 +203,7 @@ async fn pull(
 }
 
 async fn push(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Json(ask): Json<PushAsk>,
 ) -> Response {
@@ -270,7 +270,7 @@ async fn push(
 
 /// why: finished even if the caller goes away, so its answer is there when it asks again.
 async fn run(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Json(ask): Json<RunAsk>,
 ) -> Response {
@@ -308,7 +308,7 @@ async fn run(
 }
 
 async fn repo_updated(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Json(ask): Json<RepoUpdatedAsk>,
 ) -> Response {
@@ -351,7 +351,7 @@ async fn repo_updated(
 }
 
 async fn send_file(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Path(name): Path<String>,
 ) -> Response {
@@ -374,7 +374,7 @@ async fn send_file(
 }
 
 async fn take_file(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Path(name): Path<String>,
     bytes: Bytes,

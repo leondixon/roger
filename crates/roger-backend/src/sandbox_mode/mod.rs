@@ -6,12 +6,12 @@ mod guard;
 mod seed;
 mod stand_ins;
 
-pub use agent::{agents, model_override, pin_cheap_models};
+pub use crate::coordination::sandbox::inside::enabled;
+pub use agent::{agents, pin_cheap_models};
 pub use guard::{check_data_dir, force_exit_after, force_exit_soon, launcher_gone};
-pub use seed::{seed, SEEDED_FILE};
-pub use stand_ins::integration_urls;
+pub use seed::seed;
 
-use crate::app::AppState;
+use crate::app::{AppState, ServerState};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -22,13 +22,9 @@ use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-pub fn enabled() -> bool {
-    std::env::var("ROGER_SANDBOX").as_deref() == Ok("1")
-}
-
 /// Linear and Slack stand-ins under `/sandbox/linear` and `/sandbox/slack/{method}`. Empty
 /// outside sandbox mode.
-pub fn stand_in_router() -> Router<AppState> {
+pub fn stand_in_router() -> Router<ServerState> {
     if !enabled() {
         return Router::new();
     }
@@ -87,7 +83,7 @@ mod tests {
         let state = AppState::new_with_data_dir(db, agents, data, 0);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = stand_in_router().with_state(state);
+        let app = stand_in_router().with_state(state.into());
         tokio::spawn(async move { axum::serve(listener, app).await });
         let resp = reqwest::Client::new()
             .post(format!("http://{addr}/api/sandbox/reseed"))

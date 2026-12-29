@@ -34,7 +34,7 @@ use roger_protocol::{
 };
 use crate::db::Database;
 use crate::events::ServerEvent;
-use crate::app::{AppState, AuthContext};
+use crate::app::{AppState, AuthContext, ServerState};
 use crate::mcp::server::protocol::{
     arg_bool, arg_required_str, arg_str, arg_str_raw, arg_usize, handle_mcp_http, ToolDef,
     ToolOutput,
@@ -973,7 +973,7 @@ pub fn tools_for_role(role: OrchestratorRole) -> Vec<ToolDef> {
 }
 
 pub async fn handle_orchestrator_mcp(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth_ext: Option<Extension<AuthContext>>,
     Query(query): Query<OrchestratorMcpQuery>,
     body: Bytes,
@@ -2518,7 +2518,7 @@ struct ResultVerdict {
 }
 
 async fn execute_tool(
-    state: &AppState,
+    state: &ServerState,
     auth: &AuthContext,
     role: OrchestratorRole,
     name: &str,
@@ -2877,7 +2877,7 @@ async fn execute_tool(
                 }
                 Err(e) => return ToolOutput::err(e),
             }
-            match send_or_queue_task_message(state.clone(), task_id, content, Vec::new()).await {
+            match send_or_queue_task_message(state.app.clone(), task_id, content, Vec::new()).await {
                 Ok((task, queued)) => ToolOutput::ok_json(&json!({
                     "task": task,
                     "started": !queued,
@@ -3412,13 +3412,13 @@ mod tests {
             .is_some());
     }
 
-    fn temp_state() -> (AppState, PathBuf) {
+    fn temp_state() -> (ServerState, PathBuf) {
         let dir = std::env::temp_dir().join(format!("roger-mcp-models-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open(&dir).unwrap();
         db.with_conn(store::init_orchestrator_tables).unwrap();
         let agents = crate::runtime::agent_registry::AgentRegistry::open(&dir).unwrap();
-        let state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        let state = ServerState::new_with_data_dir(db, agents, dir.clone(), 0);
         (state, dir)
     }
 

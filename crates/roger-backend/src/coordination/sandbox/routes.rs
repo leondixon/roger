@@ -2,7 +2,7 @@
 
 use super::SandboxError;
 use crate::coordination::orchestrator::store;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use axum::{
     extract::{Path, State},
     http::StatusCode,

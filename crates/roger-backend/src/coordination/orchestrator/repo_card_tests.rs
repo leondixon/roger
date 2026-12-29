@@ -1,7 +1,7 @@
 use super::repo_card::WorkspaceRepoCards;
 use super::store::{self, CreateOrchTaskParams};
 use super::types::OrchEvent;
-use crate::app::{AppState, AuthContext};
+use crate::coordination::state::{AppState, AuthContext};
 use crate::db::Database;
 use crate::models::{CreateProjectReq, Project};
 use crate::runtime::acp_manager::SessionTokenInfo;

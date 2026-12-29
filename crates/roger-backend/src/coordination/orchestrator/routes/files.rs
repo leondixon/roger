@@ -7,7 +7,7 @@ use super::super::workspace_files::{
     image_content_type, read_safe_workspace_text, resolve_safe_workspace_path,
     SafeReadFileResponse, MAX_FILE_READ_BYTES, MAX_IMAGE_READ_BYTES,
 };
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::{ChangeGuideResponse, RankingState};
 use crate::workspace::{git_diff, review_ranking};
 use axum::{

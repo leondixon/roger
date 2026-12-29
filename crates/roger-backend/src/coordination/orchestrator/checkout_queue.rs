@@ -1,7 +1,7 @@
 use super::nodes::{NodePlacement, WorkerCheckoutOutcome};
 use super::store::{self, UpdateOrchTaskParams};
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::{Project, WorkspaceRepo};
 use crate::worker::github_tokens::collect_worker_git_credentials;
 use roger_protocol::{CheckoutFailure, CheckoutState};

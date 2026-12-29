@@ -1,4 +1,4 @@
-use crate::app::{AppState, AuthContext};
+use crate::coordination::state::{AppState, AuthContext};
 use crate::coordination::orchestrator::runner;
 use crate::coordination::orchestrator::store::{self, UpdateOrchTaskParams};
 use crate::coordination::orchestrator::types::{

@@ -5,7 +5,7 @@ use super::types::{AuthNeed, McpSetup, SetupMode, SetupStep, SetupTest};
 use super::{catalog, McpSetups, OpenRequest};
 use crate::coordination::orchestrator::types::OrchEvent;
 use crate::db::Database;
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::mcp::client::{ConnectError, ConnectErrorKind, ToolInfo};
 use crate::mcp::oauth::{GrantEvent, GrantSlot, GrantStatus};
 use crate::mcp::registry::{
@@ -257,7 +257,7 @@ async fn fake_registry() -> String {
 }
 
 struct Harness {
-    state: AppState,
+    state: ServerState,
     setups: McpSetups,
     fake: Arc<Fake>,
     dir: PathBuf,
@@ -269,10 +269,10 @@ struct Harness {
     answers: Mutex<String>,
 }
 
-fn app_state(dir: &std::path::Path, registry_url: &str) -> (AppState, Arc<Fake>) {
+fn app_state(dir: &std::path::Path, registry_url: &str) -> (ServerState, Arc<Fake>) {
     let db = Database::open_in_memory().unwrap();
     let agents = AgentRegistry::open_in_temp().unwrap();
-    let mut state = AppState::new_with_data_dir(db, agents, dir.to_path_buf(), 0);
+    let mut state = ServerState::new_with_data_dir(db, agents, dir.to_path_buf(), 0);
     let fake = Arc::new(Fake {
         registry: state.mcp.clone(),
         events: broadcast::channel(16).0,
@@ -847,7 +847,7 @@ async fn open_cards_are_picked_up_after_a_restart() {
     panic!("the lookup was not run again");
 }
 
-fn save_oauth_server(state: &AppState) {
+fn save_oauth_server(state: &ServerState) {
     state
         .mcp
         .upsert(UpsertMcpServerReq {

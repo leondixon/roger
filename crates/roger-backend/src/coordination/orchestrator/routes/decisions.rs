@@ -3,7 +3,7 @@ use super::super::decisions::{dismiss_decision, resolve_decision_with_attachment
 use super::super::plan_explainer;
 use super::super::store;
 use super::super::subthreads;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::Attachment;
 use axum::{
     extract::{Path, State},

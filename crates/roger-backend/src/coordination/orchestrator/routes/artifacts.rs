@@ -12,7 +12,7 @@ use super::super::workspace_files::{
     decode_data_url, is_media_artifact_path, media_content_type, read_text_file,
     video_content_type, SafeFileError, MAX_ARTIFACT_DOWNLOAD_BYTES, MAX_FILE_READ_BYTES,
 };
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::coordination::sandbox;
 use crate::workspace::file_range::stream_file_range;
 use crate::workspace::terminal::{
@@ -190,7 +190,7 @@ pub(super) async fn api_restore_artifact_revision(
 
 pub(super) async fn api_artifact_still(
     State(state): State<AppState>,
-    Extension(signer): Extension<crate::auth::PreviewSigner>,
+    Extension(signer): Extension<crate::coordination::access::PreviewSigner>,
     Path(id): Path<String>,
 ) -> Response {
     let artifact = match store::get_artifact(&state.db, &id) {

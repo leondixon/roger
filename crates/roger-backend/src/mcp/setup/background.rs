@@ -3,7 +3,7 @@
 
 use super::types::{AuthNeed, Candidate, McpSetup, SetupMode, SetupStep, SetupTest};
 use super::{catalog, edit_setup, has_values, selected, show_saved, Card, McpSetups};
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::mcp::client::{ConnectError, ConnectErrorKind, ToolInfo};
 use crate::mcp::oauth::{GrantEvent, GrantSlot, GrantStatus};
 use crate::mcp::registry::{McpServerConfig, ServerSecrets, UpsertMcpServerReq};
@@ -122,7 +122,7 @@ fn request(candidate: &Candidate, id: String) -> UpsertMcpServerReq {
 impl McpSetups {
     /// Listens for sign-in results and resumes the cards left open by the last run. Call once
     /// the app is up.
-    pub fn start(&self, state: &AppState) {
+    pub fn start(&self, state: &ServerState) {
         if self.listening.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -141,7 +141,7 @@ impl McpSetups {
     }
 
     /// Keys and sign-ins for open cards lived in memory, so nothing may still rely on them.
-    fn recover(&self, state: &AppState) {
+    fn recover(&self, state: &ServerState) {
         let mut lookups = Vec::new();
         {
             let mut cards = self.lock();
@@ -173,12 +173,12 @@ impl McpSetups {
         }
     }
 
-    pub(super) fn spawn_lookup(&self, state: &AppState, id: String, generation: u64) {
+    pub(super) fn spawn_lookup(&self, state: &ServerState, id: String, generation: u64) {
         let (setups, state) = (self.clone(), state.clone());
         tokio::spawn(async move { setups.lookup(&state, &id, generation).await });
     }
 
-    async fn lookup(&self, state: &AppState, id: &str, generation: u64) {
+    async fn lookup(&self, state: &ServerState, id: &str, generation: u64) {
         let Some((setup, _)) = self.snapshot(id, generation) else {
             return;
         };
@@ -203,7 +203,7 @@ impl McpSetups {
         });
     }
 
-    pub(super) fn spawn_probe(&self, state: &AppState, id: &str, generation: u64) {
+    pub(super) fn spawn_probe(&self, state: &ServerState, id: &str, generation: u64) {
         let (setups, state, id) = (self.clone(), state.clone(), id.to_string());
         tokio::spawn(async move { setups.probe(&state, &id, generation).await });
     }
@@ -325,7 +325,7 @@ impl McpSetups {
         }
     }
 
-    async fn probe(&self, state: &AppState, id: &str, generation: u64) {
+    async fn probe(&self, state: &ServerState, id: &str, generation: u64) {
         let Some((setup, draft)) = self.snapshot(id, generation) else {
             return;
         };
@@ -377,7 +377,7 @@ impl McpSetups {
     }
 
     /// A passing test on a saved server keeps what changed, then shows the server again.
-    async fn save_tested(&self, state: &AppState, id: &str, generation: u64, tools: Vec<ToolInfo>) {
+    async fn save_tested(&self, state: &ServerState, id: &str, generation: u64, tools: Vec<ToolInfo>) {
         let claimed = {
             let mut cards = self.lock();
             cards
@@ -480,7 +480,7 @@ impl McpSetups {
         Ok(server)
     }
 
-    pub(super) async fn on_grant(&self, state: &AppState, event: GrantEvent) {
+    pub(super) async fn on_grant(&self, state: &ServerState, event: GrantEvent) {
         match event.slot {
             GrantSlot::Draft(id) => self.on_draft_grant(state, &id, event.status).await,
             GrantSlot::Server(id) => {
@@ -491,7 +491,7 @@ impl McpSetups {
         }
     }
 
-    async fn on_draft_grant(&self, state: &AppState, id: &str, status: GrantStatus) {
+    async fn on_draft_grant(&self, state: &ServerState, id: &str, status: GrantStatus) {
         let waiting = |card: &Card| {
             card.setup.id == id
                 && card.setup.grant == GrantStatus::Waiting
@@ -541,7 +541,7 @@ impl McpSetups {
     }
 
     /// A saved sign-in stopped working: put a card up asking for a new one.
-    fn sign_in_expired(&self, state: &AppState, server_id: &str, message: String) {
+    fn sign_in_expired(&self, state: &ServerState, server_id: &str, message: String) {
         let Some(server) = self.registry.get(server_id).filter(|s| s.oauth) else {
             return;
         };

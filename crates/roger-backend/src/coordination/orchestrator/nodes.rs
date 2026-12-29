@@ -7,8 +7,8 @@ use super::ticket_manager;
 use super::vault_cards;
 use super::types::{compact_single_line, OrchEvent, OrchTask, OrchTaskMessage, OrchTaskStatus};
 use crate::events::ServerEvent;
-use crate::app::{AppState, AuthContext};
-use crate::mcp::server::orchestrator::OrchestratorMcpQuery;
+use crate::coordination::state::{AppState, AuthContext};
+use crate::coordination::ports::McpCall;
 use crate::models::{
     excluded_node_refusal, is_node_excluded, GitDiffResponse, NodeRoutingMode, Project,
     ToolCallRecord,
@@ -33,7 +33,6 @@ use roger_protocol::{
     BaseSyncOutcome, CatchUpState, CheckoutFailure, OriginSync, ProjectOriginStatus, WorkerCatchUp,
 };
 use axum::body::{to_bytes, Bytes};
-use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use base64::Engine;
 use chrono::Utc;
@@ -2417,59 +2416,28 @@ impl WorkerNodeManager {
         }
 
         let auth = AuthContext::AgentSession(token_info);
-        let resp = match path {
-            "/mcp/orchestrator" => {
-                let role = parse_query_param(query, "role");
-                crate::mcp::server::orchestrator::handle_orchestrator_mcp(
-                    State(state.clone()),
-                    Some(Extension(auth)),
-                    Query(OrchestratorMcpQuery { role }),
-                    Bytes::from(rewritten_body),
+        let call = McpCall {
+            path: path.to_string(),
+            role: parse_query_param(query, "role"),
+            method: axum::http::Method::from_bytes(method.as_bytes())
+                .unwrap_or(axum::http::Method::POST),
+            auth,
+            body: Bytes::from(rewritten_body),
+        };
+        let Some(resp) = state.server.tunnel_mcp(call).await else {
+            let _ = self
+                .send_frame(
+                    &node_id,
+                    HubToWorkerFrame::McpHttpResponse {
+                        req_id,
+                        status: StatusCode::NOT_FOUND.as_u16(),
+                        headers: json_content_type_headers(),
+                        body: serde_json::json!({ "error": format!("Unknown MCP path: {path}") })
+                            .to_string(),
+                    },
                 )
-                .await
-            }
-            "/mcp/integrations" => {
-                crate::mcp::server::integrations::handle_integrations_mcp(
-                    State(state.clone()),
-                    Some(Extension(auth)),
-                    Bytes::from(rewritten_body),
-                )
-                .await
-            }
-            other if other.starts_with("/mcp/external/") => {
-                let ext_id = other.trim_start_matches("/mcp/external/").to_string();
-                let http_method = axum::http::Method::from_bytes(method.as_bytes())
-                    .unwrap_or(axum::http::Method::POST);
-                let mut req_headers = axum::http::HeaderMap::new();
-                req_headers.insert(
-                    axum::http::header::CONTENT_TYPE,
-                    axum::http::HeaderValue::from_static("application/json"),
-                );
-                crate::mcp::relay::relay(
-                    State(state.clone()),
-                    axum::extract::Path(ext_id),
-                    http_method,
-                    Some(Extension(auth)),
-                    req_headers,
-                    Bytes::from(rewritten_body),
-                )
-                .await
-            }
-            _ => {
-                let _ = self
-                    .send_frame(
-                        &node_id,
-                        HubToWorkerFrame::McpHttpResponse {
-                            req_id,
-                            status: StatusCode::NOT_FOUND.as_u16(),
-                            headers: json_content_type_headers(),
-                            body: serde_json::json!({ "error": format!("Unknown MCP path: {path}") })
-                                .to_string(),
-                        },
-                    )
-                    .await;
-                return;
-            }
+                .await;
+            return;
         };
 
         let status = resp.status().as_u16();
@@ -9267,6 +9235,17 @@ mod tests {
         }
     }
 
+    fn stamp_hub_build() {
+        self_update::install_build_stamp(self_update::BuildStamp {
+            commit: Some("abcdef123456".to_string()),
+            profile: Some("debug".to_string()),
+            commit_epoch: Some(1_790_000_000),
+            built_at_epoch: Some(1_790_000_000),
+            git_dirty: Some(false),
+            inputs: "",
+        });
+    }
+
     async fn spawn_mock_update_endpoint(
         status: Arc<std::sync::atomic::AtomicU16>,
         body_error: Arc<std::sync::Mutex<Option<String>>>,
@@ -10272,6 +10251,7 @@ mod tests {
 
     #[tokio::test]
     async fn reconcile_auto_update_protects_manual_builds_while_allowing_manual_update() {
+        stamp_hub_build();
         let (state, dir) =
             make_test_state_with_timings(Duration::from_millis(15), Duration::from_millis(80));
         let hub_build_id = self_update::build_id().unwrap().to_string();
@@ -11597,6 +11577,7 @@ for raw in sys.stdin:
 
     #[tokio::test]
     async fn cross_platform_linux_worker_auto_updates_via_git_endpoint() {
+        stamp_hub_build();
         let (state, dir) =
             make_test_state_with_timings(Duration::from_millis(15), Duration::from_secs(5));
         let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));

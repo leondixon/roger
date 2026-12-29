@@ -19,7 +19,7 @@ const MINI: &str = "node_mini";
 const OTHER: &str = "node_other";
 
 struct Mac {
-    state: AppState,
+    state: ServerState,
     dir: PathBuf,
     port: u16,
 }
@@ -33,7 +33,7 @@ impl Mac {
         fs::create_dir_all(&dir).unwrap();
         let db = Database::open(&dir).unwrap();
         let agents = AgentRegistry::open(&dir).unwrap();
-        let mut state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        let mut state = ServerState::new_with_data_dir(db, agents, dir.clone(), 0);
         state.hub_identity.hub = hub;
         state.hub_identity.name = name.to_string();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -517,7 +517,7 @@ async fn a_switched_off_worker_has_no_connection_left_until_switched_on() {
     until("hung up", || async { open.load(Ordering::SeqCst) == 0 }).await;
     mac.state
         .workers
-        .ensure_connection(mac.state.clone(), OTHER.to_string())
+        .ensure_connection(mac.state.app.clone(), OTHER.to_string())
         .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(open.load(Ordering::SeqCst), 0);

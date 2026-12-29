@@ -20,7 +20,7 @@ use super::super::sleep::stop_thread_processes;
 use super::super::store::{self, UpdateOrchTaskParams};
 use super::super::subthreads;
 use super::super::types::{OrchEvent, OrchTask, OrchTaskStatus};
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::workspace::git_diff::{
     self, MergeBlockerCode, MergeBlockerInfo, MergeStrategy, MergeWorktreeError,
     MergeWorktreeOptions, MergeWorktreeResult,
@@ -1006,7 +1006,7 @@ pub(super) async fn api_merge_task(
                                         )
                                         .await;
                                 }
-                                st.sync.notify_repo_updated(&st, &pid, &base_branch).await;
+                                st.server.repo_updated(&pid, &base_branch).await;
                             });
                         }
                     }

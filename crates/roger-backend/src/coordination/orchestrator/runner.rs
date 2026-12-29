@@ -16,7 +16,7 @@ use super::types::{
     OrchTask, OrchTaskMessage, OrchTaskStatus,
 };
 use crate::db::Database;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::{
     excluded_node_refusal, is_node_excluded, AppSettings, Attachment, ChatMessage, Project,
     ToolCallRecord,

@@ -10,7 +10,7 @@ use super::ticket_graph::{
     build_ticket_waves, TicketReadiness, TicketWaveCandidate, TicketWaveResponse,
 };
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::integrations::external::{ExternalIntegrations, LinearIssueScope, LinearUpdateReq};
 use crate::runtime::compute_monitor::{evaluate_thread_cap, AutoPauseTrigger};
 use serde::Serialize;

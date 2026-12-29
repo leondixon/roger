@@ -10,6 +10,7 @@ mod e2e_tests;
 mod http;
 mod hub;
 mod mcp;
+mod ports;
 mod sandbox_mode;
 mod server;
 #[cfg(test)]

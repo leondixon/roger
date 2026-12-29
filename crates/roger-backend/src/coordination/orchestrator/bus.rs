@@ -8,7 +8,7 @@ use super::subthreads;
 use super::types::{compact_single_line, OrchEvent, OrchTask, OrchTaskStatus, RoutingSlot};
 use crate::db::Database;
 use crate::events::ServerEvent;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::{AttachedContextItem, Chat, ToolCallRecord};
 use crate::runtime::build_team::{agent_for_model, lead_model};
 use super::domain_context::{self, DomainContextDetail};

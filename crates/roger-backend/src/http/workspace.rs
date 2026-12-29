@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::{AppState, ServerState};
 use crate::coordination::orchestrator::terminal_card::UiOnly;
 use crate::models::{AppSettings, ToolCallRecord};
 use crate::workspace::locate::{
@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::path::{Path as FsPath, PathBuf};
 
-pub(super) fn router() -> Router<AppState> {
+pub(super) fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/chats/{id}/files/read", get(read_chat_file))
         .route("/api/chats/{id}/files/raw", get(serve_chat_file_raw))

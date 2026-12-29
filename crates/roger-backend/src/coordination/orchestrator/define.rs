@@ -1,6 +1,6 @@
 use super::activity_summary;
 use super::plan_change_summary::{pick_runner, Runner};
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::{AppSettings, TierModelChoice};
 use crate::runtime::build_team::lead_model;
 use crate::runtime::providers;

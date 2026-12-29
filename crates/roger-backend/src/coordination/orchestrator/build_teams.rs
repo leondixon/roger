@@ -4,7 +4,7 @@ use super::subthreads::{self, SubthreadSpec};
 use super::turbo;
 use super::types::{compact_single_line, OrchTask, OrchTaskStatus};
 use super::waits::{self, WaitRule::Finished};
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::db::Database;
 use crate::workspace::git_diff;
 use roger_protocol::{is_plan_high_work_type, RoutingSlot};

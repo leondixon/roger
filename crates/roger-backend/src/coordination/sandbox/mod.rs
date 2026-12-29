@@ -2,6 +2,7 @@
 //! What a sandbox does once it is running is `crate::sandbox_mode`.
 
 mod egress;
+pub mod inside;
 mod launch;
 mod preview;
 mod profile;

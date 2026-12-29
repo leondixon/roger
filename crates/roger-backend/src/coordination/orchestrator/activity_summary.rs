@@ -6,7 +6,7 @@ use super::types::{
     compact_single_line, OrchActivityStep, OrchActivitySummary, OrchArtifact, OrchDecision,
     OrchEvent, OrchTask, OrchTaskMessage, OrchTaskStatus,
 };
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::{AppSettings, ToolCallRecord};
 pub(crate) use crate::runtime::oneshot::{
     run_antigravity_oneshot, run_claude_oneshot, run_fast_summarizer, run_helium_quick_prompt,

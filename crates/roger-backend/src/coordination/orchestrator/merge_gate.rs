@@ -13,7 +13,7 @@ use super::settle::settle_finished_task;
 use super::store::{self, CreateOrchArtifactParams, UpdateOrchArtifactParams, UpdateOrchTaskParams};
 use super::test_runner::strip_ansi_sequences;
 use super::types::{MergeCheck, MergeCheckState, OrchEvent, OrchTask, OrchTaskStatus};
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::runtime::process_tree::ProcessSnapshot;
 use crate::worker::protocol::{WorkerExecState, WorkerExecStatus};
 use crate::workspace::affected_tests::{parse_rules, CrateGraph, GateRules, MERGE_GATE_PATH};

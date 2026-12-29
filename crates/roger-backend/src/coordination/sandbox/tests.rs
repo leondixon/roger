@@ -351,7 +351,7 @@ mod macos {
     use super::super::tools::AgentTools;
     use super::*;
     use crate::coordination::orchestrator::store;
-    use crate::app::AppState;
+    use crate::coordination::state::AppState;
     use crate::runtime::process_tree;
     use serde_json::{json, Value};
     use std::sync::Arc;

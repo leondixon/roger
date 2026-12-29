@@ -2,7 +2,7 @@ use super::hub_side::welcome;
 use super::link::{Link, StartError};
 use super::wire::StartAsk;
 use super::{caller, files, refuse, SyncService};
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::coordination::orchestrator::spawn::{
     spawn_orchestrator_task, SpawnTaskError, SpawnTaskOutcome, SpawnTaskRequest,
 };
@@ -22,7 +22,7 @@ impl SyncService {
     /// `None` means the hub made nothing and the thread should start here.
     pub(crate) async fn start_on_hub(
         &self,
-        state: &AppState,
+        state: &ServerState,
         thread: SpawnTaskRequest,
     ) -> Result<Option<SpawnTaskOutcome>, SpawnTaskError> {
         if state.hub_identity.hub || !self.is_reachable() {
@@ -55,7 +55,7 @@ impl SyncService {
 
     async fn arrived_from_hub(
         &self,
-        state: &AppState,
+        state: &ServerState,
         task_id: &str,
     ) -> Result<Option<crate::coordination::orchestrator::types::OrchTask>, SpawnTaskError> {
         self.nudge();
@@ -88,7 +88,7 @@ async fn ask_hub(link: &Link, ask: &StartAsk) -> Result<Option<SpawnTaskOutcome>
 
 /// why: finished even if the caller goes away, so a repeated ask finds the thread.
 pub(super) async fn take(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Json(ask): Json<StartAsk>,
 ) -> Response {

@@ -16,7 +16,7 @@ use super::types::{
 };
 use crate::db::Database;
 use crate::workspace::attachments::write_attachment;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::{Attachment, ChatMessage, ToolCallRecord};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
 use axum::{

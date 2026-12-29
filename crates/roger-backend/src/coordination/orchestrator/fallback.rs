@@ -12,7 +12,7 @@ use super::bus::{
     DEFAULT_ORCHESTRATOR_MEDIUM_AGENT, DEFAULT_ORCHESTRATOR_MEDIUM_MODEL,
 };
 use super::types::{OrchTask, RoutingSlot};
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::db::Database;
 use crate::events::ServerEvent;
 use crate::models::{AppSettings, TierModelChoice};

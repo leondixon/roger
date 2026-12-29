@@ -5,7 +5,7 @@ use super::store::{self, now_rfc3339};
 use super::types::compact_single_line;
 use crate::db::Database;
 use crate::events::ServerEvent;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::integrations::slack::{
     created_at_from_ts, is_slack_id, is_slack_ts, slack_ts_key, ConversationKind, SlackFailure,
     SlackMessage, SlackRecipient, SlackThreadMessage,

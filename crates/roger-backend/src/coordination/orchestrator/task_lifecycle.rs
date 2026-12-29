@@ -18,7 +18,7 @@ use super::types::{
     cap_text, compact_single_line, LoopPhase, LoopStopReason, OrchEvent, OrchLoopConfig,
     OrchLoopState, OrchTask, OrchTaskStatus,
 };
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::events::ServerEvent;
 use crate::models::Attachment;
 use crate::workspace::git_diff;

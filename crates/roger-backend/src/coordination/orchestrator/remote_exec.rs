@@ -1,7 +1,7 @@
 use super::checkout_queue::resolve_task_repo_name;
 use super::nodes::slugify_branch_hint;
 use super::types::OrchTask;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::worker::protocol::{WorkerExecReq, WorkerExecState, WorkerExecStatus};
 use base64::Engine;
 use roger_backend_models::worker_types::{WorkerNodeRecord, WorkerNodeStatus};

@@ -9,7 +9,7 @@ use super::workspace_files::{
     is_media_artifact_path, read_text_file, resolve_safe_workspace_path, write_safe_workspace_text,
     SafeFileError, SafeReadFileResponse, MAX_PREVIEW_BYTES,
 };
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::Attachment;
 use crate::workspace::markdown_files;
 use axum::http::StatusCode;

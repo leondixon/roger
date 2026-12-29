@@ -2,7 +2,7 @@
 
 use super::types::SetupMode;
 use super::{guard, OpenRequest};
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::mcp::server::protocol::{arg_required_str, arg_str, ToolOutput};
 use serde_json::{json, Value};
 
@@ -50,14 +50,14 @@ fn request_text(message: &str) -> Option<String> {
         .then(|| line.chars().take(MAX_REQUEST_TEXT).collect())
 }
 
-pub fn open(state: &AppState, auth: &AuthContext, args: &Value) -> ToolOutput {
+pub fn open(state: &ServerState, auth: &AuthContext, args: &Value) -> ToolOutput {
     match open_card(state, auth, args) {
         Ok(out) => ToolOutput::ok_json(&out),
         Err(e) => ToolOutput::err(e),
     }
 }
 
-fn open_card(state: &AppState, auth: &AuthContext, args: &Value) -> Result<Value, String> {
+fn open_card(state: &ServerState, auth: &AuthContext, args: &Value) -> Result<Value, String> {
     let name = arg_required_str(args, &["name"])?;
     let action = arg_str(args, "action").unwrap_or_else(|| "add".into());
     if !matches!(action.as_str(), "add" | "change" | "remove") {

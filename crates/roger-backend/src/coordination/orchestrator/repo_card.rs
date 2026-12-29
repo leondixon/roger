@@ -2,7 +2,7 @@ use super::checkout_queue::{repo_has_valid_local_checkout, resolve_local_project
 use super::pair_card::UiOnly;
 use super::store;
 use super::types::OrchEvent;
-use crate::app::{AppState, AuthContext};
+use crate::coordination::state::{AppState, AuthContext};
 use crate::mcp::secrets::write_private;
 use crate::mcp::server::protocol::{arg_required_str, arg_str, ToolOutput};
 use crate::models::{CreateProjectReq, Project, WorkspaceRepo};

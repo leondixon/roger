@@ -6,7 +6,7 @@ use super::fallback::{self, Retarget};
 use super::store;
 use super::types::{compact_single_line, OrchEvent, OrchTaskStatus};
 use crate::db::Database;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::llm::with_paragraph_break;
 use crate::workspace::locate::resolve_chat_workspace;
 use crate::models::{Chat, ChatMessage};

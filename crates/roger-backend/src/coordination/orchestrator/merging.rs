@@ -11,7 +11,7 @@ use super::sleep::stop_thread_processes;
 use super::store::{self, UpdateOrchTaskParams};
 use super::task_lifecycle::spawn_background_repo_reindex;
 use super::types::{AfterResolve, ConflictResolution, OrchEvent, OrchTask, OrchTaskStatus};
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::GitDiffResponse;
 use crate::workspace::git_diff::{
     self, MergeBlockerCode, MergeBlockerInfo, MergeStrategy, MergeWorktreeError,
@@ -520,7 +520,7 @@ pub(super) async fn finalize_merged_task(
                             .notify_workers_repo_sync(&st, &pid, &origin_url, &base_branch)
                             .await;
                     }
-                    st.sync.notify_repo_updated(&st, &pid, &base_branch).await;
+                    st.server.repo_updated(&pid, &base_branch).await;
                 }
                 if let Some(branch) = source_branch.filter(|b| git_diff::is_thread_branch(b)) {
                     if let Err(err) =

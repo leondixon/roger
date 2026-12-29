@@ -14,7 +14,7 @@ use super::types::{
     AutonomyMode, OrchEvent, OrchLoopConfig, OrchLoopState, OrchTask, OrchTaskStatus, RoutingSlot,
 };
 use super::work_types::{self, UnclassifiedProposal};
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::workspace::git_diff;
 use axum::http::StatusCode;
 use roger_protocol::UNCLASSIFIED_WORK_TYPE;
@@ -390,7 +390,7 @@ pub async fn spawn_orchestrator_task(
             consume_pending_launcher_node: false,
             ..asked
         };
-        if let Some(outcome) = state.sync.start_on_hub(state, away).await? {
+        if let Some(outcome) = state.server.start_on_hub(away).await? {
             return Ok(outcome);
         }
     }

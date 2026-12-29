@@ -1,5 +1,5 @@
 use super::git_output;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::coordination::orchestrator::bus::has_remaining_pending_gates;
 use crate::coordination::orchestrator::home;
 use crate::coordination::orchestrator::merging::{

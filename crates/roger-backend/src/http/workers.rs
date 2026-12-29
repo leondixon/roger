@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::{AppState, ServerState};
 use crate::http::err_resp;
 use crate::worker::protocol::{
     PatchWorkerReq, WorkerNodeStatus, WorkerPairReq, WorkerSetProjectsRootReq,
@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use serde_json::json;
 use std::time::Duration;
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/workers", get(api_list_workers))
         .route("/api/workers/pair", post(api_pair_worker))
@@ -325,7 +325,7 @@ mod tests {
             .unwrap();
 
         let response = router()
-            .with_state(state.clone())
+            .with_state(state.clone().into())
             .oneshot(
                 Request::post("/api/workers/node_test/test")
                     .body(Body::empty())

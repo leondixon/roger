@@ -2,7 +2,7 @@ use super::media_snapshot;
 use super::store::{self, UpdateOrchTaskParams};
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
 use crate::db::Database;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::Project;
 use crate::workspace::git_diff::{self, is_thread_branch, run_git_with_timeout};
 use serde::Serialize;

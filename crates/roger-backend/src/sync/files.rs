@@ -1,5 +1,5 @@
 use super::link::{Link, LinkError};
-use crate::app::AppState;
+use crate::app::ServerState;
 use roger_sync::Change;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -19,7 +19,7 @@ pub fn is_plain_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-pub fn path_of(state: &AppState, name: &str) -> Option<PathBuf> {
+pub fn path_of(state: &ServerState, name: &str) -> Option<PathBuf> {
     is_plain_name(name).then(|| state.db.attachments_dir.join(name))
 }
 
@@ -45,7 +45,7 @@ pub fn named_in_changes(changes: &[Change]) -> BTreeSet<String> {
 }
 
 /// why: the hub needs a message's files before the message, or an agent there would miss them.
-pub async fn send(state: &AppState, link: &Link, names: BTreeSet<String>) -> Result<(), LinkError> {
+pub async fn send(state: &ServerState, link: &Link, names: BTreeSet<String>) -> Result<(), LinkError> {
     for name in names {
         if state.sync.file_is_shared(&name) {
             continue;
@@ -69,7 +69,7 @@ pub async fn send(state: &AppState, link: &Link, names: BTreeSet<String>) -> Res
 }
 
 pub async fn fetch(
-    state: &AppState,
+    state: &ServerState,
     link: &Link,
     names: BTreeSet<String>,
 ) -> Result<(), LinkError> {
@@ -91,7 +91,7 @@ pub async fn fetch(
 }
 
 /// why: written aside and then renamed, so a half-received file is never served or run.
-pub async fn save(state: &AppState, name: &str, bytes: &[u8]) -> Result<(), String> {
+pub async fn save(state: &ServerState, name: &str, bytes: &[u8]) -> Result<(), String> {
     let path = path_of(state, name).ok_or("That file name is not allowed.")?;
     if path.exists() {
         return Ok(());

@@ -1,4 +1,4 @@
-use crate::app::{AppState, AuthContext};
+use crate::coordination::state::{AppState, AuthContext};
 use crate::coordination::orchestrator::checkout_queue::{
     resolve_task_repo_name, resolve_task_repo_path,
 };

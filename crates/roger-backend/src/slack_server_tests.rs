@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::db::Database;
 use crate::integrations::slack::test_stub::{spawn, Stub};
 use crate::integrations::slack::*;
@@ -29,7 +29,7 @@ fn bot_settings() -> AppSettings {
 
 struct Server {
     base: String,
-    state: AppState,
+    state: ServerState,
     stub: Stub,
     handles: [JoinHandle<()>; 2],
 }
@@ -47,7 +47,7 @@ async fn server(settings: AppSettings) -> Server {
     let db = Database::open_in_memory().unwrap();
     db.save_settings(&settings).unwrap();
     let agents = AgentRegistry::open_in_temp().unwrap();
-    let mut state = AppState::new(db, agents, addr.port());
+    let mut state = ServerState::new(db, agents, addr.port());
     state.external = ext;
     let app = crate::server::build_app(state.clone(), Arc::new(String::new()));
     let handle = tokio::spawn(async move {

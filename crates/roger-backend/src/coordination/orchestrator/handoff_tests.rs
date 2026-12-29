@@ -7,7 +7,7 @@ use super::store::{
 use super::subthreads::{self, SubthreadSpec};
 use super::types::{OrchSuggestedAction, OrchTask, OrchTaskStatus, RoutingSlot};
 use crate::db::Database;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::CreateProjectReq;
 use crate::runtime::agent_registry::AgentRegistry;
 use axum::http::StatusCode;

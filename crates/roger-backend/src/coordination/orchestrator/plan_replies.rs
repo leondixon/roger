@@ -13,7 +13,7 @@ use super::types::{
     OrchPlanReplyQuote, OrchTask, OrchTaskStatus,
 };
 use crate::db::Database;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::{Attachment, ToolCallRecord};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
 use axum::{

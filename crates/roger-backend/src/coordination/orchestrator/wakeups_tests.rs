@@ -2,7 +2,7 @@ use super::bus::spawn_dispatcher;
 use super::types::OrchEvent;
 use super::wakeups::delete_leftover_sessions;
 use crate::db::Database;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::ChatMessage;
 use crate::runtime::acp_manager::WAKEUP_SESSION_PREFIX;
 use crate::runtime::agent_registry::{resolve_mock_acp_binary, AgentRegistry};

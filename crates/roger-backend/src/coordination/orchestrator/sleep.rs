@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::runtime::providers::antigravity::prune_idle_acp_workers;
 use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;

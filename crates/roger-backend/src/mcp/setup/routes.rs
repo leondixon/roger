@@ -3,7 +3,7 @@
 
 use super::types::SetupStep;
 use super::{McpSetups, OpenRequest, SetupError};
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, FromRequestParts, Path, State},
@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 const MAX_BODY: usize = 64 * 1024;
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/mcp/setups", get(list).post(open))
         .route("/api/mcp/setups/{id}/select", post(select))
@@ -82,7 +82,7 @@ fn respond<T: serde::Serialize>(result: Result<T, SetupError>) -> Response {
     }
 }
 
-fn setups(state: &AppState) -> McpSetups {
+fn setups(state: &ServerState) -> McpSetups {
     state.mcp_setups.clone()
 }
 
@@ -144,11 +144,11 @@ struct AccessBody {
     repos: Vec<String>,
 }
 
-async fn list(_: UiOnly, State(state): State<AppState>) -> Response {
+async fn list(_: UiOnly, State(state): State<ServerState>) -> Response {
     Json(state.mcp_setups.list()).into_response()
 }
 
-async fn open(_: UiOnly, State(state): State<AppState>, body: Bytes) -> Response {
+async fn open(_: UiOnly, State(state): State<ServerState>, body: Bytes) -> Response {
     respond(parse::<OpenBody>(&body).and_then(|body| {
         setups(&state).open_card(
             &state,
@@ -165,7 +165,7 @@ async fn open(_: UiOnly, State(state): State<AppState>, body: Bytes) -> Response
 
 async fn select(
     _: UiOnly,
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
@@ -182,7 +182,7 @@ async fn select(
 
 async fn custom(
     _: UiOnly,
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
@@ -204,7 +204,7 @@ async fn custom(
 
 async fn approve(
     _: UiOnly,
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
@@ -219,7 +219,7 @@ async fn approve(
 
 async fn connect_oauth(
     _: UiOnly,
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
 ) -> Response {
     respond(
@@ -232,7 +232,7 @@ async fn connect_oauth(
 
 async fn connect_values(
     _: UiOnly,
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
@@ -247,13 +247,13 @@ async fn connect_values(
     )
 }
 
-async fn test(_: UiOnly, State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn test(_: UiOnly, State(state): State<ServerState>, Path(id): Path<String>) -> Response {
     respond(setups(&state).test(&state, &id).await)
 }
 
 async fn finish(
     _: UiOnly,
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
@@ -270,7 +270,7 @@ async fn finish(
 
 async fn back(
     _: UiOnly,
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
@@ -285,7 +285,7 @@ async fn back(
 
 async fn access(
     _: UiOnly,
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
@@ -300,11 +300,11 @@ async fn access(
     )
 }
 
-async fn sign_out(_: UiOnly, State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn sign_out(_: UiOnly, State(state): State<ServerState>, Path(id): Path<String>) -> Response {
     respond(setups(&state).sign_out(&state, &id).await)
 }
 
-async fn remove(_: UiOnly, State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn remove(_: UiOnly, State(state): State<ServerState>, Path(id): Path<String>) -> Response {
     respond(
         setups(&state)
             .remove(&state, &id)
@@ -313,7 +313,7 @@ async fn remove(_: UiOnly, State(state): State<AppState>, Path(id): Path<String>
     )
 }
 
-async fn dismiss(_: UiOnly, State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn dismiss(_: UiOnly, State(state): State<ServerState>, Path(id): Path<String>) -> Response {
     respond(
         setups(&state)
             .dismiss(&state, &id)

@@ -1,5 +1,5 @@
 use super::store::{self, CreateOrchTaskParams};
-use crate::app::{AppState, AuthContext};
+use crate::coordination::state::{AppState, AuthContext};
 use crate::db::Database;
 use crate::mcp::server::protocol::ToolOutput;
 use crate::runtime::acp_manager::SessionTokenInfo;

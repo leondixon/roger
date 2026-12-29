@@ -6,7 +6,7 @@ use roger_creator::video::storyboard::SceneLayout;
 use roger_creator::video::{render_explainer_video, RenderOptions, Storyboard};
 use crate::db::Database;
 use crate::events::ServerEvent;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::AppSettings;
 use serde_json::json;
 use std::collections::HashMap;
@@ -147,7 +147,7 @@ fn is_env_truthy(name: &str) -> bool {
 fn background_disabled(state: &AppState) -> bool {
     !state.orchestrator.uses_real_engines()
         || is_env_truthy("ROGER_PLAN_EXPLAINER_DISABLE_BACKGROUND")
-        || crate::sandbox_mode::enabled()
+        || crate::coordination::sandbox::inside::enabled()
 }
 
 fn try_register_in_flight(decision_id: &str, task_id: &str) -> Option<Arc<AtomicBool>> {

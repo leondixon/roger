@@ -1,6 +1,6 @@
 use super::checkout_queue::{resolve_task_repo_default_branch, resolve_task_repo_path};
 use super::types::OrchEvent;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::worker::protocol::{
     WorkerNodeStatus, WorkerRepoSyncReq, WorkerRepoSyncResp,
 };
@@ -273,7 +273,7 @@ pub(crate) fn should_poll_origin(state: &AppState) -> bool {
         .list_worker_nodes()
         .map(|nodes| nodes.iter().any(|n| n.enabled && !n.no_project_work))
         .unwrap_or(false);
-    has_workers || state.sync.has_active_peers(state.hub_identity.hub)
+    has_workers || state.server.has_active_peers()
 }
 
 pub fn spawn_origin_sync_poller(state: AppState) -> bool {

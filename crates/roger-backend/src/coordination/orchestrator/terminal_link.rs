@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::events::ServerEvent;
 use crate::worker::protocol::{WorkerTerminalHubMsg, WorkerTerminalWorkerMsg};
 use base64::{engine::general_purpose::STANDARD, Engine as _};

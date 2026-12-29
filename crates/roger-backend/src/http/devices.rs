@@ -1,4 +1,4 @@
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::auth::devices::{
     fill_random, hash_token, now_unix, PairError, DEVICE_COOKIE_MAX_AGE_SECS,
 };
@@ -36,13 +36,13 @@ fn view_of(rec: DeviceRecord) -> DeviceView {
 }
 
 
-fn list_response(state: &AppState) -> Result<DevicesResponse, String> {
+fn list_response(state: &ServerState) -> Result<DevicesResponse, String> {
     Ok(DevicesResponse {
         devices: state.db.list_devices()?.into_iter().map(view_of).collect(),
     })
 }
 
-fn publish_devices(state: &AppState) {
+fn publish_devices(state: &ServerState) {
     if let Ok(list) = list_response(state) {
         state.events.publish(ServerEvent::DevicesUpdated(list));
     }
@@ -59,7 +59,7 @@ fn master_only(auth: &Option<Extension<AuthContext>>) -> Result<(), Response> {
 }
 
 async fn create_pairing(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Response {
     if let Err(resp) = master_only(&auth) {
@@ -75,7 +75,7 @@ async fn create_pairing(
 }
 
 async fn list_devices(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Response {
     if let Err(resp) = master_only(&auth) {
@@ -88,7 +88,7 @@ async fn list_devices(
 }
 
 async fn revoke_device(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
 ) -> Response {
@@ -107,7 +107,7 @@ async fn revoke_device(
 }
 
 async fn current_device(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Response {
     let Some(Extension(AuthContext::Device(id))) = auth else {
@@ -125,7 +125,7 @@ fn pair_failed(status: StatusCode) -> Response {
 }
 
 pub(crate) async fn pair_device(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(req): Json<PairDeviceRequest>,
 ) -> Response {
     match state.devices.redeem(&req.code) {
@@ -160,7 +160,7 @@ pub(crate) async fn pair_device(
     resp
 }
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/devices/pairings", post(create_pairing))
         .route("/api/devices", get(list_devices))

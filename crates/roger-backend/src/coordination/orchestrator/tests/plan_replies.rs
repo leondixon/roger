@@ -2,7 +2,7 @@ use super::fixtures::{spawn_test_server, post_json};
 use super::super::*;
 use super::super::store::{self, CreateOrchArtifactParams, CreateOrchDecisionParams, CreateOrchTaskParams};
 use super::super::types::*;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 

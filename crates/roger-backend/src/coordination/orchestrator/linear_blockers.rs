@@ -3,7 +3,7 @@ use super::store;
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
 use super::waits;
 use crate::coordination::work::extract_linear_keys;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::integrations::external::{ExternalIntegrations, LinearIssue};
 use std::collections::{BTreeMap, HashMap, HashSet};
 

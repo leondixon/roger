@@ -15,7 +15,7 @@ pub mod types;
 mod tests;
 
 use crate::coordination::orchestrator::types::OrchEvent;
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::mcp::oauth::{GrantStatus, McpOAuth};
 use crate::mcp::registry::{McpRegistry, McpServerConfig, ServerSecrets};
 use backend::{Backend, Live};
@@ -178,7 +178,7 @@ impl McpSetups {
             .map_err(|e| SetupError::Failed(format!("Roger couldn't save the setup card: {e}")))
     }
 
-    fn publish(state: &AppState, setup_id: &str, setup: Option<McpSetup>) {
+    fn publish(state: &ServerState, setup_id: &str, setup: Option<McpSetup>) {
         state.orchestrator.publish_event(
             state,
             OrchEvent::McpSetupUpdated {
@@ -193,7 +193,7 @@ impl McpSetups {
     /// Persists and announces card `index`. Called with the lock held, so events stay in order.
     fn commit(
         &self,
-        state: &AppState,
+        state: &ServerState,
         cards: &[Card],
         index: usize,
     ) -> Result<McpSetup, SetupError> {
@@ -206,7 +206,7 @@ impl McpSetups {
     /// A change the user asked for. `change` must check everything before it mutates.
     fn change<T>(
         &self,
-        state: &AppState,
+        state: &ServerState,
         id: &str,
         change: impl FnOnce(&mut Card) -> Result<T, SetupError>,
     ) -> Result<(McpSetup, T), SetupError> {
@@ -219,7 +219,7 @@ impl McpSetups {
     /// The result of background work, dropped when the card moved on since it started.
     fn apply(
         &self,
-        state: &AppState,
+        state: &ServerState,
         id: &str,
         generation: u64,
         apply: impl FnOnce(&mut Card),
@@ -241,7 +241,7 @@ impl McpSetups {
     /// Ends the work a card was busy with and shows its outcome.
     fn complete(
         &self,
-        state: &AppState,
+        state: &ServerState,
         id: &str,
         apply: impl FnOnce(&mut Card),
     ) -> Option<McpSetup> {
@@ -263,7 +263,7 @@ impl McpSetups {
             .map(|c| (c.setup.clone(), c.draft.clone()))
     }
 
-    fn close(&self, state: &AppState, id: &str) -> Result<(), SetupError> {
+    fn close(&self, state: &ServerState, id: &str) -> Result<(), SetupError> {
         let mut cards = self.lock();
         cards.retain(|c| c.setup.id != id);
         self.persist(&cards)?;
@@ -291,7 +291,7 @@ impl McpSetups {
     }
 
     /// Opens a card, or returns the one already open for the same server.
-    pub fn open_card(&self, state: &AppState, req: OpenRequest) -> Result<McpSetup, SetupError> {
+    pub fn open_card(&self, state: &ServerState, req: OpenRequest) -> Result<McpSetup, SetupError> {
         let edit = req.edit || req.confirm_remove;
         let by_id = req
             .server_id
@@ -372,7 +372,7 @@ impl McpSetups {
 
     fn open_edit(
         &self,
-        state: &AppState,
+        state: &ServerState,
         server: &McpServerConfig,
         query: String,
         req: OpenRequest,

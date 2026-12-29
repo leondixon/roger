@@ -15,7 +15,7 @@ mod tests;
 
 pub use away::{away_middleware, away_tool};
 
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::coordination::orchestrator::blockers;
 use crate::coordination::orchestrator::spawn::SpawnTaskOutcome;
 use crate::events::ServerEvent;
@@ -196,7 +196,7 @@ impl SyncService {
         self.repo_updates_seen.store(seq, Ordering::SeqCst);
     }
 
-    pub async fn notify_repo_updated(&self, state: &AppState, project_id: &str, base_branch: &str) {
+    pub async fn notify_repo_updated(&self, state: &ServerState, project_id: &str, base_branch: &str) {
         if state.hub_identity.hub {
             self.record_repo_updated(project_id, base_branch, self.machine());
             return;
@@ -261,7 +261,7 @@ impl SyncService {
 }
 
 /// why: nothing in the database watches for changes until syncing is first turned on.
-fn turn_on(state: &AppState) -> Result<Arc<Journal>, String> {
+fn turn_on(state: &ServerState) -> Result<Arc<Journal>, String> {
     if let Ok(journal) = state.sync.journal() {
         return Ok(journal);
     }
@@ -281,7 +281,7 @@ fn turn_on(state: &AppState) -> Result<Arc<Journal>, String> {
     Ok(journal)
 }
 
-fn was_on(state: &AppState) -> Result<bool, String> {
+fn was_on(state: &ServerState) -> Result<bool, String> {
     state.db.with_conn(|conn| {
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_state')",
@@ -293,7 +293,7 @@ fn was_on(state: &AppState) -> Result<bool, String> {
 }
 
 /// why: once installed the journal's triggers record every change, connected or not.
-pub(crate) fn installed_journal(state: &AppState) -> Result<Option<Arc<Journal>>, String> {
+pub(crate) fn installed_journal(state: &ServerState) -> Result<Option<Arc<Journal>>, String> {
     if !was_on(state)? {
         return Ok(None);
     }
@@ -301,7 +301,7 @@ pub(crate) fn installed_journal(state: &AppState) -> Result<Option<Arc<Journal>>
 }
 
 /// why: called before anything else runs; a hub always syncs, and a member keeps noting changes until it reconnects.
-pub fn resume(state: &AppState) -> Result<(), String> {
+pub fn resume(state: &ServerState) -> Result<(), String> {
     if !state.hub_identity.hub && !was_on(state)? {
         return Ok(());
     }
@@ -309,7 +309,7 @@ pub fn resume(state: &AppState) -> Result<(), String> {
 }
 
 /// why: waiting changes go through the routes, so this has to come after those are ready.
-pub fn start(state: &AppState) {
+pub fn start(state: &ServerState) {
     if state.sync.journal().is_err() {
         return;
     }
@@ -336,7 +336,7 @@ fn days_ago(days: i64) -> String {
         .to_string()
 }
 
-fn tidy(state: &AppState) -> Result<(), String> {
+fn tidy(state: &ServerState) -> Result<(), String> {
     let before = days_ago(30);
     let journal = state.sync.journal()?;
     state.db.with_conn(|conn| {
@@ -348,7 +348,7 @@ fn tidy(state: &AppState) -> Result<(), String> {
     })
 }
 
-fn caller(state: &AppState, journal: &Journal) -> Result<Caller, String> {
+fn caller(state: &ServerState, journal: &Journal) -> Result<Caller, String> {
     Ok(Caller {
         machine: journal.machine().to_string(),
         name: state.hub_identity.name.clone(),
@@ -358,7 +358,7 @@ fn caller(state: &AppState, journal: &Journal) -> Result<Caller, String> {
     })
 }
 
-async fn arrived(state: &AppState, applied: &Applied) -> Result<(), String> {
+async fn arrived(state: &ServerState, applied: &Applied) -> Result<(), String> {
     for gone in &applied.kept {
         clashes::removed(state, &gone.id)?;
     }
@@ -377,7 +377,7 @@ async fn arrived(state: &AppState, applied: &Applied) -> Result<(), String> {
 }
 
 /// why: the window lists these beside its own, and answers go back to the Mac where the agent waits.
-fn take_asks(state: &AppState, asks: Asks) {
+fn take_asks(state: &ServerState, asks: Asks) {
     let before = std::mem::replace(&mut *hold(&state.sync.asks), asks.clone());
     for ask in &asks.permissions {
         if !before.permissions.iter().any(|b| b.id == ask.id) {
@@ -411,7 +411,7 @@ fn take_asks(state: &AppState, asks: Asks) {
     }
 }
 
-pub fn status(state: &AppState) -> Result<SyncStatus, String> {
+pub fn status(state: &ServerState) -> Result<SyncStatus, String> {
     let mut status = hold(&state.sync.status).clone();
     let Ok(journal) = state.sync.journal() else {
         return Ok(status);
@@ -435,7 +435,7 @@ pub fn status(state: &AppState) -> Result<SyncStatus, String> {
     Ok(status)
 }
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/sync/status", get(get_status))
         .route("/api/sync/hub", put(connect).delete(disconnect))
@@ -456,7 +456,7 @@ fn only_the_window(auth: &AuthContext) -> Result<(), Response> {
     }
 }
 
-async fn get_status(State(state): State<AppState>) -> Response {
+async fn get_status(State(state): State<ServerState>) -> Response {
     match status(&state) {
         Ok(status) => Json(status).into_response(),
         Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -470,7 +470,7 @@ struct ConnectBody {
 }
 
 async fn connect(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Json(body): Json<ConnectBody>,
 ) -> Response {
@@ -490,7 +490,7 @@ async fn connect(
     get_status(State(state)).await
 }
 
-async fn follow(state: &AppState, link: Link) -> Result<(), String> {
+async fn follow(state: &ServerState, link: Link) -> Result<(), String> {
     turn_on(state)?;
     let _configuring = state.sync.configuring.lock().await;
     if state.sync.link().is_some_and(|old| old.is_same(&link)) {
@@ -513,15 +513,15 @@ async fn follow(state: &AppState, link: Link) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) async fn connect_to(state: &AppState, address: &str, token: &str) -> Result<(), String> {
+pub(crate) async fn connect_to(state: &ServerState, address: &str, token: &str) -> Result<(), String> {
     follow(state, Link::new(address, token)?).await
 }
 
-pub(crate) fn is_connected(state: &AppState) -> bool {
+pub(crate) fn is_connected(state: &ServerState) -> bool {
     state.sync.link().is_some()
 }
 
-pub(crate) async fn leave_hub(state: &AppState) {
+pub(crate) async fn leave_hub(state: &ServerState) {
     let _configuring = state.sync.configuring.lock().await;
     stop_loops(&state.sync).await;
     *hold(&state.sync.link) = None;
@@ -541,7 +541,7 @@ async fn stop_loops(sync: &SyncService) {
 }
 
 async fn disconnect(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
     if let Err(refused) = only_the_window(&auth) {

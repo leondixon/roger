@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::ServerState;
 use super::devices::pair_device;
 use axum::{
     extract::{Request, State},
@@ -58,7 +58,7 @@ fn not_built() -> Response {
     (StatusCode::NOT_FOUND, "Roger web client not built").into_response()
 }
 
-async fn serve_web(State(state): State<AppState>, req: Request) -> Response {
+async fn serve_web(State(state): State<ServerState>, req: Request) -> Response {
     let dir = match state.web_dir.clone() {
         Some(dir) => dir.is_dir().then_some(dir),
         None => resolve_web_dir(),
@@ -139,7 +139,7 @@ async fn web_headers(req: Request, next: Next) -> Response {
     resp
 }
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/m", get(|| async { Redirect::permanent("/m/") }))
         .route("/m/pair", post(pair_device))

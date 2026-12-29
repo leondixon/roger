@@ -8,7 +8,7 @@ use super::super::standalone_chat;
 use super::super::status_refs;
 use super::super::store;
 use super::super::task_lifecycle::collect_live_task_activity;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::events::ServerEvent;
 use crate::models::UpdateChatReq;
 use axum::{

@@ -4,7 +4,7 @@ use super::store;
 use super::types::{
     OrchArtifact, OrchArtifactRevision, OrchDecision, OrchEventRecord, OrchTask, OrchTaskMessage,
 };
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::{AppSettings, TierModelChoice};
 use crate::runtime::build_team::lead_model;
 use crate::runtime::providers;

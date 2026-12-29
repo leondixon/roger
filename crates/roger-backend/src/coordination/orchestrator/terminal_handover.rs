@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::vault::drops::{
     DropContents, PreparedDrop, HANDOVER_DROP_PREFIX, KEYS_DONE_ENV, KEY_FILE_ENV_PREFIX,
 };

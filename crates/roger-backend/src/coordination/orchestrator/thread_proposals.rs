@@ -6,7 +6,7 @@ use super::types::{
     compact_single_line, OrchEvent, OrchThreadProposal, ThreadProposalDeliveryOutcome,
     ThreadProposalKind, ThreadProposalStatus,
 };
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::db::Database;
 use axum::{
     body::Bytes,

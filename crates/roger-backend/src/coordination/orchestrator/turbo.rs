@@ -1,7 +1,7 @@
 use super::store;
 use super::types::{compact_single_line, AutonomyMode, OrchTask, OrchTaskStatus};
 use crate::db::Database;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use std::path::Path;
 
 pub(super) const MAX_OPEN_SLICES: usize = 12;

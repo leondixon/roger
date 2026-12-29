@@ -580,7 +580,7 @@ impl FakeWorker {
     }
 }
 
-pub(super) fn pair(state: &crate::app::AppState, url: &str) {
+pub(super) fn pair(state: &crate::coordination::state::AppState, url: &str) {
     state.mcp.secrets().set("worker/mini", TOKEN).unwrap();
     let now = store::now_rfc3339();
     state
@@ -608,7 +608,7 @@ pub(super) fn pair(state: &crate::app::AppState, url: &str) {
         .unwrap();
 }
 
-pub(super) fn run_no_project_work(state: &crate::app::AppState) {
+pub(super) fn run_no_project_work(state: &crate::coordination::state::AppState) {
     let mut settings = state.db.get_settings().unwrap();
     settings.local_no_project_work = true;
     state.db.save_settings(&settings).unwrap();

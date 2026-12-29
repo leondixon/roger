@@ -11,7 +11,7 @@ use super::task_lifecycle::cancel_task_impl;
 use super::types::{
     DecisionTerminalAction, OrchDecision, OrchDecisionOption, OrchEvent, OrchTask, OrchTaskStatus,
 };
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::Attachment;
 use axum::http::StatusCode;
 

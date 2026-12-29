@@ -1,4 +1,4 @@
-use crate::app::{ActiveStreamEntry, AppState, AuthContext};
+use crate::app::{ActiveStreamEntry, AppState, AuthContext, ServerState};
 use crate::llm::with_paragraph_break;
 use crate::workspace::attachments::{sanitize_attachment_filename, write_attachment};
 use crate::workspace::locate::resolve_chat_workspace;
@@ -32,7 +32,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::runtime::ReceiverStream;
 use uuid::Uuid;
 
-pub(super) fn router() -> Router<AppState> {
+pub(super) fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/dev/prepare-reload", post(prepare_dev_reload))
         .route("/api/streams", get(list_active_streams))

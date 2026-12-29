@@ -7,7 +7,7 @@ use super::sweep::kill_processes_in;
 use super::tools::AgentTools;
 use crate::models::AppSettings;
 use crate::runtime::process_tree;
-use crate::sandbox_mode::SEEDED_FILE;
+use crate::coordination::sandbox::inside::SEEDED_FILE;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::fs::{self, DirBuilder, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -63,7 +63,7 @@ impl LaunchConfig {
             Some("Sandboxes need /usr/bin/sandbox-exec, which is missing.")
         } else if !self.backend_bin.is_file() {
             Some("Sandboxes need the backend's own program file, which is missing.")
-        } else if crate::sandbox_mode::enabled() {
+        } else if crate::coordination::sandbox::inside::enabled() {
             Some("A sandbox cannot start another sandbox.")
         } else {
             None

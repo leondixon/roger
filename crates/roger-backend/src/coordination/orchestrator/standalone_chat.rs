@@ -8,7 +8,7 @@ use super::types::{
     OrchTaskStatus,
 };
 use crate::db::Database;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::{AttachedContextItem, Attachment, ChatMessage, Project, ToolCallRecord};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
 use axum::{
@@ -171,7 +171,7 @@ fn resolve_standalone_chat_target(db: &Database, model_override: Option<&str>) -
         }
     });
 
-    let effective_model = crate::sandbox_mode::model_override()
+    let effective_model = crate::coordination::sandbox::inside::model_override()
         .map(str::to_string)
         .unwrap_or(model);
     (agent_id, effective_model)

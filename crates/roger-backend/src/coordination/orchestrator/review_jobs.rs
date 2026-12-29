@@ -3,7 +3,7 @@
 use super::routes::capture_task_review_diff;
 use super::store;
 use super::types::OrchTask;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::workspace::review_ranking::{self, ChangeIntent, Ranking};
 
 #[derive(Debug, Clone)]

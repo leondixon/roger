@@ -6,7 +6,7 @@ use super::super::runner::continue_task_turn;
 use super::super::store::{self, CreateOrchRoutingFeedbackParams, UpdateOrchTaskParams};
 use super::super::types::{cap_text, OrchEvent, OrchTaskStatus, RoutingSlot};
 use super::super::work_types;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use axum::{
     extract::{Path, State},
     http::StatusCode,

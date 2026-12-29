@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::db::Database;
 use crate::runtime::agent_registry::AgentRegistry;
 use axum::http::StatusCode;

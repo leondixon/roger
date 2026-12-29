@@ -83,7 +83,7 @@ use super::plan_replies;
 use super::plan_side_chat;
 use super::standalone_chat;
 use super::thread_proposals;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::workspace::git_diff::MergeBlockerInfo;
 use axum::{
     http::StatusCode,

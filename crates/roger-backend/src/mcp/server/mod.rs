@@ -4,7 +4,7 @@ pub mod protocol;
 #[cfg(test)]
 mod tests;
 
-use crate::app::{AppState, AuthContext};
+use crate::app::{AppState, AuthContext, ServerState};
 use axum::{
     routing::post,
     Router,
@@ -12,7 +12,7 @@ use axum::{
 use serde_json::{json, Value};
 
 /// Build the Axum router for Roger's Stateless Streamable HTTP MCP endpoints.
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route(
             "/mcp/integrations",

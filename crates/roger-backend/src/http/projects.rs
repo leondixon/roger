@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::{AppState, ServerState};
 use super::err_resp;
 use crate::coordination::orchestrator::origin_sync;
 use crate::db::ProjectWriteError;
@@ -20,7 +20,7 @@ use axum::{
 use serde_json::json;
 use std::path::PathBuf;
 
-pub(super) fn router() -> Router<AppState> {
+pub(super) fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/origin-status", get(list_project_origin_statuses))
@@ -508,7 +508,7 @@ mod tests {
         }
 
         async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
-            let app = router().with_state(self.state.clone());
+            let app = router().with_state(self.state.clone().into());
             let mut builder = Request::builder().method(method).uri(uri);
             let req = if let Some(payload) = body {
                 builder = builder.header("content-type", "application/json");

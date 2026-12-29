@@ -7,7 +7,7 @@ use super::routes::{
 use super::store::{self, CreateOrchDecisionParams, CreateOrchTaskParams, UpdateOrchTaskParams};
 use super::types::{AfterResolve, ConflictResolution, OrchEvent, OrchTask, OrchTaskStatus};
 use crate::db::Database;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::runtime::agent_registry::AgentRegistry;
 use crate::workspace::git_diff::{MergeBlockerCode, MergeBlockerInfo};
 use serde_json::{json, Value};

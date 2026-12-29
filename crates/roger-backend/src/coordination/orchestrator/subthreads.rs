@@ -22,7 +22,7 @@ use super::types::{
 };
 use super::waits::{self, WaitRule::Finished};
 use crate::db::Database;
-use crate::app::AppState;
+use crate::coordination::state::AppState;
 use crate::models::Attachment;
 use crate::workspace::git_diff;
 use axum::http::StatusCode;
