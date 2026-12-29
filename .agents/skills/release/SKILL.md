@@ -77,7 +77,7 @@ If `crates/roger-backend/sandbox-client` changed since the previous release, als
 scripts/bundle-macos.sh
 ```
 
-It empties `release/`, builds into it and uploads nothing. Verify the generated artifacts exist:
+It empties `release/`, builds into it and uploads nothing. It builds the phone app first, which needs the `wasm32-unknown-unknown` target and the `wasm-bindgen-cli` version in `Cargo.lock` (`scripts/build-web.sh --help`). Verify the generated artifacts exist:
 - `release/Roger.app`
 - `release/Roger-X.Y.Z-arm64.dmg`
 - `release/Roger-X.Y.Z-arm64-mac.zip`

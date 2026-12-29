@@ -12,6 +12,10 @@ if [ "$(uname -m)" != arm64 ]; then
     exit 1
 fi
 
+# why: built first so a missing wasm tool stops the script before the long release build.
+RUSTFLAGS="--remap-path-prefix=$HOME=~" \
+    "$root/scripts/build-web.sh" --target-dir "$target" --out "$target/web"
+
 # why: keeps the builder's home folder out of panic messages. It needs a target folder of its own,
 # because changed flags would otherwise rebuild every ordinary release build.
 RUSTFLAGS="--remap-path-prefix=$HOME=~" \
@@ -25,6 +29,7 @@ sed "s/@VERSION@/$version/g" packaging/Info.plist > "$app/Contents/Info.plist"
 cp "$target/release/roger-app" "$target/release/roger-backend" "$app/Contents/MacOS/"
 cp packaging/icon.icns packaging/app-update.yml "$app/Contents/Resources/"
 cp tokens/default.toml "$app/Contents/Resources/tokens/"
+cp -R "$target/web" "$app/Contents/Resources/web"
 
 for binary in "$app/Contents/MacOS/"*; do
     if strings -a "$binary" | grep -F "$HOME/" >&2; then
@@ -32,6 +37,11 @@ for binary in "$app/Contents/MacOS/"*; do
         exit 1
     fi
 done
+
+if grep -rlF "$HOME/" "$app/Contents/Resources/web" >&2; then
+    echo "The web client contains your home folder path (above); it must not be shipped." >&2
+    exit 1
+fi
 
 codesign --force --sign - "$app/Contents/MacOS/roger-backend"
 
