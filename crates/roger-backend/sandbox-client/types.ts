@@ -122,6 +122,7 @@ export type RoutingSlot =
 export interface WorkTypeEntry {
   slug: string;
   slot: RoutingSlot;
+  allowed_slots?: RoutingSlot[];
   description?: string;
   builtin?: boolean;
 }
@@ -130,6 +131,7 @@ export interface WorkTypeIndexOverrides {
   added?: WorkTypeEntry[];
   description_overrides?: Record<string, string>;
   slot_overrides?: Record<string, RoutingSlot>;
+  allowed_overrides?: Record<string, RoutingSlot[]>;
   dismissed_slugs?: Record<string, string>;
 }
 
@@ -271,6 +273,7 @@ export interface OrchRoutingFeedback {
   actual_agent_id: string;
   actual_model: string;
   actual_slot: RoutingSlot | string | null;
+  actual_base_slot?: RoutingSlot | string | null;
   actual_work_type: string | null;
   expected_agent_id: string | null;
   expected_model: string | null;
