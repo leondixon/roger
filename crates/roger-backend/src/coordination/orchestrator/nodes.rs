@@ -2898,7 +2898,7 @@ impl WorkerNodeManager {
                 Ok(self.view_for_record(state, updated))
             }
             Err(err) => {
-                let _ = state.db.update_worker_node_runtime(
+                let updated = state.db.update_worker_node_runtime(
                     node_id,
                     WorkerNodeStatus::Offline,
                     None,
@@ -2909,6 +2909,10 @@ impl WorkerNodeManager {
                     Some(Some(&err)),
                 );
                 self.publish_views(state);
+                // why: a machine that is asleep or off is a test result, not a hub failure.
+                if is_sync_transport_error(&err) {
+                    return Ok(self.view_for_record(state, updated?.unwrap_or(node)));
+                }
                 Err(err)
             }
         }
