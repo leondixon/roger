@@ -33,6 +33,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ws", get(ws::ws_handler))
         .merge(settings::router())
         .merge(crate::hub::router())
+        .merge(crate::hub::transfer::routes::router())
         .merge(devices::router())
         .merge(web::router())
         .merge(crate::sync::router())

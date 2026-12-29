@@ -82,8 +82,8 @@ pub enum TransferStepName {
     Check,
     Pause,
     Backup,
-    Copy,
     SwitchOff,
+    Copy,
     Start,
     Connect,
     #[serde(other)]
@@ -95,8 +95,8 @@ impl TransferStepName {
         Self::Check,
         Self::Pause,
         Self::Backup,
-        Self::Copy,
         Self::SwitchOff,
+        Self::Copy,
         Self::Start,
         Self::Connect,
     ];

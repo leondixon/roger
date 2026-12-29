@@ -8,6 +8,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 - `crates/roger-sync/` — `src/{lib,catalog,change,exchange,journal,marks,merge,rows}.rs` *(SQLite journal, triggers, merge, protocol v1)*
 - `crates/roger-backend/src/sync/` — `{mod,catalog,wire,link,member,hub_side,arrivals,files,away,requests,clashes}.rs` *(hub-spoke HTTP sync, away middleware, outbox, clash cards)*
 - `crates/roger-backend/src/hub/` — `{mod,cli,backup}.rs` *(machine identity, `hub` CLI subcommands, 24h online SQLite backups)*
+- `crates/roger-backend/src/hub/transfer/` — `{run,routes,source,receive,host,wire}.rs` *(one-run hub transfer to a paired worker's Mac: `/api/hub/transfer*`, `/worker/hub/*`, record `hub-transfer.json`, event `hub:transfer_updated`; see [sync.md](../../sync.md))*
 - `crates/roger-backend/src/worker/` — `{mod,cli,server,protocol,git_sync,mcp_proxy,config_sync,builds,self_update,launchd,systemd}.rs` *(remote worker daemon, WS protocol v2, git/config sync, MCP proxy, self-update)*
 - Coordinator-side bridges *(owned by `coordination` / `workspace-persistence`, tightly coupled here)*:
   - `crates/roger-backend/src/coordination/orchestrator/{nodes,node_routing,pair_card,home}.rs`
@@ -46,7 +47,7 @@ Hub Coordinator (WorkerNodeManager)          Remote Worker Daemon (worker serve)
 - **Enforced boundaries (`scripts/lint-boundaries.py`):**
   - Workspace crate layer: `roger-sync` -> `roger-protocol` only.
   - Backend module layer: `worker` may import `models, events, ticket_prefix, db, workspace, llm, runtime, auth, integrations, mcp` (forbidden: `coordination`, `sync`, `http`, `hub`); `coordination` may import `worker` + `app`; `sync` may import `models, events, ticket_prefix, db, llm, coordination, app` (forbidden: `worker`, `http`, `hub`); `hub` and `http` have full access.
-  - Tracked `KNOWN_EXCEPTIONS`: `events -> worker` (1), `mcp -> sync` (1).
+  - Tracked `KNOWN_EXCEPTIONS`: `events -> worker` (1), `mcp -> sync` (1), `worker -> hub` (1, the worker server mounts the transfer receiver).
 
 ### Links
 

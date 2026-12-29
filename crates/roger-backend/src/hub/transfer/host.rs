@@ -192,7 +192,7 @@ fn args(raw: &[&str]) -> Vec<String> {
     raw.iter().map(ToString::to_string).collect()
 }
 
-fn free_bytes(path: &Path) -> Result<u64, String> {
+pub(super) fn free_bytes(path: &Path) -> Result<u64, String> {
     let existing = path
         .ancestors()
         .find(|p| p.exists())

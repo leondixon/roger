@@ -1068,4 +1068,4 @@ async fn commit_handler(
 
 #[cfg(test)]
 #[path = "receive_tests.rs"]
-mod tests;
+pub(super) mod tests;

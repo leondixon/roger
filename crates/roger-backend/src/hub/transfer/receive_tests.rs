@@ -12,15 +12,16 @@ use std::sync::Mutex as StdMutex;
 
 const PROVIDER_KEY: &str = "sk-very-secret-provider-key";
 
-struct FakeHost {
+pub(crate) struct FakeHost {
     base: PathBuf,
+    pub(crate) running: StdMutex<Option<AppState>>,
     port: u16,
     hub: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     runtime: tokio::runtime::Handle,
     fail_publish: AtomicBool,
     never_serves: AtomicBool,
     published: AtomicBool,
-    worker_removed: AtomicUsize,
+    pub(crate) worker_removed: AtomicUsize,
 }
 
 impl HubHost for FakeHost {
@@ -34,6 +35,13 @@ impl HubHost for FakeHost {
     fn facts(&self, _https_port: u16) -> Result<MachineFacts, String> {
         Ok(MachineFacts {
             name: "Test Mini".to_string(),
+            free_bytes: 500_000_000_000,
+            total_ram_bytes: 32_000_000_000,
+            available_ram_bytes: 16_000_000_000,
+            web_client: true,
+            tailscale_name: Some("mini.test.ts.net".to_string()),
+            https_port_free: true,
+            funnel_off: true,
             warnings: vec!["sleeps".to_string()],
             ..MachineFacts::default()
         })
@@ -61,6 +69,10 @@ impl HubHost for FakeHost {
         let agents = AgentRegistry::open(&config.data_dir)?;
         let mut state = AppState::new_with_data_dir(db, agents, config.data_dir, self.port);
         state.web_dir = Some(web);
+        state.hub_identity.hub = true;
+        state.hub_identity.name = config.name.clone();
+        crate::sync::resume(&state)?;
+        *self.running.lock().map_err(|e| e.to_string())? = Some(state.clone());
         let app = build_app(state, Arc::new(token));
         *self.hub.lock().map_err(|e| e.to_string())? = Some(tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -69,6 +81,15 @@ impl HubHost for FakeHost {
     }
 
     fn stop_service(&self, _config_path: &Path) -> Result<(), String> {
+        // why: a real hub's process dies, and with it every connection it holds to a worker.
+        if let Some(state) = self.running.lock().map_err(|e| e.to_string())?.take() {
+            state.sync.close();
+            self.runtime.block_on(async {
+                for node in state.db.list_worker_nodes().unwrap_or_default() {
+                    state.workers.disconnect_node(&node.id).await;
+                }
+            });
+        }
         if let Some(hub) = self.hub.lock().map_err(|e| e.to_string())?.take() {
             hub.abort();
             while !hub.is_finished() {
@@ -134,7 +155,7 @@ async fn serve_receiver(host: Arc<FakeHost>, with_peer: bool) -> String {
     url
 }
 
-fn fake_host(base: &Path) -> Arc<FakeHost> {
+pub(crate) fn fake_host(base: &Path) -> Arc<FakeHost> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -142,6 +163,7 @@ fn fake_host(base: &Path) -> Arc<FakeHost> {
         .port();
     Arc::new(FakeHost {
         base: base.to_path_buf(),
+        running: StdMutex::new(None),
         port,
         hub: StdMutex::new(None),
         runtime: tokio::runtime::Handle::current(),
@@ -152,7 +174,7 @@ fn fake_host(base: &Path) -> Arc<FakeHost> {
     })
 }
 
-fn temp_base() -> PathBuf {
+pub(crate) fn temp_base() -> PathBuf {
     let base = std::env::temp_dir().join(format!("roger-receive-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&base).unwrap();
     fs::canonicalize(base).unwrap()

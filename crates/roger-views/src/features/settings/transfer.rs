@@ -212,7 +212,7 @@ fn headline(status: &TransferStatus) -> (Tone, String) {
         TransferState::WaitingToUndo => (
             Tone::Warning,
             format!(
-                "Waiting for {target} to undo the transfer. Workers stay off on this Mac until then."
+                "Waiting for {target} to undo the transfer. Workers stay off on this Mac until then. To stop its hub by hand, run `/Applications/Roger.app/Contents/MacOS/roger-backend hub uninstall` on it; the undo finishes once this Mac reaches it."
             ),
         ),
         TransferState::Done => (Tone::Success, format!("{target} is the hub now.")),
@@ -550,7 +550,7 @@ mod tests {
             (TransferState::RollingBack, "Undoing the transfer…", true),
             (
                 TransferState::WaitingToUndo,
-                "Waiting for Mac mini to undo the transfer. Workers stay off on this Mac until then.",
+                "Waiting for Mac mini to undo the transfer. Workers stay off on this Mac until then. To stop its hub by hand, run `/Applications/Roger.app/Contents/MacOS/roger-backend hub uninstall` on it; the undo finishes once this Mac reaches it.",
                 true,
             ),
             (TransferState::RolledBack, "Your old setup is back.", false),
