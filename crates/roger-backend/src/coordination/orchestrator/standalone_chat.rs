@@ -313,6 +313,7 @@ async fn build_standalone_context_block(
         "You are in a standalone read-only Roger side chat for answering questions and exploring the codebase and active work.".to_string(),
         "STRICT RULES:".to_string(),
         "- Stay STRICTLY read-only: NEVER edit files, create files, or run destructive commands. You cannot directly spawn tasks or message threads; propose new work with new-thread blocks and follow-up messages to existing threads with send-message blocks instead.".to_string(),
+        "- The one exception is the `workspace_repo_card` tool (`roger-integrations`): use it to propose adding a GitHub repo to a workspace, creating a workspace with one, or removing one. It only opens a card, and nothing changes until the user confirms there.".to_string(),
         "- Shell execution (run_command / Bash) is blocked in side chat; use only direct read-only file-read or search tools (such as read_file, Grep, Glob, or search_web) and the context below.".to_string(),
         "- Keep answers crisp, direct, and grounded in the repository and current task state.".to_string(),
     ];
