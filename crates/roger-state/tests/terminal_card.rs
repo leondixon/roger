@@ -327,6 +327,8 @@ fn running_a_block_sends_one_request_until_it_is_answered() {
             start_immediately: true,
             cols: Some(80),
             rows: Some(24),
+            source_task_id: None,
+            open_in_deck: false,
         }
     );
     assert!(state.apply_action(run_click("git status\ngit log")).is_none());

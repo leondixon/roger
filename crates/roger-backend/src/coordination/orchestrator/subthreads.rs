@@ -585,6 +585,7 @@ pub fn present_card(
                 label: sub.title.clone(),
                 description: verdict.and_then(|o| o.description.clone()),
                 recommended: verdict.is_some_and(|o| o.recommended),
+                terminal_command: None,
             }
         })
         .collect();

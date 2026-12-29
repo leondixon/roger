@@ -833,12 +833,14 @@ async fn surface_loop_stop_decision(
             label: "Add 5 more iterations".to_string(),
             description: Some("Increase the loop cap by 5 and continue fixing.".to_string()),
             recommended: !prefer_retry_once,
+            terminal_command: None,
         },
         OrchDecisionOption {
             id: "retry_once".to_string(),
             label: "Retry 1 more iteration".to_string(),
             description: Some("Run one more iteration with the latest failure output.".to_string()),
             recommended: prefer_retry_once,
+            terminal_command: None,
         },
         OrchDecisionOption {
             id: "finish".to_string(),
@@ -847,6 +849,7 @@ async fn surface_loop_stop_decision(
                 "Stop looping and settle this thread with the current changes.".to_string(),
             ),
             recommended: false,
+            terminal_command: None,
         },
     ];
     let title = stop_reason_title(config, &loop_state, reason);

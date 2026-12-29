@@ -504,6 +504,7 @@ pub async fn maybe_propose_index_update_from_feedback(
             label: "Apply".to_string(),
             description: Some("Save this update to the Work Type Index.".to_string()),
             recommended: true,
+            terminal_command: None,
         },
         OrchDecisionOption {
             id: "edit_index_change".to_string(),
@@ -513,6 +514,7 @@ pub async fn maybe_propose_index_update_from_feedback(
                     .to_string(),
             ),
             recommended: false,
+            terminal_command: None,
         },
         OrchDecisionOption {
             id: "dismiss".to_string(),
@@ -522,6 +524,7 @@ pub async fn maybe_propose_index_update_from_feedback(
                     .to_string(),
             ),
             recommended: false,
+            terminal_command: None,
         },
     ];
 
@@ -729,6 +732,7 @@ pub async fn maybe_spawn_evolution_thread(
         label: format!("Add `{slug}` -> `{}`", fallback_slot.as_str()),
         description: Some(reason.clone()),
         recommended: !has_neighbor,
+        terminal_command: None,
     });
     for (idx, neighbor) in neighbors.iter().take(2).enumerate() {
         options.push(OrchDecisionOption {
@@ -740,6 +744,7 @@ pub async fn maybe_spawn_evolution_thread(
                 neighbor.description
             )),
             recommended: idx == 0,
+            terminal_command: None,
         });
     }
     options.push(OrchDecisionOption {
@@ -749,6 +754,7 @@ pub async fn maybe_spawn_evolution_thread(
             "Do not change the Work Type Index; suppress duplicates for 24h.".to_string(),
         ),
         recommended: false,
+        terminal_command: None,
     });
 
     let summary = format!(

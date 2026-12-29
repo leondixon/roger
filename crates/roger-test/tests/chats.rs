@@ -865,12 +865,14 @@ fn a_passage_on_a_plan_question_or_decision_card_quotes_into_its_floating_note()
                     label: "Two pounds".into(),
                     description: None,
                     recommended: true,
+                    terminal_command: None,
                 },
                 OrchDecisionOption {
                     id: "o2".into(),
                     label: "Free".into(),
                     description: None,
                     recommended: false,
+                    terminal_command: None,
                 },
             ],
             allow_custom: true,
@@ -910,6 +912,7 @@ fn a_passage_on_a_plan_question_or_decision_card_quotes_into_its_floating_note()
             label: "localStorage".into(),
             description: Some("Survives closing the tab.".into()),
             recommended: true,
+            terminal_command: None,
         }],
         ..Default::default()
     }];
@@ -1579,12 +1582,14 @@ fn decision_note_input_matches_flat_option_rows() {
                 label: "localStorage".into(),
                 description: Some("Survives closing the tab.".into()),
                 recommended: true,
+                terminal_command: None,
             },
             OrchDecisionOption {
                 id: "o2".into(),
                 label: "sessionStorage".into(),
                 description: Some("Clears when the tab closes.".into()),
                 recommended: false,
+                terminal_command: None,
             },
         ],
         ..Default::default()
@@ -1665,12 +1670,14 @@ fn decision_note_input_matches_flat_option_rows() {
                     label: "Two pounds".into(),
                     description: Some("Flat fee added at checkout.".into()),
                     recommended: true,
+                    terminal_command: None,
                 },
                 OrchDecisionOption {
                     id: "o2".into(),
                     label: "Free".into(),
                     description: None,
                     recommended: false,
+                    terminal_command: None,
                 },
             ],
             allow_custom: true,

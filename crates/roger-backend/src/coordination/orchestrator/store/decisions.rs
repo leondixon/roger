@@ -75,6 +75,8 @@ fn sanitize_decision_options(raw: Vec<OrchDecisionOption>) -> Vec<OrchDecisionOp
                 label,
                 description: opt_trimmed(opt.description.as_deref()),
                 recommended: opt.recommended,
+                terminal_command: opt_trimmed(opt.terminal_command.as_deref())
+                    .map(|c| cap_text(&c, 200)),
             })
         })
         .collect()

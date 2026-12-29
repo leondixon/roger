@@ -8,7 +8,9 @@ use super::settle::close_task;
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
 use super::task_lifecycle::cancel_task_impl;
-use super::types::{OrchDecision, OrchEvent, OrchTask, OrchTaskStatus};
+use super::types::{
+    DecisionTerminalAction, OrchDecision, OrchDecisionOption, OrchEvent, OrchTask, OrchTaskStatus,
+};
 use crate::app::AppState;
 use crate::models::Attachment;
 use axum::http::StatusCode;
@@ -310,6 +312,45 @@ pub(super) async fn resolve_decision_locked(
         }
     }
 
+    let opened_terminal = if !is_plan_revise {
+        if let Some(ref t) = task {
+            if t.status != OrchTaskStatus::Cancelled {
+                if let Some((opt, term_action)) =
+                    find_selected_terminal_option(&resolved, option_id, &final_answer)
+                {
+                    match state
+                        .terminal_cards
+                        .open_for_decision_option(
+                            state,
+                            t,
+                            opt.label.clone(),
+                            term_action.command,
+                        )
+                        .await
+                    {
+                        Ok(card) => Some(card),
+                        Err(err) => {
+                            eprintln!(
+                                "[decisions] could not auto-open terminal card for {}: {}",
+                                t.id,
+                                err.message()
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     if resume {
         if let Some(t) = task {
             if t.status != OrchTaskStatus::Cancelled {
@@ -345,6 +386,19 @@ pub(super) async fn resolve_decision_locked(
                         "Decision resolved for \"{}\" (decision_id: `{}`):\n\n{}\n\nContinue with the task using this decision.",
                         resolved.title, resolved.id, final_answer
                     )
+                };
+                let prompt = match &opened_terminal {
+                    Some(card) => {
+                        let cmd_detail = match card.command.as_deref() {
+                            Some(cmd) => format!(" running `{cmd}`"),
+                            None => String::new(),
+                        };
+                        format!(
+                            "{prompt}\n\nA live Terminal Card (`{}`) has already been opened for the user on {}{cmd_detail}. Do not call `terminal_open` again for this step; wait for the user to finish in the terminal (you will be notified when they click Done).",
+                            card.id, card.machine_name
+                        )
+                    }
+                    None => prompt,
                 };
                 let prompt = match &agreed {
                     Some(agreed) => {
@@ -397,6 +451,41 @@ pub(super) async fn resolve_decision_locked(
     Ok(resolved)
 }
 
+
+fn find_selected_terminal_option<'a>(
+    decision: &'a OrchDecision,
+    option_id: Option<&str>,
+    final_answer: &str,
+) -> Option<(&'a OrchDecisionOption, DecisionTerminalAction)> {
+    let all_options = decision
+        .options
+        .iter()
+        .chain(decision.questions.iter().flat_map(|q| q.options.iter()));
+
+    if let Some(oid) = option_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(opt) = all_options.clone().find(|o| o.id == oid) {
+            if let Some(action) = opt.terminal_action() {
+                return Some((opt, action));
+            }
+        }
+    }
+
+    let first_line = final_answer.lines().next().unwrap_or("").trim();
+    for opt in all_options {
+        let Some(action) = opt.terminal_action() else {
+            continue;
+        };
+        let label = opt.label.trim();
+        if first_line == label
+            || final_answer
+                .lines()
+                .any(|line| line.trim() == label || line.trim().ends_with(label))
+        {
+            return Some((opt, action));
+        }
+    }
+    None
+}
 
 /// What dismissing a thread's last card does to it.
 pub(super) async fn end_dismissed_task(state: &AppState, task_id: &str, kind: &str) -> Result<(), String> {

@@ -2843,6 +2843,7 @@ mod tests {
                     label: "SQLite".into(),
                     description: None,
                     recommended: true,
+                    terminal_command: None,
                 }],
                 allow_custom: true,
             },

@@ -425,6 +425,18 @@ impl AppState {
             (false, _) if body.option_id.is_some() => format!("Decision sent: {headline}"),
             (false, _) => "Decision sent".to_string(),
         };
+        let selected_terminal_option = if approve {
+            body.option_id.as_deref().and_then(|oid| {
+                decision
+                    .options
+                    .iter()
+                    .chain(decision.questions.iter().flat_map(|q| q.options.iter()))
+                    .find(|opt| opt.id == oid)
+                    .and_then(|opt| opt.terminal_action().map(|action| (opt.label.clone(), action)))
+            })
+        } else {
+            None
+        };
         let effect = if self.connection.is_demo() {
             self.set_success_toast(notice);
             None
@@ -435,6 +447,9 @@ impl AppState {
             };
             let effect = self.request_then(command, OnSuccess::notice(notice));
             effect.as_ref()?;
+            if selected_terminal_option.is_some() {
+                self.features.cards.pending_terminal_task_id = Some(decision.task_id.clone());
+            }
             effect
         };
 
@@ -513,6 +528,11 @@ impl AppState {
         }
         self.plan_step = 0;
         self.features.cards.return_to_decision_step = None;
+        if self.connection.is_demo() {
+            if let Some((reason, action)) = selected_terminal_option {
+                self.open_demo_terminal_card(&decision.task_id, &reason, action.command);
+            }
+        }
         self.sync_task_to_selected_deck();
         effect
     }

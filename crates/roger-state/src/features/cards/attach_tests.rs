@@ -152,6 +152,7 @@ fn per_question_plan_attachments_queue_notes_validate_custom_and_merge_on_resolv
             label: "50p".into(),
             description: None,
             recommended: true,
+            terminal_command: None,
         }],
         allow_custom: true,
     }];

@@ -2061,6 +2061,7 @@ fn decision_card_wraps_option_descriptions_and_reuses_bottom_note_for_something_
                 label: "Keep 1680px container".into(),
                 description: Some(long_desc.into()),
                 recommended: true,
+                terminal_command: None,
             },
             OrchDecisionOption {
                 id: "opt_b".into(),
@@ -2070,6 +2071,7 @@ fn decision_card_wraps_option_descriptions_and_reuses_bottom_note_for_something_
                         .into(),
                 ),
                 recommended: false,
+                terminal_command: None,
             },
         ],
         ..Default::default()
@@ -2628,4 +2630,163 @@ fn cell_x(app: &mut TestHarness<impl ViewRenderer>, starts: &str) -> f32 {
             _ => None,
         })
         .unwrap()
+}
+
+#[test]
+fn decision_card_terminal_options_show_open_terminal_and_target_task_machine() {
+    use roger_protocol::{
+        DecisionCommand, OrchEvent, RunCommand, TerminalCard, TerminalCardOrigin,
+        TerminalCardStatus, TerminalCardUpdate, TerminalTarget,
+    };
+
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "otask_aoes_505".into(),
+        title: "Upload mapgen.pack and configure Vercel env".into(),
+        status: OrchTaskStatus::NeedsDecision,
+        node_id: Some("wkr_omarchy".into()),
+        node_name: Some("omarchy".into()),
+        ..Default::default()
+    }];
+    state.decisions = vec![OrchDecision {
+        id: "dec_aoes_505".into(),
+        task_id: "otask_aoes_505".into(),
+        kind: "decision".into(),
+        status: "pending".into(),
+        title: "Need Vercel auth & storage destination".into(),
+        question: "How should we authenticate and link Vercel?".into(),
+        options: vec![
+            OrchDecisionOption {
+                id: "opt_vercel_login".into(),
+                label: "Run `npx vercel login` in my terminal".into(),
+                description: Some("Authenticate interactively via `npx vercel login`.".into()),
+                recommended: true,
+                terminal_command: None,
+            },
+            OrchDecisionOption {
+                id: "opt_gh_login".into(),
+                label: "Authenticate GitHub CLI".into(),
+                description: Some("Sign in on the worker.".into()),
+                recommended: false,
+                terminal_command: Some("gh auth login".into()),
+            },
+            OrchDecisionOption {
+                id: "opt_token".into(),
+                label: "Use a `VERCEL_TOKEN` / project details".into(),
+                description: Some("Share `VERCEL_TOKEN` in the environment.".into()),
+                recommended: false,
+                terminal_command: None,
+            },
+            OrchDecisionOption {
+                id: "opt_pause".into(),
+                label: "Pause — I'll do it manually".into(),
+                description: Some("Stop here and leave setup to you.".into()),
+                recommended: false,
+                terminal_command: None,
+            },
+        ],
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 820.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "option-terminal-dec_aoes_505-opt_vercel_login" },
+            { "op": "assert_node", "test_id": "option-terminal-dec_aoes_505-opt_gh_login" },
+            { "op": "assert_absent", "test_id": "option-terminal-dec_aoes_505-opt_token" },
+            { "op": "assert_absent", "test_id": "option-terminal-dec_aoes_505-opt_pause" },
+            { "op": "click", "test_id": "option-dec_aoes_505-opt_vercel_login" },
+            { "op": "assert_node", "test_id": "decision-approve", "label_contains": "Confirm & open terminal" }
+        ]),
+    );
+    shots(&mut app, "decision-terminal-option");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "option-dec_aoes_505-opt_token" },
+            { "op": "assert_node", "test_id": "decision-approve", "label_contains": "Confirm choice" },
+            { "op": "click", "test_id": "option-terminal-dec_aoes_505-opt_vercel_login" }
+        ]),
+    );
+    let effects = app.take_effects();
+    let created = effects
+        .iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command) => match command.as_ref() {
+                roger_protocol::ApiCommand::Run(RunCommand::CreateTerminalCard { body }) => {
+                    Some(body)
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("clicking Open terminal should request CreateTerminalCard");
+    assert_eq!(
+        created.target,
+        TerminalTarget::Worker {
+            node_id: "wkr_omarchy".into()
+        }
+    );
+    assert_eq!(created.command.as_deref(), Some("npx vercel login"));
+    assert_eq!(created.source_task_id.as_deref(), Some("otask_aoes_505"));
+    assert!(created.open_in_deck);
+    assert!(created.start_immediately);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "option-dec_aoes_505-opt_vercel_login" },
+            { "op": "click", "test_id": "decision-approve" }
+        ]),
+    );
+    let resolve_effects = app.take_effects();
+    let resolved = resolve_effects
+        .iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command) => match command.as_ref() {
+                roger_protocol::ApiCommand::Decision(DecisionCommand::Resolve {
+                    decision_id,
+                    body,
+                }) => Some((decision_id, body)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("confirming decision should dispatch DecisionCommand::Resolve");
+    assert_eq!(resolved.0, "dec_aoes_505");
+    assert_eq!(resolved.1.option_id.as_deref(), Some("opt_vercel_login"));
+
+    app.state_mut().apply_orch_event(
+        OrchEvent::TerminalCardUpdated {
+            update: TerminalCardUpdate {
+                card_id: "tcard-omarchy-1".into(),
+                card: Some(Box::new(TerminalCard {
+                    id: "tcard-omarchy-1".into(),
+                    target: TerminalTarget::Worker {
+                        node_id: "wkr_omarchy".into(),
+                    },
+                    machine_name: "omarchy".into(),
+                    reason: "Run `npx vercel login` in my terminal".into(),
+                    command: Some("npx vercel login".into()),
+                    source_task_id: Some("otask_aoes_505".into()),
+                    source_title: Some("Upload mapgen.pack and configure Vercel env".into()),
+                    state: TerminalCardStatus::Live {
+                        terminal_id: "term-omarchy-1".into(),
+                    },
+                    origin: TerminalCardOrigin::Agent,
+                    ..Default::default()
+                })),
+            },
+        },
+    );
+
+    let selected = app
+        .state()
+        .selected_deck_card()
+        .expect("live terminal card should be selected in Card Deck");
+    assert_eq!(selected.id, "terminal_card:tcard-omarchy-1");
 }

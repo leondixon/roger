@@ -141,6 +141,7 @@ impl Mac {
             label: label.to_string(),
             description: None,
             recommended: false,
+            terminal_command: None,
         };
         store::create_decision(
             &self.state.db,

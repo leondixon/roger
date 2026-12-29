@@ -503,12 +503,14 @@ pub fn build_demo_state() -> AppState {
                 label: "Until they empty it".to_string(),
                 description: Some("Use localStorage.".to_string()),
                 recommended: true,
+                terminal_command: None,
             },
             OrchDecisionOption {
                 id: "opt_session_storage".to_string(),
                 label: "Until the tab closes".to_string(),
                 description: Some("Use sessionStorage.".to_string()),
                 recommended: false,
+                terminal_command: None,
             },
         ],
         questions: Vec::new(),
@@ -525,12 +527,14 @@ pub fn build_demo_state() -> AppState {
             label: "£1.50".to_string(),
             description: Some("Covers paper and ribbon.".to_string()),
             recommended: true,
+            terminal_command: None,
         },
         OrchDecisionOption {
             id: "opt_per_item".to_string(),
             label: "Free".to_string(),
             description: Some("A winter week offer.".to_string()),
             recommended: false,
+            terminal_command: None,
         },
     ];
 

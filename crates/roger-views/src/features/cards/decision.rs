@@ -261,8 +261,33 @@ pub(super) fn build_decision_card(
             .extras
             .get(&draft)
             .is_some_and(|e| *e != Default::default());
+    let selected_has_terminal = decision.is_some_and(|dec| {
+        let answers = ctx.state.answers(&dec.id);
+        let qid = ctx.state.current_question_id(dec);
+        let current_selected = answers
+            .get(qid)
+            .filter(|a| !a.option_id.is_empty() && !a.is_custom())
+            .and_then(|a| {
+                let options = dec
+                    .questions
+                    .iter()
+                    .find(|q| q.id == qid)
+                    .map_or(&dec.options, |q| &q.options);
+                options.iter().find(|opt| opt.id == a.option_id)
+            });
+        current_selected.is_some_and(|opt| opt.terminal_action().is_some())
+            || dec.questions.iter().any(|q| {
+                answers
+                    .get(&q.id)
+                    .filter(|a| !a.option_id.is_empty() && !a.is_custom())
+                    .and_then(|a| q.options.iter().find(|opt| opt.id == a.option_id))
+                    .is_some_and(|opt| opt.terminal_action().is_some())
+            })
+    });
     let primary_label = if later_questions {
         "Next question"
+    } else if selected_has_terminal {
+        "Confirm & open terminal"
     } else if has_selection {
         "Confirm choice"
     } else {
@@ -362,7 +387,7 @@ pub(super) fn decision_option_list_with(
             list = list.child(divider(tokens));
         }
         let opt_id = format!("option-{}-{}", dec.id, opt.id);
-        list = list.child(flat_radio_option(
+        let mut row = flat_radio_option(
             &opt_id,
             &opt.label,
             opt.description.as_deref(),
@@ -374,7 +399,24 @@ pub(super) fn decision_option_list_with(
             },
             ctx.is_hovered(&opt_id),
             tokens,
-        ));
+        );
+        if opt.terminal_action().is_some() {
+            let term_btn_id = format!("option-terminal-{}-{}", dec.id, opt.id);
+            row = row.child(roger_kit::button(
+                &term_btn_id,
+                "Open terminal",
+                ButtonVariant::Secondary,
+                Some(IconKind::Terminal),
+                UiAction::from(CardsAction::OpenDecisionOptionTerminal {
+                    decision_id: dec.id.clone(),
+                    option_id: opt.id.clone(),
+                }),
+                ctx.is_hovered(&term_btn_id),
+                ctx.is_focused(&term_btn_id),
+                tokens,
+            ));
+        }
+        list = list.child(row);
     }
     if !allow_custom {
         return list;

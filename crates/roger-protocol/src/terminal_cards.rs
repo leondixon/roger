@@ -197,6 +197,10 @@ pub struct CreateTerminalCardReq {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<Box<BlockRun>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_task_id: Option<String>,
+    #[serde(default)]
+    pub open_in_deck: bool,
     #[serde(default)]
     pub start_immediately: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

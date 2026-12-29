@@ -38,6 +38,7 @@ fn option(id: &str, label: &str, description: &str, recommended: bool) -> OrchDe
         label: label.to_string(),
         description: Some(description.to_string()),
         recommended,
+        terminal_command: None,
     }
 }
 

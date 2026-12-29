@@ -111,6 +111,8 @@ pub struct CardsState {
     pub vault: vault::VaultCards,
     #[serde(skip)]
     pub(crate) holds: HashMap<String, HoldRequest>,
+    #[serde(skip)]
+    pub(crate) pending_terminal_task_id: Option<String>,
     pub drafts: HashMap<String, DecisionDraft>,
     pub approvals: HashMap<String, ApprovalDraft>,
     pub expanded_previews: HashSet<String>,
@@ -363,6 +365,10 @@ impl AppState {
             CardsAction::OpenTerminalForTarget(target) => {
                 return self.open_terminal_for_target(target)
             }
+            CardsAction::OpenDecisionOptionTerminal {
+                decision_id,
+                option_id,
+            } => return self.open_decision_option_terminal(&decision_id, &option_id),
         }
         None
     }
@@ -817,9 +823,25 @@ impl AppState {
                 attachments.push(file);
             }
         }
+        let selected_terminal_option_id = if option.is_none() {
+            decision.questions.iter().find_map(|q| {
+                let answer = answers.get(&q.id)?;
+                if answer.is_custom() {
+                    return None;
+                }
+                q.options
+                    .iter()
+                    .find(|o| o.id == answer.option_id && o.terminal_action().is_some())
+                    .map(|o| o.id.clone())
+            })
+        } else {
+            None
+        };
         Ok(ResolveDecisionBody {
             answer: Some(answer),
-            option_id: option.map(|option| option.id.clone()),
+            option_id: option
+                .map(|option| option.id.clone())
+                .or(selected_terminal_option_id),
             action: is_plan.then(|| action.as_str().to_string()),
             resume: Some(true),
             attachments,
