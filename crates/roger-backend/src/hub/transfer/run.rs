@@ -1,3 +1,4 @@
+use super::check_log;
 use super::host::free_bytes;
 use super::source::{self, CopySpec};
 use super::wire::{
@@ -10,6 +11,7 @@ use crate::mcp::secrets::write_private;
 use crate::runtime::providers;
 use crate::sync;
 use crate::sync::wire::SyncState;
+use futures_util::future::join_all;
 use roger_protocol::{
     SyncHubConfig, TransferCheck, TransferProblem, TransferReport, TransferState, TransferStatus,
     TransferStep, TransferStepName, TransferStepState,
@@ -21,7 +23,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -31,12 +33,11 @@ mod tests;
 
 const RECORD_FILE: &str = "hub-transfer.json";
 const TOKEN_KEY: &str = "hub-transfer/token";
-const NEEDED_FREE_BYTES: u64 = 100_000_000_000;
-const NEEDED_TOTAL_RAM_BYTES: u64 = 16_000_000_000;
-const NEEDED_AVAILABLE_RAM_BYTES: u64 = 4_000_000_000;
-const NON_WORKING_FREE_BYTES: u64 = 10_000_000_000;
-const NON_WORKING_TOTAL_RAM_BYTES: u64 = 2_000_000_000;
-const NON_WORKING_AVAILABLE_RAM_BYTES: u64 = 512_000_000;
+const NEEDED_FREE_BYTES: u64 = 32_000_000_000;
+/// why: a "4 GB" board reports less than 4 GB of usable memory.
+const NEEDED_TOTAL_RAM_BYTES: u64 = 3_700_000_000;
+const NEEDED_AVAILABLE_RAM_BYTES: u64 = 1_000_000_000;
+const TARGET_SPARE_BYTES: u64 = 2_000_000_000;
 const SPARE_BYTES: u64 = 1_000_000_000;
 const QUICK_REQUEST: Duration = Duration::from_secs(120);
 /// why: cloning every project and copying a large database both take this long on a slow link.
@@ -83,6 +84,7 @@ impl Default for Surroundings {
 #[derive(Default)]
 pub struct TransferService {
     busy: AtomicBool,
+    check_log: Mutex<()>,
     surroundings: Surroundings,
 }
 
@@ -91,6 +93,7 @@ impl TransferService {
     pub fn new(surroundings: Surroundings) -> Self {
         Self {
             busy: AtomicBool::new(false),
+            check_log: Mutex::default(),
             surroundings,
         }
     }
@@ -117,7 +120,6 @@ struct Mini {
     name: String,
     url: String,
     token: String,
-    no_project_work: bool,
     client: reqwest::Client,
 }
 
@@ -199,7 +201,6 @@ fn worker(state: &AppState, node_id: &str) -> Result<Mini, String> {
         name: node.name,
         url: node.tailscale_url.trim_end_matches('/').to_string(),
         token: token.trim().to_string(),
-        no_project_work: node.no_project_work,
         client,
     })
 }
@@ -302,6 +303,10 @@ fn gigabytes(bytes: u64) -> u64 {
     bytes / 1_000_000_000
 }
 
+fn exact_gigabytes(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / 1e9)
+}
+
 fn listed(items: &[String]) -> String {
     items.join(", ")
 }
@@ -338,7 +343,60 @@ fn hub_installed_here(state: &AppState) -> Result<bool, String> {
     }
 }
 
+struct Unanswering {
+    ids: Vec<String>,
+    switched_on_names: Vec<String>,
+}
+
+async fn unanswering_workers(state: &AppState, target: &str) -> Result<Unanswering, String> {
+    let mut nodes = state.db.list_worker_nodes()?;
+    nodes.retain(|node| node.id != target);
+    let answers = join_all(nodes.iter().map(|node| async {
+        match worker(state, &node.id) {
+            Ok(other) => state
+                .workers
+                .probe_node(&other.url, &other.token)
+                .await
+                .is_ok(),
+            Err(_) => false,
+        }
+    }))
+    .await;
+    let silent: Vec<_> = nodes
+        .into_iter()
+        .zip(answers)
+        .filter(|(_, answered)| !answered)
+        .map(|(node, _)| node)
+        .collect();
+    Ok(Unanswering {
+        ids: silent.iter().map(|node| node.id.clone()).collect(),
+        switched_on_names: silent
+            .into_iter()
+            .filter(|node| node.enabled)
+            .map(|node| node.name)
+            .collect(),
+    })
+}
+
 pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, String> {
+    let mut report = inspect(state, node_id).await?;
+    let saved = state.mcp.secrets().export_prefix("").and_then(|secrets| {
+        let _one_at_a_time = state
+            .hub_transfer
+            .check_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        check_log::append(&state.data_dir, &report, secrets.values())
+    });
+    if let Err(e) = saved {
+        report
+            .warnings
+            .push(format!("These check results were not saved: {e}"));
+    }
+    Ok(report)
+}
+
+async fn inspect(state: &AppState, node_id: &str) -> Result<TransferReport, String> {
     let mini = worker(state, node_id)?;
     let name = mini.name.clone();
     let mut report = TransferReport {
@@ -414,75 +472,30 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
     };
 
     let is_linux = probe.os.eq_ignore_ascii_case("linux");
-    let is_non_working = mini.no_project_work;
     warnings.extend(reply.warnings);
 
     let size = source::data_size(state)?;
-    if is_non_working {
-        let min_free =
-            NON_WORKING_FREE_BYTES.max(size.saturating_mul(2).saturating_add(2_000_000_000));
-        let disk_ok = reply.free_bytes >= min_free;
-        if disk_ok && reply.free_bytes < NEEDED_FREE_BYTES {
-            warnings.push(format!(
-                "{name} has {} GB free (below 100 GB). That's enough for a coordinator/machine-actions hub, but keep an eye on disk space for repo clones and backups.",
-                gigabytes(reply.free_bytes)
-            ));
-        }
-        checks.push(checked(
-            "Disk space",
-            disk_ok,
-            format!("{name} has {} GB free", gigabytes(reply.free_bytes)),
-            &format!(
-                "Free up space on {name}; at least {} GB is needed.",
-                gigabytes(min_free)
-            ),
-        ));
-    } else {
-        checks.push(checked(
-            "Disk space",
-            reply.free_bytes >= NEEDED_FREE_BYTES,
-            format!("{name} has {} GB free", gigabytes(reply.free_bytes)),
-            &format!("Free up space on {name}; 100 GB is needed."),
-        ));
-    }
-    if is_non_working {
-        let mem_ok = reply.total_ram_bytes >= NON_WORKING_TOTAL_RAM_BYTES
-            && reply.available_ram_bytes >= NON_WORKING_AVAILABLE_RAM_BYTES;
-        if mem_ok
-            && (reply.total_ram_bytes < NEEDED_TOTAL_RAM_BYTES
-                || reply.available_ram_bytes < NEEDED_AVAILABLE_RAM_BYTES)
-        {
-            warnings.push(format!(
-                "{name} has {} GB RAM ({} GB available). That's enough for a hub coordinating remote workers, though project work is disabled on {name}.",
-                gigabytes(reply.total_ram_bytes),
-                gigabytes(reply.available_ram_bytes)
-            ));
-        }
-        checks.push(checked(
-            "Memory",
-            mem_ok,
-            format!(
-                "{name} has {} GB, {} GB available",
-                gigabytes(reply.total_ram_bytes),
-                gigabytes(reply.available_ram_bytes)
-            ),
-            &format!(
-                "Free up memory on {name}; at least 2 GB total with 512 MB available is needed for a coordinator hub."
-            ),
-        ));
-    } else {
-        checks.push(checked(
-            "Memory",
-            reply.total_ram_bytes >= NEEDED_TOTAL_RAM_BYTES
-                && reply.available_ram_bytes >= NEEDED_AVAILABLE_RAM_BYTES,
-            format!(
-                "{name} has {} GB, {} GB available",
-                gigabytes(reply.total_ram_bytes),
-                gigabytes(reply.available_ram_bytes)
-            ),
-            &format!("Close apps on {name}; 16 GB with 4 GB available is needed."),
-        ));
-    }
+    let min_free = NEEDED_FREE_BYTES.max(size.saturating_mul(2).saturating_add(TARGET_SPARE_BYTES));
+    checks.push(checked(
+        "Disk space",
+        reply.free_bytes >= min_free,
+        format!("{name} has {} GB free", gigabytes(reply.free_bytes)),
+        &format!(
+            "Free up space on {name}; at least {} GB is needed.",
+            gigabytes(min_free)
+        ),
+    ));
+    checks.push(checked(
+        "Memory",
+        reply.total_ram_bytes >= NEEDED_TOTAL_RAM_BYTES
+            && reply.available_ram_bytes >= NEEDED_AVAILABLE_RAM_BYTES,
+        format!(
+            "{name} has {} GB, {} GB available",
+            exact_gigabytes(reply.total_ram_bytes),
+            exact_gigabytes(reply.available_ram_bytes)
+        ),
+        &format!("Close apps on {name}; 4 GB with 1 GB available is needed."),
+    ));
     let room = free_bytes(&state.data_dir)?;
     checks.push(checked(
         "Room for the backup",
@@ -490,26 +503,33 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
         format!("{this_machine_title} has {} GB free", gigabytes(room)),
         &format!("Free up space on {this_machine_lower}."),
     ));
-    let missing: Vec<String> = signed_in_here(state)
-        .await?
-        .into_iter()
+    let here = signed_in_here(state).await?;
+    let missing: Vec<String> = here
+        .iter()
         .filter(|id| {
             !probe
                 .capabilities
                 .agents
                 .iter()
-                .any(|agent| &agent.id == id && agent.logged_in)
+                .any(|agent| &&agent.id == id && agent.logged_in)
         })
+        .cloned()
         .collect();
+    let any_shared = here.is_empty() || missing.len() < here.len();
+    if any_shared && !missing.is_empty() {
+        warnings.push(format!("Not signed in on {name}: {}", listed(&missing)));
+    }
     checks.push(checked(
         "Agents signed in",
-        missing.is_empty(),
+        any_shared,
         if missing.is_empty() {
             format!("{name} has the same agents as {this_machine_lower}")
+        } else if any_shared {
+            format!("{name} has some of the agents of {this_machine_lower}")
         } else {
             format!("Not signed in on {name}: {}", listed(&missing))
         },
-        &format!("Sign in those agents on {name}."),
+        &format!("Sign in at least one of those agents on {name}."),
     ));
     if is_linux && !reply.web_client {
         checks.push(checked(
@@ -577,36 +597,18 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
         "Add a GitHub token for them in Settings.",
     ));
 
-    let mut unreachable = Vec::new();
-    for node in state.db.list_worker_nodes()? {
-        if node.enabled && node.id != node_id {
-            let other = worker(state, &node.id)?;
-            if state
-                .workers
-                .probe_node(&other.url, &other.token)
-                .await
-                .is_err()
-            {
-                unreachable.push(node.name);
-            }
-        }
+    let silent = unanswering_workers(state, node_id).await?;
+    for worker_name in &silent.switched_on_names {
+        warnings.push(format!(
+            "{worker_name} did not answer and will catch up when it is back."
+        ));
     }
-    checks.push(checked(
-        "Workers",
-        unreachable.is_empty(),
-        if unreachable.is_empty() {
-            "All switched-on workers answer".to_string()
-        } else {
-            format!("No answer from {}", listed(&unreachable))
-        },
-        "Wake them, or switch them off in Settings.",
-    ));
-    let busy = source::busy_worker_threads(state).await?;
+    let busy = source::busy_worker_threads(state, &silent.ids).await?;
     checks.push(checked(
         "No thread working",
         busy.is_empty(),
         if busy.is_empty() {
-            "No worker has a turn running".to_string()
+            "No worker that answers has a turn running".to_string()
         } else {
             format!("Still working: {}", listed(&busy))
         },
@@ -817,7 +819,8 @@ async fn backup_step(state: &AppState, record: &mut Record) -> Result<(), String
 }
 
 async fn switch_off_step(state: &AppState, record: &mut Record) -> Result<(), String> {
-    let busy = source::busy_worker_threads(state).await?;
+    let silent = unanswering_workers(state, &record.status.node_id).await?;
+    let busy = source::busy_worker_threads(state, &silent.ids).await?;
     if !busy.is_empty() {
         return Err(format!("A thread started working: {}", listed(&busy)));
     }

@@ -1,3 +1,4 @@
+mod check_log;
 pub mod host;
 pub mod receive;
 pub mod routes;

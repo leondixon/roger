@@ -452,7 +452,10 @@ async fn only_unfinished_threads_count_and_pausing_can_be_undone() {
         unfinished_threads_on(&book.state, OTHER).unwrap(),
         ["On a worker"]
     );
-    assert!(busy_worker_threads(&book.state).await.unwrap().is_empty());
+    assert!(busy_worker_threads(&book.state, &[])
+        .await
+        .unwrap()
+        .is_empty());
     book.update(
         remote,
         UpdateOrchTaskParams {
@@ -461,9 +464,13 @@ async fn only_unfinished_threads_count_and_pausing_can_be_undone() {
         },
     );
     assert_eq!(
-        busy_worker_threads(&book.state).await.unwrap(),
+        busy_worker_threads(&book.state, &[]).await.unwrap(),
         ["On a worker"]
     );
+    assert!(busy_worker_threads(&book.state, &[OTHER.to_string()])
+        .await
+        .unwrap()
+        .is_empty());
 
     pause(&book.state).unwrap();
     let paused = book.state.db.get_settings().unwrap();
@@ -521,32 +528,23 @@ async fn a_switched_off_worker_has_no_connection_left_until_switched_on() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn transfer_carries_worker_no_project_work_to_hub_local_no_project_work() {
+async fn the_hub_takes_no_project_work_and_keeps_tables_the_copy_does_not_know() {
     let (book, threads) = source().await;
-    let handed = vec![threads.remote.clone()];
+    book.run_sql(
+        "CREATE TABLE unknown_to_the_copy(id TEXT PRIMARY KEY, node_id TEXT);
+         INSERT INTO unknown_to_the_copy VALUES('turn', 'node_other');",
+    );
+    let out = temp("hub-pass-through");
+    safe_copy(&book.state, &out, &spec(&book, std::slice::from_ref(&threads.remote))).unwrap();
 
-    let out_working = temp("hub-working");
-    safe_copy(&book.state, &out_working, &spec(&book, &handed)).unwrap();
-    let copy_working = Connection::open(out_working.join("clankers.db")).unwrap();
-    let working_json: String = copy_working
-        .query_row("SELECT value_json FROM settings WHERE key='app'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let working_settings: AppSettings = serde_json::from_str(&working_json).unwrap();
-    assert!(!working_settings.local_no_project_work);
-
-    book.run_sql(&format!(
-        "UPDATE worker_nodes SET no_project_work = 1 WHERE id = '{MINI}'"
-    ));
-    let out_pi = temp("hub-no-project");
-    safe_copy(&book.state, &out_pi, &spec(&book, &handed)).unwrap();
-    let copy_pi = Connection::open(out_pi.join("clankers.db")).unwrap();
-    let pi_json: String = copy_pi
-        .query_row("SELECT value_json FROM settings WHERE key='app'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let pi_settings: AppSettings = serde_json::from_str(&pi_json).unwrap();
-    assert!(pi_settings.local_no_project_work);
+    let copy = Connection::open(out.join("clankers.db")).unwrap();
+    let one = |sql: &str| -> String { copy.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let settings: AppSettings =
+        serde_json::from_str(&one("SELECT value_json FROM settings WHERE key='app'")).unwrap();
+    assert!(settings.local_no_project_work);
+    assert_eq!(
+        one("SELECT id || ':' || node_id FROM unknown_to_the_copy"),
+        "turn:node_other"
+    );
+    assert!(!book.state.db.get_settings().unwrap().local_no_project_work);
 }

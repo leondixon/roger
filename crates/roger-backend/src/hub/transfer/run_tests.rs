@@ -4,6 +4,7 @@ use crate::coordination::orchestrator::nodes::worker_token_secret_key;
 use crate::coordination::orchestrator::store::{self, CreateOrchTaskParams, UpdateOrchTaskParams};
 use crate::coordination::orchestrator::types::OrchTaskStatus;
 use crate::db::Database;
+use crate::hub::transfer::check_log;
 use crate::hub::transfer::receive::tests::{fake_host, temp_base, FakeHost};
 use crate::hub::transfer::receive::{router, Receiver};
 use crate::runtime::agent_registry::AgentRegistry;
@@ -275,6 +276,7 @@ impl World {
 
     async fn assert_old_setup(&self) {
         assert_eq!(Self::autopilot_and_pause(&self.state), (true, false));
+        assert!(!self.state.db.get_settings().unwrap().local_no_project_work);
         assert_eq!(Self::enabled(&self.state, MINI), Some(true));
         assert_eq!(Self::enabled(&self.state, OTHER), Some(true));
         assert_eq!(Self::home(&self.state, &self.local_thread), None);
@@ -323,6 +325,8 @@ async fn a_transfer_moves_everything_to_the_mini() {
     );
     assert_eq!(World::home(&world.state, &world.local_thread), None);
 
+    assert!(hub.db.get_settings().unwrap().local_no_project_work);
+    assert!(!world.state.db.get_settings().unwrap().local_no_project_work);
     assert_eq!(World::autopilot_and_pause(&hub), (true, false));
     assert_eq!(World::autopilot_and_pause(&world.state), (false, false));
     assert_eq!(World::enabled(&hub, OTHER), Some(true));
@@ -446,8 +450,22 @@ async fn a_failed_check_changes_nothing_and_names_the_fix() {
     world.assert_old_setup().await;
 }
 
+#[derive(Clone, Copy)]
+struct Size {
+    free: u64,
+    total_ram: u64,
+    available_ram: u64,
+}
+
+const FOUR_GB_PI: Size = Size {
+    free: 32_000_000_000,
+    total_ram: 3_900_000_000,
+    available_ram: 3_000_000_000,
+};
+
 struct PiHost {
     inner: Arc<FakeHost>,
+    size: Size,
 }
 
 impl crate::hub::transfer::host::HubHost for PiHost {
@@ -458,9 +476,9 @@ impl crate::hub::transfer::host::HubHost for PiHost {
     fn facts(&self, _https_port: u16) -> Result<crate::hub::transfer::host::MachineFacts, String> {
         Ok(crate::hub::transfer::host::MachineFacts {
             name: "Raspberry Pi 5".to_string(),
-            free_bytes: 32_000_000_000,
-            total_ram_bytes: 8_000_000_000,
-            available_ram_bytes: 5_000_000_000,
+            free_bytes: self.size.free,
+            total_ram_bytes: self.size.total_ram,
+            available_ram_bytes: self.size.available_ram,
             web_client: false,
             tailscale_name: Some("pi5.test.ts.net".to_string()),
             https_port_free: true,
@@ -494,12 +512,13 @@ impl crate::hub::transfer::host::HubHost for PiHost {
     }
 }
 
-async fn pi_world(no_project_work: bool) -> World {
+async fn pi_world(size: Size) -> World {
     let base = temp_base();
     let host = fake_host(&base.join("pi5"));
     host.web_client.store(false, Ordering::SeqCst);
     let receiver = Receiver::new(Arc::new(PiHost {
         inner: host.clone(),
+        size,
     }));
     receiver.follow_projects_root(Arc::new(RwLock::new(base.join("projects"))));
     receiver.set_ready_timeout(Duration::from_secs(20));
@@ -523,18 +542,17 @@ async fn pi_world(no_project_work: bool) -> World {
         Arc::new("window-token".to_string()),
     ));
 
-    let no_project_work_flag = if no_project_work { "1" } else { "0" };
-    for (id, name, url, npw) in [
-        (MINI, "Raspberry Pi 5", &mini_url, no_project_work_flag),
-        (OTHER, "Linux", &other_url, "0"),
+    for (id, name, url) in [
+        (MINI, "Raspberry Pi 5", &mini_url),
+        (OTHER, "Linux", &other_url),
     ] {
         state
             .db
             .with_conn(|conn| {
                 conn.execute(
-                    "INSERT INTO worker_nodes(id,name,tailscale_url,token_secret_key,auto_sync_configs,no_project_work,created_at,updated_at)
-                     VALUES(?1,?2,?3,?4,0,?5,'2026','2026')",
-                    [id, name, url, &worker_token_secret_key(id), npw],
+                    "INSERT INTO worker_nodes(id,name,tailscale_url,token_secret_key,auto_sync_configs,created_at,updated_at)
+                     VALUES(?1,?2,?3,?4,0,'2026','2026')",
+                    [id, name, url, &worker_token_secret_key(id)],
                 )
                 .map_err(|e| e.to_string())
             })
@@ -574,44 +592,19 @@ async fn pi_world(no_project_work: bool) -> World {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn linux_pi_coordinator_check_passes_with_warnings() {
-    let world = pi_world(true).await;
+async fn a_linux_pi_passes_the_check() {
+    let world = pi_world(FOUR_GB_PI).await;
     let report = check(&world.state, MINI).await.unwrap();
     assert!(report.passed(), "{report:?}");
 
-    let secret_check = report
-        .checks
-        .iter()
-        .find(|c| c.name == "Secret storage")
-        .expect("Secret storage check on Linux");
-    assert!(secret_check.ok);
-    assert!(report.checks.iter().all(|c| c.name != "Keychain"));
-
-    let phone_check = report
-        .checks
-        .iter()
-        .find(|c| c.name == "Phone app")
-        .expect("Phone app check");
-    assert!(phone_check.ok);
+    let named = |name: &str| report.checks.iter().find(|c| c.name == name);
+    assert!(named("Secret storage").is_some_and(|c| c.ok));
+    assert!(named("Keychain").is_none());
+    let phone = named("Phone app").expect("Phone app check");
+    assert!(phone.ok);
     assert!(
-        phone_check
-            .detail
-            .contains("Not built on this Linux machine"),
-        "{phone_check:?}"
-    );
-
-    assert!(
-        report.warnings.iter().any(|w| w.contains("below 100 GB")),
-        "{:?}",
-        report.warnings
-    );
-    assert!(
-        report
-            .warnings
-            .iter()
-            .any(|w| w.contains("project work is disabled")),
-        "{:?}",
-        report.warnings
+        phone.detail.contains("Not built on this Linux machine"),
+        "{phone:?}"
     );
     assert!(
         report
@@ -623,30 +616,187 @@ async fn linux_pi_coordinator_check_passes_with_warnings() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn linux_pi_project_worker_check_fails_thresholds() {
-    let world = pi_world(false).await;
+async fn passes(size: Size, check_name: &str) -> bool {
+    let world = pi_world(size).await;
     let report = check(&world.state, MINI).await.unwrap();
-    assert!(!report.passed(), "{report:?}");
-
-    let disk = report
-        .checks
-        .iter()
-        .find(|c| c.name == "Disk space")
-        .expect("Disk space check");
-    assert!(!disk.ok, "{disk:?}");
-
-    let mem = report
-        .checks
-        .iter()
-        .find(|c| c.name == "Memory")
-        .expect("Memory check");
-    assert!(!mem.ok, "{mem:?}");
+    let found = report.checks.iter().find(|c| c.name == check_name);
+    found.expect("the check ran").ok
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn linux_pi_coordinator_transfer_succeeds_without_web_client() {
-    let world = pi_world(true).await;
+async fn every_target_is_held_to_the_same_limits() {
+    let least = Size {
+        free: 32_000_000_000,
+        total_ram: 3_700_000_000,
+        available_ram: 1_000_000_000,
+    };
+    assert!(passes(least, "Disk space").await);
+    assert!(passes(least, "Memory").await);
+    let short_disk = Size {
+        free: least.free - 1,
+        ..least
+    };
+    assert!(!passes(short_disk, "Disk space").await);
+    let short_total = Size {
+        total_ram: least.total_ram - 1,
+        ..least
+    };
+    assert!(!passes(short_total, "Memory").await);
+    let short_available = Size {
+        available_ram: least.available_ram - 1,
+        ..least
+    };
+    assert!(!passes(short_available, "Memory").await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_data_folder_needs_twice_its_size_free() {
+    let world = pi_world(FOUR_GB_PI).await;
+    let media = world.state.data_dir.join("attachments");
+    fs::create_dir_all(&media).unwrap();
+    fs::File::create(media.join("large.bin"))
+        .unwrap()
+        .set_len(20_000_000_000)
+        .unwrap();
+    let report = check(&world.state, MINI).await.unwrap();
+    let disk = report.checks.iter().find(|c| c.name == "Disk space");
+    let disk = disk.expect("Disk space check");
+    assert!(!disk.ok, "{disk:?}");
+    assert!(
+        disk.fix
+            .as_deref()
+            .is_some_and(|f| f.contains("at least 42 GB")),
+        "{disk:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_shared_agent_is_enough_and_the_rest_are_warned_about() {
+    for (here, passes) in [(vec!["claude", "agy"], true), (vec!["agy"], false)] {
+        let mut world = world(None).await;
+        world.state.hub_transfer = Arc::new(TransferService::new(Surroundings {
+            signed_in_agents: Some(here.into_iter().map(str::to_string).collect()),
+            ..surroundings(None)
+        }));
+        let report = check(&world.state, MINI).await.unwrap();
+        let agents = report.checks.iter().find(|c| c.name == "Agents signed in");
+        assert_eq!(agents.expect("agents check").ok, passes, "{report:?}");
+        assert_eq!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Not signed in on Mac Mini: agy")),
+            passes,
+            "{report:?}"
+        );
+    }
+}
+
+const GONE: &str = "node_gone";
+
+fn add_unanswering_worker(world: &World) -> String {
+    world
+        .state
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO worker_nodes(id,name,tailscale_url,token_secret_key,auto_sync_configs,created_at,updated_at)
+                 VALUES(?1,'Laptop','http://127.0.0.1:9',?2,0,'2026','2026')",
+                [GONE, &worker_token_secret_key(GONE)],
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    world
+        .state
+        .mcp
+        .secrets()
+        .set(&worker_token_secret_key(GONE), WORKER_TOKEN)
+        .unwrap();
+    let id = thread(&world.state, "Waiting on the laptop", Some(GONE));
+    let running = UpdateOrchTaskParams {
+        status: Some(OrchTaskStatus::Running),
+        ..Default::default()
+    };
+    store::update_task(&world.state.db, &id, running).unwrap();
+    id
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_switched_on_worker_that_does_not_answer_does_not_block_the_transfer() {
+    let world = world(None).await;
+    let waiting = add_unanswering_worker(&world);
+    let done = world.run_until(TransferState::Done).await;
+    assert_eq!(done.failure, None, "{done:?}");
+    assert!(
+        done.warnings
+            .iter()
+            .any(|w| w == "Laptop did not answer and will catch up when it is back."),
+        "{:?}",
+        done.warnings
+    );
+    let hub = world.hub().expect("the new hub runs");
+    assert_eq!(World::enabled(&hub, GONE), Some(true));
+    assert_eq!(World::enabled(&world.state, GONE), Some(false));
+    assert_eq!(World::home(&hub, &waiting), None);
+    let moved = store::get_task(&hub.db, &waiting).unwrap().unwrap();
+    assert_eq!(moved.node_id.as_deref(), Some(GONE));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rollback_switches_an_unanswering_worker_back_on() {
+    let world = world(fault_at(
+        TransferStepName::Connect,
+        Moment::After,
+        Fault::Fail,
+    ))
+    .await;
+    let waiting = add_unanswering_worker(&world);
+    world.run_until(TransferState::RolledBack).await;
+    assert_eq!(World::enabled(&world.state, GONE), Some(true));
+    assert_eq!(World::home(&world.state, &waiting), None);
+    world.assert_old_setup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_check_is_saved_privately_without_keys_and_only_the_latest_are_kept() {
+    let world = world(None).await;
+    let path = world.state.data_dir.join(check_log::FILE);
+    let title = format!("Uses {PROVIDER_KEY}");
+    thread(&world.state, &title, Some(MINI));
+    fs::write(&path, "{}\n".repeat(check_log::KEPT)).unwrap();
+    world.run_until(TransferState::RolledBack).await;
+    check(&world.state, MINI).await.unwrap();
+
+    let log = fs::read_to_string(&path).unwrap();
+    assert_eq!(log.lines().count(), check_log::KEPT);
+    let saved: Vec<Value> = log
+        .lines()
+        .rev()
+        .take(2)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for entry in &saved {
+        assert_eq!(entry["target"], "Mac Mini");
+        assert_eq!(entry["node_id"], MINI);
+        assert!(entry["at"].is_string() && entry["warnings"].is_array());
+        assert!(!entry["checks"].as_array().unwrap().is_empty());
+    }
+    assert!(log.contains("Uses [redacted]"), "{log}");
+    for secret in [PROVIDER_KEY, WORKER_TOKEN] {
+        assert!(!log.contains(secret));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_linux_pi_transfer_succeeds_without_web_client() {
+    let world = pi_world(FOUR_GB_PI).await;
     let done = world.run_until(TransferState::Done).await;
     assert_eq!(done.failure, None, "{done:?}");
     assert!(done
