@@ -966,6 +966,26 @@ fn demo_standalone_chats() -> Vec<OrchStandaloneChat> {
                         ..Default::default()
                     },
                     OrchThreadProposal {
+                        id: "tprop_demo_3".to_string(),
+                        chat_kind: "standalone".to_string(),
+                        chat_id: chat_id.clone(),
+                        message_id: assistant_msg_id.clone(),
+                        kind: ThreadProposalKind::NewThread,
+                        title: "Spec seasonal promo stacking rules".to_string(),
+                        prompt: "Write a short spec for how seasonal banners and promo codes interact when both apply to a basket."
+                            .to_string(),
+                        project_id: Some(PROJECT_NAME.to_string()),
+                        work_type: "feature_spec".to_string(),
+                        routing_slot: Some(RoutingSlot::Medium),
+                        work_key: None,
+                        status: ThreadProposalStatus::Pending,
+                        spawned_task_id: None,
+                        position: 2,
+                        created_at: "2026-12-25T14:04:00Z".to_string(),
+                        updated_at: "2026-12-25T14:04:00Z".to_string(),
+                        ..Default::default()
+                    },
+                    OrchThreadProposal {
                         id: "tprop_demo_send_1".to_string(),
                         chat_kind: "standalone".to_string(),
                         chat_id: chat_id.clone(),
@@ -976,7 +996,7 @@ fn demo_standalone_chats() -> Vec<OrchStandaloneChat> {
                             .to_string(),
                         target_task_id: Some("otask_fruit_3".to_string()),
                         status: ThreadProposalStatus::Pending,
-                        position: 2,
+                        position: 3,
                         created_at: "2026-12-25T14:04:00Z".to_string(),
                         updated_at: "2026-12-25T14:04:00Z".to_string(),
                         ..Default::default()

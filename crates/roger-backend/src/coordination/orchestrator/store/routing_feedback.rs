@@ -4,11 +4,12 @@ use crate::db::Database;
 use rusqlite::{params, Row};
 use uuid::Uuid;
 
-const ROUTING_FEEDBACK_COLS: &str = "id, task_id, task_title, prompt_snippet, project_id, project_name, actual_agent_id, actual_model, actual_slot, actual_work_type, expected_agent_id, expected_model, expected_slot, expected_work_type, reason, created_at, index_decision_id, index_outcome";
+const ROUTING_FEEDBACK_COLS: &str = "id, task_id, task_title, prompt_snippet, project_id, project_name, actual_agent_id, actual_model, actual_slot, actual_base_slot, actual_work_type, expected_agent_id, expected_model, expected_slot, expected_work_type, reason, created_at, index_decision_id, index_outcome";
 
 fn row_to_routing_feedback(r: &Row<'_>) -> rusqlite::Result<OrchRoutingFeedback> {
     let actual_slot_raw: Option<String> = r.get(8)?;
-    let expected_slot_raw: Option<String> = r.get(12)?;
+    let actual_base_slot_raw: Option<String> = r.get(9)?;
+    let expected_slot_raw: Option<String> = r.get(13)?;
     Ok(OrchRoutingFeedback {
         id: r.get(0)?,
         task_id: r.get(1)?,
@@ -19,16 +20,16 @@ fn row_to_routing_feedback(r: &Row<'_>) -> rusqlite::Result<OrchRoutingFeedback>
         actual_agent_id: r.get(6)?,
         actual_model: r.get(7)?,
         actual_slot: actual_slot_raw.as_deref().and_then(RoutingSlot::parse),
-        actual_base_slot: None,
-        actual_work_type: r.get(9)?,
-        expected_agent_id: r.get(10)?,
-        expected_model: r.get(11)?,
+        actual_base_slot: actual_base_slot_raw.as_deref().and_then(RoutingSlot::parse),
+        actual_work_type: r.get(10)?,
+        expected_agent_id: r.get(11)?,
+        expected_model: r.get(12)?,
         expected_slot: expected_slot_raw.as_deref().and_then(RoutingSlot::parse),
-        expected_work_type: r.get(13)?,
-        reason: r.get(14)?,
-        created_at: r.get(15)?,
-        index_decision_id: r.get(16)?,
-        index_outcome: r.get(17)?,
+        expected_work_type: r.get(14)?,
+        reason: r.get(15)?,
+        created_at: r.get(16)?,
+        index_decision_id: r.get(17)?,
+        index_outcome: r.get(18)?,
     })
 }
 
@@ -42,6 +43,7 @@ pub struct CreateOrchRoutingFeedbackParams {
     pub actual_agent_id: String,
     pub actual_model: String,
     pub actual_slot: Option<RoutingSlot>,
+    pub actual_base_slot: Option<RoutingSlot>,
     pub actual_work_type: Option<String>,
     pub expected_agent_id: Option<String>,
     pub expected_model: Option<String>,
@@ -72,6 +74,7 @@ pub fn create_routing_feedback(
     };
     let actual_model = cap_text(&p.actual_model, 160);
     let actual_slot = p.actual_slot;
+    let actual_base_slot = p.actual_base_slot;
     let actual_work_type = opt_trimmed(p.actual_work_type.as_deref()).map(|s| cap_text(&s, 64));
     let expected_agent_id = opt_trimmed(p.expected_agent_id.as_deref()).map(|s| cap_text(&s, 64));
     let expected_model = opt_trimmed(p.expected_model.as_deref()).map(|s| cap_text(&s, 160));
@@ -84,8 +87,8 @@ pub fn create_routing_feedback(
 
     db.with_conn(|conn| {
         conn.execute(
-            "INSERT INTO orch_routing_feedback (id, task_id, task_title, prompt_snippet, project_id, project_name, actual_agent_id, actual_model, actual_slot, actual_work_type, expected_agent_id, expected_model, expected_slot, expected_work_type, reason, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            "INSERT INTO orch_routing_feedback (id, task_id, task_title, prompt_snippet, project_id, project_name, actual_agent_id, actual_model, actual_slot, actual_base_slot, actual_work_type, expected_agent_id, expected_model, expected_slot, expected_work_type, reason, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 id,
                 task_id,
@@ -96,6 +99,7 @@ pub fn create_routing_feedback(
                 actual_agent_id,
                 actual_model,
                 actual_slot.map(|s| s.as_str()),
+                actual_base_slot.map(|s| s.as_str()),
                 actual_work_type,
                 expected_agent_id,
                 expected_model,
@@ -119,7 +123,7 @@ pub fn create_routing_feedback(
         actual_agent_id,
         actual_model,
         actual_slot,
-        actual_base_slot: None,
+        actual_base_slot,
         actual_work_type,
         expected_agent_id,
         expected_model,

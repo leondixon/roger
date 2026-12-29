@@ -14,13 +14,13 @@ use roger_kit::{
     FieldProps, MenuItem,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
-use roger_protocol::{lookup_work_type, OrchTaskStatus, TaskCommand};
+use roger_protocol::{lookup_work_type, OrchTaskStatus, RoutingSlot, TaskCommand};
 use roger_state::features::dock::{
     can_block, is_cancellable, DOCK_BLOCK_PICKER, DOCK_BLOCK_SEARCH, DOCK_FLAG_REASON, DOCK_MENU,
 };
 use roger_state::logic::threads::routing_feedback::{
-    can_switch_thread_model, resolve_configured_tier_options, slot_description,
-    task_routing_escalation_note, ROUTING_REASON_PRESETS,
+    can_switch_thread_model, flag_save_preview, resolve_configured_tier_options, slot_description,
+    task_routing_escalation_note, RoutingTierOption, ROUTING_REASON_PRESETS,
 };
 use roger_state::logic::threads::thread_status::describe_thread_status;
 use roger_state::logic::threads::threads_hud::describe_task_loop_badge;
@@ -429,14 +429,15 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
     let target = chosen
         .as_ref()
         .map_or_else(|| tier_model.clone(), |(_, label)| label.clone());
+    let selected_wt = flag.expected_work_type.as_deref();
+    let selected_wt_entry = selected_wt
+        .and_then(|slug| lookup_work_type(slug, &settings.work_type_index_overrides));
     let toggle_id = "dock-flag-specific";
-    let mut tier_style = LayoutStyle::row().w_full().gap(6.0).align(Align::Stretch);
-    tier_style.grid_columns = 2;
-    let mut tiers = Element::row(Role::Region)
-        .with_label("Expected routing slot")
-        .with_style(tier_style);
-    for option in &options {
+    let build_tile = |option: &RoutingTierOption| {
         let current = actual == Some(option.slot);
+        let usual = selected_wt_entry
+            .as_ref()
+            .is_some_and(|entry| entry.default_slot == option.slot);
         let selected = chosen.is_none() && flag.tier == option.slot.as_str();
         let id = format!("dock-flag-tier-{}", option.slot.as_str());
         let name = option.slot.label();
@@ -445,10 +446,18 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
         let mut title_row = Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(5.0).align(Align::Center))
             .child(slot_chip(option.slot, tokens, BadgeSize::Compact));
+        if usual {
+            title_row = title_row.child(label(
+                "Usual",
+                10.0,
+                FontWeight::Medium,
+                tokens.text_secondary,
+            ));
+        }
         if current {
             title_row = title_row.child(label("Used", 10.0, FontWeight::Regular, tokens.text_muted));
         }
-        let tile = Element::column(Role::Button)
+        Element::column(Role::Button)
             .with_label(format!("{name}: {}", option.compact_model_label))
             .with_checked(Some(selected))
             .with_action(DockAction::FlagTier(option.slot.as_str().to_string()).into())
@@ -478,9 +487,41 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
                 9.5,
                 tokens.text_secondary,
                 1.3,
-            ));
-        tiers = tiers.child(tile);
+            ))
+    };
+    let (allowed_options, other_options): (Vec<&RoutingTierOption>, Vec<&RoutingTierOption>) =
+        match selected_wt_entry
+            .as_ref()
+            .filter(|entry| !entry.allowed_slots.is_empty())
+        {
+            Some(entry) => options
+                .iter()
+                .partition(|option| entry.allows_slot(option.slot)),
+            None => (options.iter().collect(), Vec::new()),
+        };
+    let mut tier_style = LayoutStyle::row().w_full().gap(6.0).align(Align::Stretch);
+    tier_style.grid_columns = 2;
+    let mut tiers = Element::row(Role::Region)
+        .with_label("Expected routing slot")
+        .with_style(tier_style);
+    for option in allowed_options {
+        tiers = tiers.child(build_tile(option));
     }
+    let other_slot_names: Vec<&str> = other_options
+        .iter()
+        .map(|option| option.slot.as_str())
+        .collect();
+    let other_tiers = (!other_options.is_empty() && flag.show_other_slots).then(|| {
+        let mut grid_style = LayoutStyle::row().w_full().gap(6.0).align(Align::Stretch);
+        grid_style.grid_columns = 2;
+        let mut grid = Element::row(Role::Region)
+            .with_label("Other routing slots")
+            .with_style(grid_style);
+        for option in other_options {
+            grid = grid.child(build_tile(option));
+        }
+        grid
+    });
     let header_row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(8.0))
         .child(label(
@@ -537,9 +578,6 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
     ));
 
     let wt_select_id = "dock-flag-work-type";
-    let selected_wt = flag.expected_work_type.as_deref();
-    let selected_wt_entry = selected_wt
-        .and_then(|slug| lookup_work_type(slug, &settings.work_type_index_overrides));
     let wt_open = ctx.ui.popovers.anchor(WORK_TYPE_MENU).is_some();
     let wt_hovered = ctx.is_hovered(wt_select_id) || ctx.is_focused(wt_select_id);
     let mut wt_btn = Element::row(Role::Button)
@@ -655,11 +693,31 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
                 )),
         )
         .child(tiers);
+    if !other_slot_names.is_empty() {
+        let toggle_label = if flag.show_other_slots {
+            "Hide other slots".to_string()
+        } else {
+            format!("Show other slots ({})", other_slot_names.join(", "))
+        };
+        body = body.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().align(Align::Center))
+                .child(super::link_button(
+                    ctx,
+                    "dock-flag-other-slots",
+                    toggle_label,
+                    DockAction::FlagToggleOtherSlots.into(),
+                )),
+        );
+        if let Some(grid) = other_tiers {
+            body = body.child(grid);
+        }
+    }
     if flag.show_specific {
         let select_id = "dock-flag-model";
-        let text = chosen.map_or_else(
+        let text = chosen.as_ref().map_or_else(
             || format!("Use selected tier default ({tier_model})"),
-            |(_, label)| label,
+            |(_, label)| label.clone(),
         );
         body = body.child(
             chip(
@@ -779,6 +837,18 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
             ))
             .child(paragraph(note, 10.0, tokens.text_muted, 1.3));
     }
+    let expected_slot = chosen
+        .is_none()
+        .then(|| RoutingSlot::parse_legacy_tier(&flag.tier))
+        .flatten();
+    let status_preview = flag_save_preview(
+        task.work_type.as_deref(),
+        actual,
+        selected_wt,
+        expected_slot,
+        selected_wt_entry.as_ref(),
+        chosen.is_some() && model_changed,
+    );
     let footer_button = |id: &str, text: &str, variant, action: UiAction| {
         button(
             id,
@@ -792,6 +862,10 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
         )
     };
     body.child(
+        paragraph(status_preview, 10.5, tokens.text_muted, 1.35)
+            .with_test_id("dock-flag-status-preview"),
+    )
+    .child(
         Element::row(Role::Region)
             .with_style(LayoutStyle::row().w_full().gap(8.0).justify(Justify::End))
             .child(footer_button(

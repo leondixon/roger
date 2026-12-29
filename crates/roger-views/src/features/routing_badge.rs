@@ -47,12 +47,25 @@ pub fn slot_chip_colors(slot: RoutingSlot, tokens: &ResolvedTokens) -> (Color, C
         .unwrap_or((tokens.accent_text, tokens.accent_soft))
 }
 
+fn builtin_work_type_default_slot(slug: &str) -> Option<RoutingSlot> {
+    static MAP: std::sync::OnceLock<std::collections::HashMap<String, RoutingSlot>> =
+        std::sync::OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        roger_protocol::builtin_work_types()
+            .into_iter()
+            .map(|entry| (entry.slug, entry.default_slot))
+            .collect()
+    });
+    map.get(slug).copied()
+}
+
 pub fn work_type_color(
     work_type: &str,
     usual_slot: Option<RoutingSlot>,
     tokens: &ResolvedTokens,
 ) -> Color {
-    roger_tokens::work_type_color(tokens.theme, work_type, usual_slot.map(RoutingSlot::as_str))
+    let slot = builtin_work_type_default_slot(work_type.trim()).or(usual_slot);
+    roger_tokens::work_type_color(tokens.theme, work_type, slot.map(RoutingSlot::as_str))
         .unwrap_or(tokens.text_muted)
 }
 
@@ -262,4 +275,30 @@ pub fn work_type_menu_popover(
             .with_style(LayoutStyle::column().w(290.0).p(4.0))
             .child(list)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roger_core::{AccentName, ThemeMode};
+
+    #[test]
+    fn work_type_color_stays_consistent_across_all_slots() {
+        let bundle = roger_tokens::TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let default_color = work_type_color("feature_spec", Some(RoutingSlot::Hard), &tokens);
+        assert_eq!(
+            work_type_color("feature_spec", Some(RoutingSlot::Medium), &tokens),
+            default_color
+        );
+        assert_eq!(
+            work_type_color("feature_spec", Some(RoutingSlot::Easy), &tokens),
+            default_color
+        );
+        assert_eq!(work_type_color("feature_spec", None, &tokens), default_color);
+
+        let custom_hard = work_type_color("custom_work_type", Some(RoutingSlot::Hard), &tokens);
+        let (hard_fg, _) = slot_chip_colors(RoutingSlot::Hard, &tokens);
+        assert_eq!(custom_hard, hard_fg);
+    }
 }

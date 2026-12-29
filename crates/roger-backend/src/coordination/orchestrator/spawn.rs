@@ -307,18 +307,19 @@ pub async fn spawn_orchestrator_task(
 
     let suggested_slug = req.suggested_slug.unwrap_or_default();
     let unclassified_reason = req.unclassified_reason.unwrap_or_default();
-    let is_unclassified = req
-        .work_type
-        .as_deref()
-        .map(|raw| raw.trim().to_ascii_lowercase())
+    let trimmed_work_type = req.work_type.as_deref().map(str::trim);
+    let work_type_absent_or_empty = trimmed_work_type.is_none_or(str::is_empty);
+    let is_unclassified = trimmed_work_type
+        .map(str::to_ascii_lowercase)
         .is_some_and(|lower| {
             lower == UNCLASSIFIED_WORK_TYPE
                 || lower.starts_with(&format!("{UNCLASSIFIED_WORK_TYPE}:"))
         });
     let unclassified_proposal = if is_unclassified
-        || req.fallback_slot.is_some()
-        || !suggested_slug.is_empty()
-        || !unclassified_reason.is_empty()
+        || (work_type_absent_or_empty
+            && (req.fallback_slot.is_some()
+                || !suggested_slug.is_empty()
+                || !unclassified_reason.is_empty()))
     {
         Some(UnclassifiedProposal {
             fallback_slot: req.fallback_slot.unwrap_or(RoutingSlot::Hard),
@@ -328,12 +329,13 @@ pub async fn spawn_orchestrator_task(
     } else {
         None
     };
-    let resolved = work_types::resolve_work_type_routing(
+    let resolved = work_types::resolve_work_type_routing_with_caller(
         &state.db,
         req.work_type.as_deref(),
         req.one_way_door,
         unclassified_proposal.as_ref(),
         req.routing_slot,
+        req.slot_requested_by_user,
         req.agent_id.as_deref(),
         req.model.as_deref(),
         req.default_work_type,

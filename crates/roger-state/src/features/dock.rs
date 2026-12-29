@@ -54,6 +54,8 @@ pub struct FlagDraft {
     #[serde(default)]
     pub expected_work_type: Option<String>,
     pub show_specific: bool,
+    #[serde(default)]
+    pub show_other_slots: bool,
     pub specific: String,
     pub switch_now: bool,
 }
@@ -339,24 +341,33 @@ impl AppState {
                 let normalized = work_type
                     .map(|w| w.trim().to_string())
                     .filter(|w| !w.is_empty());
-                let matched_slot = normalized.as_deref().and_then(|slug| {
+                let matched_entry = normalized.as_deref().and_then(|slug| {
                     let default_overrides = WorkTypeIndexOverrides::default();
                     let overrides = self
                         .settings
                         .as_ref()
                         .map_or(&default_overrides, |s| &s.work_type_index_overrides);
-                    lookup_work_type(slug, overrides).map(|entry| entry.default_slot)
+                    lookup_work_type(slug, overrides)
                 });
                 if let Some(flag) = &mut self.features.dock.flag {
                     flag.expected_work_type = normalized;
-                    if let Some(slot) = matched_slot {
-                        flag.tier = slot.as_str().to_string();
-                        flag.specific.clear();
+                    if let Some(entry) = matched_entry {
+                        let current_slot = RoutingSlot::parse_legacy_tier(&flag.tier);
+                        let keep = current_slot.is_some_and(|slot| entry.allows_slot(slot));
+                        if !keep {
+                            flag.tier = entry.default_slot.as_str().to_string();
+                            flag.specific.clear();
+                        }
                     }
                 }
                 return Some(BackendEffect::Ui(UiCommand::ClosePopover {
                     id: "dock-flag-work-types".to_string(),
                 }));
+            }
+            DockAction::FlagToggleOtherSlots => {
+                if let Some(flag) = &mut self.features.dock.flag {
+                    flag.show_other_slots = !flag.show_other_slots;
+                }
             }
             DockAction::FlagToggleSpecific => {
                 if let Some(flag) = &mut self.features.dock.flag {
@@ -697,6 +708,7 @@ impl AppState {
                 .filter(|w| !w.is_empty())
                 .map(str::to_string),
             show_specific: false,
+            show_other_slots: false,
             specific: String::new(),
             switch_now: default_switch_active_thread(task.status),
             task_id,
@@ -1162,5 +1174,36 @@ impl AppState {
 
     pub(crate) fn unacknowledge_task(&mut self, task_id: &str) {
         self.edit_prefs(|prefs| prefs.acknowledged_task_ids.retain(|id| id != task_id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_flag_work_type_keeps_allowed_slot_and_resets_disallowed_slot() {
+        let mut state = AppState::demo();
+        let task_id = state.tasks[0].id.clone();
+        state.apply_action(UiAction::from(DockAction::FlagModel(task_id)));
+        state.apply_action(UiAction::from(DockAction::FlagTier("medium".to_string())));
+
+        state.apply_action(UiAction::from(DockAction::SetFlagWorkType(Some(
+            "feature_spec".to_string(),
+        ))));
+        let flag = state.features.dock.flag.as_ref().unwrap();
+        assert_eq!(flag.expected_work_type.as_deref(), Some("feature_spec"));
+        assert_eq!(flag.tier, "medium");
+
+        state.apply_action(UiAction::from(DockAction::SetFlagWorkType(Some(
+            "lookup".to_string(),
+        ))));
+        let flag = state.features.dock.flag.as_ref().unwrap();
+        assert_eq!(flag.expected_work_type.as_deref(), Some("lookup"));
+        assert_eq!(flag.tier, "easy");
+
+        assert!(!flag.show_other_slots);
+        state.apply_action(UiAction::from(DockAction::FlagToggleOtherSlots));
+        assert!(state.features.dock.flag.as_ref().unwrap().show_other_slots);
     }
 }

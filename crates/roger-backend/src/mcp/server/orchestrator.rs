@@ -331,7 +331,7 @@ fn subthread_items_schema() -> Value {
                 "fallback_slot": { "type": "string", "enum": worker_slot_enum_json(), "description": "Fallback worker slot when work_type is 'unclassified'." },
                 "suggested_slug": { "type": "string", "description": "Proposed slug when work_type is 'unclassified'." },
                 "unclassified_reason": { "type": "string", "description": "Why no existing Work Type Index entry fits." },
-                "routing_slot": { "type": "string", "enum": worker_slot_enum_json(), "description": "Optional explicit worker slot override." },
+                "routing_slot": { "type": "string", "enum": worker_slot_enum_json(), "description": "Optional difficulty pick within the work_type's allowed slot range (omit to use the work_type default)." },
                 "agent_id": { "type": "string" },
                 "model": { "type": "string" }
             },
@@ -474,7 +474,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "routing_slot": {
                         "type": "string",
                         "enum": worker_slot_enum_json(),
-                        "description": "Optional explicit worker slot override."
+                        "description": "Optional difficulty pick within the work_type's allowed slot range (omit to use the work_type default). Out-of-range picks are refused."
                     },
                     "agent_id": { "type": "string", "description": "Optional agent ID override." },
                     "model": { "type": "string", "description": "Optional model override." },
@@ -529,7 +529,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "fallback_slot": { "type": "string", "enum": worker_slot_enum_json() },
                     "suggested_slug": { "type": "string" },
                     "unclassified_reason": { "type": "string" },
-                    "routing_slot": { "type": "string", "enum": worker_slot_enum_json() },
+                    "routing_slot": { "type": "string", "enum": worker_slot_enum_json(), "description": "Optional difficulty pick within the parent work_type's allowed slot range (omit to use the work_type default)." },
                     "parent_task_id": { "type": "string", "description": "Existing thread to add the sub-threads to, instead of title, goal and project_id." },
                     "requested_node_id": { "type": "string", "description": "Optional execution node target for the parent and its sub-threads: 'auto', 'local', or a paired worker node id ('node_...')." },
                     "items": subthread_items_schema()
@@ -795,7 +795,8 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                             "properties": {
                                 "title": { "type": "string" },
                                 "prompt": { "type": "string", "description": "Everything the writer needs; it sees only this." },
-                                "work_type": { "type": "string", "description": "Optional Work Type Index slug for this slice (defaults to 'bounded_feature')." }
+                                "work_type": { "type": "string", "description": "Optional Work Type Index slug for this slice (defaults to 'bounded_feature')." },
+                                "routing_slot": { "type": "string", "enum": worker_slot_enum_json(), "description": "Optional difficulty pick within this slice work_type's allowed slot range (omit to use the work_type default)." }
                             },
                             "required": ["title", "prompt"],
                             "additionalProperties": false
@@ -1225,17 +1226,19 @@ fn resolve_requested_routing(
     let fallback_slot_arg = parse_worker_slot(arg_str(args, "fallback_slot").as_deref(), "fallback_slot")?;
     let suggested_slug = arg_str(args, "suggested_slug").unwrap_or_default();
     let unclassified_reason = arg_str(args, "unclassified_reason").unwrap_or_default();
-    let is_unclassified = work_type
-        .as_deref()
-        .map(|raw| raw.trim().to_ascii_lowercase())
+    let trimmed_wt = work_type.as_deref().map(str::trim);
+    let wt_absent_or_empty = trimmed_wt.is_none_or(str::is_empty);
+    let is_unclassified = trimmed_wt
+        .map(str::to_ascii_lowercase)
         .is_some_and(|lower| {
             lower == UNCLASSIFIED_WORK_TYPE
                 || lower.starts_with(&format!("{UNCLASSIFIED_WORK_TYPE}:"))
         });
     let proposal = if is_unclassified
-        || fallback_slot_arg.is_some()
-        || !suggested_slug.is_empty()
-        || !unclassified_reason.is_empty()
+        || (wt_absent_or_empty
+            && (fallback_slot_arg.is_some()
+                || !suggested_slug.is_empty()
+                || !unclassified_reason.is_empty()))
     {
         Some(UnclassifiedProposal {
             fallback_slot: fallback_slot_arg.unwrap_or(RoutingSlot::Hard),
@@ -1247,12 +1250,13 @@ fn resolve_requested_routing(
     };
     let explicit_agent = arg_str(args, "agent_id");
     let explicit_model = arg_str(args, "model");
-    let resolved = work_types::resolve_work_type_routing(
+    let resolved = work_types::resolve_work_type_routing_with_caller(
         db,
         work_type.as_deref(),
         one_way_door,
         proposal.as_ref(),
         explicit_slot,
+        false,
         explicit_agent.as_deref(),
         explicit_model.as_deref(),
         default_work_type,
@@ -2612,6 +2616,7 @@ async fn execute_tool(
                 work_type: arg_str(&args, "work_type"),
                 one_way_door: arg_bool(&args, "one_way_door").unwrap_or(false),
                 routing_slot,
+                slot_requested_by_user: false,
                 fallback_slot,
                 suggested_slug: arg_str(&args, "suggested_slug"),
                 unclassified_reason: arg_str(&args, "unclassified_reason"),

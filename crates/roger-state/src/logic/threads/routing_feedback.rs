@@ -4,7 +4,7 @@ use crate::logic::integrations::models::format_compact_task_model_label;
 use roger_protocol::{
     builtin_preset_binding, format_routing_badge, lookup_work_type, routing_badge_parts,
     AppSettings, IntegrationsModelsResponse, OrchTask, OrchTaskStatus, RoutingBadgeParts,
-    RoutingSlot, WorkTypeIndexOverrides,
+    RoutingSlot, WorkTypeEntry, WorkTypeIndexOverrides,
 };
 
 pub fn slot_description(slot: RoutingSlot) -> &'static str {
@@ -206,6 +206,7 @@ pub struct RoutingTierOption {
 pub struct WorkTypeRoutingPreview {
     pub work_type: String,
     pub slot: RoutingSlot,
+    pub default_slot: RoutingSlot,
     pub slot_label: String,
     pub model_label: String,
 }
@@ -215,13 +216,23 @@ pub fn preview_work_type_routing(
     settings: Option<&AppSettings>,
     provider_models: Option<&IntegrationsModelsResponse>,
 ) -> WorkTypeRoutingPreview {
+    preview_work_type_routing_with_slot(work_type, None, settings, provider_models)
+}
+
+pub fn preview_work_type_routing_with_slot(
+    work_type: &str,
+    routing_slot: Option<RoutingSlot>,
+    settings: Option<&AppSettings>,
+    provider_models: Option<&IntegrationsModelsResponse>,
+) -> WorkTypeRoutingPreview {
     let default_overrides = WorkTypeIndexOverrides::default();
     let overrides = settings.map_or(&default_overrides, |s| &s.work_type_index_overrides);
     let entry = lookup_work_type(work_type, overrides);
     let resolved_work_type = entry
         .as_ref()
         .map_or_else(|| work_type.trim().to_string(), |e| e.slug.clone());
-    let slot = entry.map_or(RoutingSlot::Medium, |e| e.default_slot);
+    let default_slot = entry.map_or(RoutingSlot::Medium, |e| e.default_slot);
+    let slot = routing_slot.unwrap_or(default_slot);
     let default_settings = AppSettings::default();
     let active_settings = settings.unwrap_or(&default_settings);
     let options = resolve_configured_tier_options(active_settings, provider_models);
@@ -237,9 +248,50 @@ pub fn preview_work_type_routing(
     WorkTypeRoutingPreview {
         work_type: resolved_work_type,
         slot,
+        default_slot,
         slot_label: slot.as_str().to_string(),
         model_label,
     }
+}
+
+pub fn flag_save_preview(
+    actual_work_type: Option<&str>,
+    actual_slot: Option<RoutingSlot>,
+    expected_work_type: Option<&str>,
+    expected_slot: Option<RoutingSlot>,
+    expected_entry: Option<&WorkTypeEntry>,
+    has_specific_model_change: bool,
+) -> String {
+    let actual_wt = actual_work_type.map(str::trim).filter(|s| !s.is_empty());
+    let wt = expected_work_type.map(str::trim).filter(|s| !s.is_empty());
+    if actual_wt == wt && actual_slot == expected_slot && !has_specific_model_change {
+        return "Nothing to save yet.".to_string();
+    }
+    if let (Some(wt_slug), Some(slot), Some(entry)) = (wt, expected_slot, expected_entry) {
+        if !entry.allows_slot(slot) {
+            return format!(
+                "Saves the correction and asks whether {wt_slug} may also run on {}.",
+                slot.as_str()
+            );
+        }
+    }
+    if actual_wt != wt {
+        return match (wt, actual_wt) {
+            (Some(wt_slug), Some(actual_slug)) => format!(
+                "Saves the correction and suggests clearer wording for {wt_slug} and {actual_slug}."
+            ),
+            (Some(wt_slug), None) => format!("Saves the correction for {wt_slug}."),
+            _ => "Saves the routing correction.".to_string(),
+        };
+    }
+    if let (Some(wt_slug), Some(slot), Some(entry)) = (wt, expected_slot, expected_entry) {
+        return format!(
+            "Saves an example: {wt_slug} like this one is {}. The usual slot stays {}.",
+            slot.as_str(),
+            entry.default_slot.as_str()
+        );
+    }
+    "Saves the routing correction.".to_string()
 }
 
 pub fn resolve_configured_tier_options(

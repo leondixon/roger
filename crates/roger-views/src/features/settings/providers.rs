@@ -583,30 +583,26 @@ fn work_type_index(view: &View<'_>) -> Element {
                 format!("{}*", entry.slug)
             };
             let modified = entry.builtin && overrides.is_builtin_modified(&entry.slug);
+            let mut item = Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .gap(4.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(label(display, 11.0, FontWeight::Medium, color))
+                .child(work_type_range_pips(entry, tokens));
             if modified {
                 let reset_id = format!("work-type-reset-{}", entry.slug);
-                let item = Element::row(Role::Region)
-                    .with_style(
-                        LayoutStyle::row()
-                            .gap(4.0)
-                            .align(Align::Center)
-                            .shrink(0.0),
-                    )
-                    .child(label(display, 11.0, FontWeight::Medium, color))
-                    .child(view.button_xs(
-                        &reset_id,
-                        "Reset",
-                        ButtonVariant::Ghost,
-                        None,
-                        SettingsAction::ResetBuiltinWorkType(entry.slug.clone()),
-                    ));
-                slug_wrap = slug_wrap.child(item);
-            } else {
-                slug_wrap = slug_wrap.child(
-                    label(display, 11.0, FontWeight::Medium, color)
-                        .with_style(LayoutStyle::default().shrink(0.0)),
-                );
+                item = item.child(view.button_xs(
+                    &reset_id,
+                    "Reset",
+                    ButtonVariant::Ghost,
+                    None,
+                    SettingsAction::ResetBuiltinWorkType(entry.slug.clone()),
+                ));
             }
+            slug_wrap = slug_wrap.child(item);
         }
         rows = rows.child(
             row(8.0)
@@ -691,6 +687,49 @@ fn work_type_index(view: &View<'_>) -> Element {
         )
         .child(divider(tokens))
         .child(block)
+}
+
+fn work_type_range_pips(
+    entry: &roger_protocol::WorkTypeEntry,
+    tokens: &roger_core::ResolvedTokens,
+) -> Element {
+    let ladder = entry
+        .default_slot
+        .ladder()
+        .unwrap_or(&roger_protocol::RoutingSlot::STANDARD_LADDER);
+    let allowed_names: Vec<&str> = if entry.allowed_slots.is_empty() {
+        vec![entry.default_slot.as_str()]
+    } else {
+        entry.allowed_slots.iter().map(|s| s.as_str()).collect()
+    };
+    let tooltip = format!("Allowed slots: {}", allowed_names.join(", "));
+    let mut pips = Element::row(Role::Region)
+        .with_test_id(format!("work-type-pips-{}", entry.slug))
+        .with_tooltip(tooltip)
+        .with_style(
+            LayoutStyle::row()
+                .gap(2.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        );
+    for &pip_slot in ladder {
+        let allowed = if entry.allowed_slots.is_empty() {
+            pip_slot == entry.default_slot
+        } else {
+            entry.allows_slot(pip_slot)
+        };
+        let (slot_fg, _) = crate::features::routing_badge::slot_chip_colors(pip_slot, tokens);
+        let mut pip = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().w(6.0).h(6.0).shrink(0.0))
+            .with_radius(1.5);
+        pip = if allowed {
+            pip.with_background(slot_fg)
+        } else {
+            pip.with_border(Border::new(1.0, tokens.border_medium))
+        };
+        pips = pips.child(pip);
+    }
+    pips
 }
 
 fn slot_bg(tokens: &roger_core::ResolvedTokens) -> Color {

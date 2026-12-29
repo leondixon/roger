@@ -849,6 +849,19 @@ impl AppState {
         )
     }
 
+    pub fn preview_proposal_routing(
+        &self,
+        work_type: &str,
+        routing_slot: Option<roger_protocol::RoutingSlot>,
+    ) -> WorkTypeRoutingPreview {
+        crate::logic::threads::routing_feedback::preview_work_type_routing_with_slot(
+            work_type,
+            routing_slot,
+            self.settings.as_ref(),
+            self.features.settings.models.as_ref(),
+        )
+    }
+
     pub fn available_work_types(&self) -> Vec<roger_protocol::WorkTypeEntry> {
         let default_overrides = roger_protocol::WorkTypeIndexOverrides::default();
         let overrides = self
