@@ -954,8 +954,9 @@ pub(super) async fn infer_script_cwd_with_helium(
     script_content: &str,
     candidates: &[String],
     settings: &crate::models::AppSettings,
+    may_ask_model: bool,
 ) -> Option<String> {
-    if cfg!(test)
+    if !may_ask_model
         || std::env::var("ROGER_DISABLE_HELIUM_CWD")
             .ok()
             .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"))

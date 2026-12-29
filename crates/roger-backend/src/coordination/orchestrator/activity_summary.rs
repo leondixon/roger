@@ -15,12 +15,9 @@ use chrono::{SecondsFormat, Utc};
 use ring::digest;
 use serde::Deserialize;
 use std::env;
-#[cfg(test)]
 use std::future::Future;
 use std::path::Path;
-#[cfg(test)]
 use std::pin::Pin;
-#[cfg(test)]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -77,7 +74,6 @@ pub(crate) struct TaskSummaryScheduleState {
     pub(crate) background_skips: usize,
 }
 
-#[cfg(test)]
 pub type SummaryTestHook = Arc<
     dyn Fn(
             OrchTask,
@@ -1133,21 +1129,11 @@ async fn run_summarizer_with_test_support(
     user_prompt: &str,
     settings: &AppSettings,
 ) -> Option<(String, &'static str, String)> {
-    #[cfg(test)]
-    {
-        let hook = state.orchestrator.summary_test_hook.lock().await.clone();
-        if let Some(hook) = hook {
-            return hook(task.clone(), sys_prompt.to_string(), user_prompt.to_string()).await;
-        }
-        // In unit tests without an explicit test hook, never invoke real host CLIs or network APIs.
-        let _ = (workspace, settings);
-        None
+    if state.orchestrator.uses_real_engines() {
+        return run_fast_summarizer(workspace, sys_prompt, user_prompt, settings).await;
     }
-    #[cfg(not(test))]
-    {
-        let _ = (state, task);
-        run_fast_summarizer(workspace, sys_prompt, user_prompt, settings).await
-    }
+    let hook = state.orchestrator.summary_test_hook.lock().await.clone()?;
+    hook(task.clone(), sys_prompt.to_string(), user_prompt.to_string()).await
 }
 
 /// Returns true when a running thread has accumulated enough meaningful progress

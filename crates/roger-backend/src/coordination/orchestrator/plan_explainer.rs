@@ -144,8 +144,8 @@ fn is_env_truthy(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn background_disabled() -> bool {
-    cfg!(test)
+fn background_disabled(state: &AppState) -> bool {
+    !state.orchestrator.uses_real_engines()
         || is_env_truthy("ROGER_PLAN_EXPLAINER_DISABLE_BACKGROUND")
         || crate::sandbox_mode::enabled()
 }
@@ -327,7 +327,7 @@ pub fn on_event(state: &AppState, event: &OrchEvent) {
             artifacts,
             ..
         } if decision.kind == "plan" => {
-            if !background_disabled() {
+            if !background_disabled(state) {
                 schedule_for_decision(state, decision.clone(), artifacts.clone());
             }
         }
@@ -337,7 +337,7 @@ pub fn on_event(state: &AppState, event: &OrchEvent) {
             artifacts,
             ..
         } => {
-            if !background_disabled() {
+            if !background_disabled(state) {
                 schedule_for_task(state, task_id.clone(), summary.clone(), artifacts.clone());
             }
         }

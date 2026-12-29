@@ -575,6 +575,7 @@ pub(super) async fn api_artifact_run_terminal(
                 &script_content,
                 &candidates,
                 &settings,
+                state.orchestrator.uses_real_engines(),
             )
             .await
         };

@@ -31,7 +31,6 @@ use tokio::sync::{mpsc, oneshot};
 const MAX_GOAL_CONTEXT_CHARS: usize = 1_600;
 const MAX_PLAN_CONTEXT_CHARS: usize = 30_000;
 const MAX_REPLY_TITLE_CHARS: usize = 60;
-#[cfg(not(test))]
 const SPLIT_TIMEOUT: Duration = Duration::from_secs(20);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
 const CHANGE_OPEN: &str = "<plan-change>";
@@ -352,23 +351,16 @@ fn sort_user_prompt(pieces: &[NotePiece], quotes: &[OrchPlanReplyQuote]) -> Stri
     lines.join("\n")
 }
 
-#[cfg(test)]
-async fn ask_sorting_agent(
-    state: &AppState,
-    _task: &OrchTask,
-    user_prompt: &str,
-) -> Option<String> {
-    let hook = state
-        .orchestrator
-        .plan_split_test_hook
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone());
-    hook.and_then(|hook| hook(&format!("{SORT_SYSTEM_PROMPT}\n{user_prompt}")))
-}
-
-#[cfg(not(test))]
 async fn ask_sorting_agent(state: &AppState, task: &OrchTask, user_prompt: &str) -> Option<String> {
+    if !state.orchestrator.uses_real_engines() {
+        let hook = state
+            .orchestrator
+            .plan_split_test_hook
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        return hook.and_then(|hook| hook(&format!("{SORT_SYSTEM_PROMPT}\n{user_prompt}")));
+    }
     let settings = state.db.get_settings().unwrap_or_default();
     let workspace = super::runner::resolve_task_workspace(state, task, &settings);
     tokio::time::timeout(

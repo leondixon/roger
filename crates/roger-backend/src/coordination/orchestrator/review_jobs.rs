@@ -22,8 +22,8 @@ pub fn job_for(state: &AppState, task_id: &str) -> Option<ReviewJob> {
 }
 
 pub fn schedule_ranking(state: &AppState, task_id: &str) {
-    #[cfg(test)]
-    if state.orchestrator.review_test_hook.lock().map_or(true, |h| h.is_none()) {
+    let no_ranker = || state.orchestrator.review_test_hook.lock().map_or(true, |h| h.is_none());
+    if !state.orchestrator.uses_real_engines() && no_ranker() {
         return;
     }
     {
@@ -96,19 +96,14 @@ async fn request(
     intent: &ChangeIntent,
     workspace: &std::path::Path,
 ) -> Result<Ranking, String> {
-    #[cfg(test)]
-    {
-        let hook = state.orchestrator.review_test_hook.lock().ok().and_then(|h| h.clone());
-        let _ = (task, workspace);
-        let prompt = review_ranking::build_prompt(&rated.review, intent, rated.guide.as_ref());
-        let raw = hook.ok_or_else(|| "no test ranker".to_string())?(&prompt.user)?;
-        review_ranking::parse_ranking(&raw, &prompt)
-    }
-    #[cfg(not(test))]
-    {
+    if state.orchestrator.uses_real_engines() {
         let settings = state.db.get_settings().unwrap_or_default();
-        review_ranking::request_ranking(rated, intent, &task.agent_id, workspace, &settings).await
+        return review_ranking::request_ranking(rated, intent, &task.agent_id, workspace, &settings).await;
     }
+    let hook = state.orchestrator.review_test_hook.lock().ok().and_then(|h| h.clone());
+    let prompt = review_ranking::build_prompt(&rated.review, intent, rated.guide.as_ref());
+    let raw = hook.ok_or_else(|| "no test ranker".to_string())?(&prompt.user)?;
+    review_ranking::parse_ranking(&raw, &prompt)
 }
 
 /// The goal plus everything the user asked for or agreed to afterwards.

@@ -111,8 +111,7 @@ pub async fn refresh_ready_engines(state: &AppState) {
     let fresh = read_snapshot(&state.db)
         .and_then(|s| provider_limits::parse_time(&s.saved_at))
         .is_some_and(|saved| Utc::now() - saved < Duration::minutes(ENGINES_MAX_AGE_MINUTES));
-    // why: unit tests write the snapshot themselves and must not probe real engines.
-    if fresh || cfg!(test) {
+    if fresh || !state.orchestrator.uses_real_engines() {
         return;
     }
     let settings = state.db.get_settings().unwrap_or_default();

@@ -2,7 +2,6 @@ use super::review_jobs::ReviewJob;
 use super::activity_summary::{
     self, ActivitySummarySchedulerConfig, SummaryRefreshPriority, TaskSummaryScheduleState,
 };
-#[cfg(test)]
 use super::activity_summary::SummaryTestHook;
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
@@ -164,23 +163,19 @@ pub struct OrchestratorCoordinator {
     catch_up_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     catch_up_cache: Arc<std::sync::Mutex<HashMap<String, (u64, super::thread_catch_up::ThreadCatchUp)>>>,
     catch_up_cache_seq: Arc<std::sync::atomic::AtomicU64>,
-    #[cfg(test)]
     pub(crate) plan_change_summary_test_hook:
         Arc<std::sync::Mutex<Option<PlanChangeSummaryTestHook>>>,
-    #[cfg(test)]
     pub(crate) catch_up_test_hook:
         Arc<std::sync::Mutex<Option<PlanChangeSummaryTestHook>>>,
-    #[cfg(test)]
     pub(crate) plan_split_test_hook: Arc<std::sync::Mutex<Option<PlanSplitTestHook>>>,
     pub(crate) summary_scheduler: Arc<Mutex<HashMap<String, TaskSummaryScheduleState>>>,
     pub(crate) summary_config: Arc<Mutex<ActivitySummarySchedulerConfig>>,
     pub(crate) summary_semaphore: Arc<Semaphore>,
-    #[cfg(test)]
     pub(crate) summary_test_hook: Arc<Mutex<Option<SummaryTestHook>>>,
     pub(crate) review_jobs: Arc<std::sync::Mutex<HashMap<String, ReviewJob>>>,
-    #[cfg(test)]
     pub(crate) review_test_hook: Arc<std::sync::Mutex<Option<ReviewTestHook>>>,
     startup_recovery: Arc<AtomicBool>,
+    uses_real_engines: Arc<AtomicBool>,
 }
 
 /// Keeps the stale-thread watchdog off threads that are still in line to resume.
@@ -192,14 +187,11 @@ impl Drop for StartupRecoveryGuard {
     }
 }
 
-#[cfg(test)]
 pub(crate) type PlanSplitTestHook = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-#[cfg(test)]
 pub(crate) type PlanChangeSummaryTestHook =
     Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
-#[cfg(test)]
 pub(crate) type ReviewTestHook = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
 impl Default for OrchestratorCoordinator {
@@ -233,22 +225,28 @@ impl OrchestratorCoordinator {
             catch_up_locks: Arc::new(Mutex::new(HashMap::new())),
             catch_up_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
             catch_up_cache_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            #[cfg(test)]
             plan_change_summary_test_hook: Arc::new(std::sync::Mutex::new(None)),
-            #[cfg(test)]
             catch_up_test_hook: Arc::new(std::sync::Mutex::new(None)),
-            #[cfg(test)]
             plan_split_test_hook: Arc::new(std::sync::Mutex::new(None)),
             summary_scheduler: Arc::new(Mutex::new(HashMap::new())),
             summary_config: Arc::new(Mutex::new(ActivitySummarySchedulerConfig::default())),
             summary_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_BACKGROUND_SUMMARIES)),
-            #[cfg(test)]
             summary_test_hook: Arc::new(Mutex::new(None)),
             review_jobs: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            #[cfg(test)]
             review_test_hook: Arc::new(std::sync::Mutex::new(None)),
             startup_recovery: Arc::new(AtomicBool::new(false)),
+            uses_real_engines: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// why: off unless the real server asks, so a test in any crate that forgets cannot run a real
+    /// model or probe an installed engine.
+    pub fn use_real_engines(&self) {
+        self.uses_real_engines.store(true, Ordering::SeqCst);
+    }
+
+    pub fn uses_real_engines(&self) -> bool {
+        self.uses_real_engines.load(Ordering::SeqCst)
     }
 
     pub fn begin_startup_recovery(&self) -> StartupRecoveryGuard {

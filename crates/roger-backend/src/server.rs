@@ -234,6 +234,7 @@ pub(crate) async fn serve(config: ServeConfig) {
     }
     hub::transfer::run::recover(&state);
     let _hub_backups = hub_mode.then(|| hub::backup::spawn_hub_backup_task(state.data_dir.clone()));
+    state.orchestrator.use_real_engines();
     state.auto_fix = coordination::auto_fix::AutoFix::from_env();
     let startup_recovery = state.orchestrator.begin_startup_recovery();
     state.mcp_setups.start(&state);

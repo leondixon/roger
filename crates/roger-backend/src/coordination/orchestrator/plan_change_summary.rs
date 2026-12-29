@@ -270,40 +270,32 @@ pub(super) fn pick_runner(
     }
 }
 
-#[cfg(test)]
-async fn ask_model(
-    state: &AppState,
-    _task: &OrchTask,
-    user_prompt: &str,
-) -> Result<ModelReply, ChangeSummaryError> {
-    let hook = state
-        .orchestrator
-        .plan_change_summary_test_hook
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone())
-        .ok_or_else(|| ChangeSummaryError::Failed("no test hook".to_string()))?;
-    hook(&format!("{SYSTEM_PROMPT}\n{user_prompt}"))
-        .map(|text| ModelReply {
-            text,
-            model: "test-model".to_string(),
-        })
-        .map_err(ChangeSummaryError::Failed)
-}
-
-#[cfg(not(test))]
 async fn ask_model(
     state: &AppState,
     task: &OrchTask,
     user_prompt: &str,
 ) -> Result<ModelReply, ChangeSummaryError> {
+    if !state.orchestrator.uses_real_engines() {
+        let hook = state
+            .orchestrator
+            .plan_change_summary_test_hook
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .ok_or_else(|| ChangeSummaryError::Failed("no test hook".to_string()))?;
+        return hook(&format!("{SYSTEM_PROMPT}\n{user_prompt}"))
+            .map(|text| ModelReply {
+                text,
+                model: "test-model".to_string(),
+            })
+            .map_err(ChangeSummaryError::Failed);
+    }
     let settings = state.db.get_settings().map_err(ChangeSummaryError::Storage)?;
     let choice = super::fallback::effective_choices(&state.db).easy;
     let workspace = super::runner::resolve_task_workspace(state, task, &settings);
     run_model(&choice, &workspace, user_prompt, &settings).await
 }
 
-#[cfg_attr(test, expect(dead_code, reason = "bypassed by test hook in unit tests"))]
 async fn run_model(
     choice: &TierModelChoice,
     workspace: &Path,
