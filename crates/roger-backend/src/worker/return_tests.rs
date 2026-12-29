@@ -1,11 +1,12 @@
 use crate::models::PermissionDecisionReq;
 use crate::worker::protocol::{
-    CatchUp, HubToWorkerFrame, RemoteTurnDispatch, ReturnReport, WorkerSetRepoPathReq,
-    WorkerToHubFrame,
+    CatchUp, HubToWorkerFrame, RemoteTurnDispatch, ReturnReport, WorkerExecReq, WorkerExecState,
+    WorkerExecStatus, WorkerSetRepoPathReq, WorkerToHubFrame,
 };
 use crate::worker::server::{spawn_worker_with_state_for_test, WorkerServerState};
+use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -317,6 +318,160 @@ async fn catch_up_stops_turns_and_removes_task_worktrees_after_a_restart() {
     };
     assert_eq!(outcome, "cancelled");
     eventually("the worktree is removed", || worktrees() == 1).await;
+
+    worker.handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn exec_req(exec_id: &str, head_sha: &str, script: &str) -> WorkerExecReq {
+    WorkerExecReq {
+        exec_id: exec_id.to_string(),
+        project_id: "proj1".to_string(),
+        repo_slug: "demo".to_string(),
+        head_sha: head_sha.to_string(),
+        script: script.to_string(),
+        timeout_secs: 60,
+        ..Default::default()
+    }
+}
+
+async fn post_exec(worker: &Worker, req: &WorkerExecReq) -> reqwest::StatusCode {
+    reqwest::Client::new()
+        .post(worker.url("/exec"))
+        .bearer_auth(TOKEN)
+        .json(req)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn finished_exec(worker: &Worker, exec_id: &str) -> WorkerExecStatus {
+    for _ in 0..600 {
+        let status: WorkerExecStatus = reqwest::Client::new()
+            .get(worker.url(&format!("/exec/{exec_id}")))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if status.state != WorkerExecState::Running {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("exec {exec_id} never finished");
+}
+
+#[tokio::test]
+async fn exec_runs_a_script_at_a_commit_and_collects_files() {
+    let root = temp_root("worker-exec");
+    let (checkout, sha) = checkout_with_commit(&root);
+    let worker = Worker::start(&root.join("data")).await;
+    worker.link_checkout("proj1", &checkout).await;
+
+    let mut req = exec_req(
+        "exec_ok",
+        &sha,
+        r#"cat README.md "$ROGER_EXEC_SCRATCH/in.txt" > "$ROGER_EXEC_SCRATCH/out.txt"
+           echo to-stdout; echo to-stderr >&2; echo "$CARGO_TARGET_DIR"; exit 3"#,
+    );
+    req.inputs = BTreeMap::from([("in.txt".to_string(), "given\n".to_string())]);
+    req.collect = vec!["out.txt".to_string(), "never-written".to_string()];
+    assert_eq!(post_exec(&worker, &req).await, 202);
+    assert_eq!(post_exec(&worker, &req).await, 202);
+    let status = finished_exec(&worker, "exec_ok").await;
+    assert_eq!(status.state, WorkerExecState::Finished);
+    assert_eq!(status.exit_code, Some(3), "{}", status.output);
+    assert!(status.stdout.contains("to-stdout") && !status.stdout.contains("to-stderr"));
+    assert!(status.stdout.contains("exec/targets/demo"), "{}", status.stdout);
+    assert!(status.output.contains("to-stderr"));
+    assert_eq!(
+        status.files,
+        BTreeMap::from([("out.txt".to_string(), "hello\ngiven\n".to_string())])
+    );
+    assert_eq!(git(&checkout, &["worktree", "list"]).lines().count(), 1);
+
+    let mut slow = exec_req("exec_slow", &sha, "echo started; sleep 30 & sleep 30");
+    slow.timeout_secs = 1;
+    assert_eq!(post_exec(&worker, &slow).await, 202);
+    let status = finished_exec(&worker, "exec_slow").await;
+    assert_eq!(status.state, WorkerExecState::TimedOut);
+    assert_eq!(status.exit_code, None);
+    assert!(status.output.contains("started"), "{}", status.output);
+
+    let client = reqwest::Client::new();
+    let pid_file = root.join("child.pid");
+    let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+    assert_eq!(
+        post_exec(&worker, &exec_req("exec_del", &sha, &script)).await,
+        202
+    );
+    eventually("the script starts a child", || {
+        std::fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n'))
+    })
+    .await;
+    let url = worker.url("/exec/exec_del");
+    let deleted = client.delete(&url).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(deleted.status(), 204);
+    let gone = client.get(&url).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(gone.status(), 404);
+    assert_eq!(client.get(&url).send().await.unwrap().status(), 401);
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let alive = std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .output()
+        .unwrap();
+    assert!(!alive.status.success(), "the child outlived its exec");
+    assert_eq!(git(&checkout, &["worktree", "list"]).lines().count(), 1);
+
+    worker.handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn exec_fetches_bundled_commits_and_rejects_bad_requests() {
+    let root = temp_root("worker-exec-bad");
+    let (checkout, sha) = checkout_with_commit(&root);
+    let worker = Worker::start(&root.join("data")).await;
+    worker.link_checkout("proj1", &checkout).await;
+
+    let other = root.join("other");
+    git(&root, &["clone", &checkout.to_string_lossy(), "other"]);
+    std::fs::write(other.join("new.txt"), "from the hub\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-m", "new"]);
+    let new_sha = git(&other, &["rev-parse", "HEAD"]);
+    git(&other, &["bundle", "create", "new.bundle", &format!("{sha}..main")]);
+
+    let mut req = exec_req("exec_bundle", &new_sha, "cat new.txt");
+    assert_eq!(post_exec(&worker, &req).await, 409);
+    let bundle = std::fs::read(other.join("new.bundle")).unwrap();
+    req.bundle_b64 = Some(base64::engine::general_purpose::STANDARD.encode(bundle));
+    assert_eq!(post_exec(&worker, &req).await, 202);
+    assert_eq!(
+        finished_exec(&worker, "exec_bundle").await.stdout,
+        "from the hub\n"
+    );
+
+    for bad_id in ["..", "a/b", ""] {
+        assert_eq!(post_exec(&worker, &exec_req(bad_id, &sha, "true")).await, 400);
+    }
+    let mut escaping = exec_req("exec_escape", &sha, "true");
+    escaping.inputs = BTreeMap::from([("../x".to_string(), String::new())]);
+    assert_eq!(post_exec(&worker, &escaping).await, 400);
+    escaping.inputs.clear();
+    escaping.collect = vec!["/etc/hosts".to_string()];
+    assert_eq!(post_exec(&worker, &escaping).await, 400);
+    assert_eq!(
+        post_exec(&worker, &exec_req("exec_ref", "--help", "true")).await,
+        400
+    );
+    let mut elsewhere = exec_req("exec_none", &sha, "true");
+    elsewhere.project_id = "unknown".to_string();
+    assert_eq!(post_exec(&worker, &elsewhere).await, 409);
 
     worker.handle.abort();
     let _ = std::fs::remove_dir_all(&root);

@@ -13,6 +13,7 @@ use crate::runtime::compute_monitor::{
 use crate::runtime::process_tree::ProcessSnapshot;
 use crate::runtime::providers;
 use crate::worker::config_sync;
+use crate::worker::exec::{self, ExecStore};
 use crate::worker::git_sync;
 use crate::worker::github_tokens;
 use crate::worker::mcp_proxy::{ProxiedHttpResponse, WorkerMcpProxy};
@@ -170,6 +171,7 @@ pub struct WorkerServerState {
     /// why: every dispatched turn, including one still preparing its worktree.
     running_turns: Arc<std::sync::Mutex<HashMap<String, RunningTurn>>>,
     outbox: Outbox,
+    pub(super) execs: ExecStore,
     ws_shutdown: watch::Sender<Option<String>>,
     ws_session_closed: Arc<Notify>,
     cached_agent_caps: Arc<std::sync::Mutex<AgentCapsCache>>,
@@ -252,6 +254,7 @@ impl WorkerServerState {
             ws_outbound: Arc::new(RwLock::new(None)),
             running_turns: Arc::default(),
             outbox: Outbox::new(&cfg.data_dir),
+            execs: ExecStore::new(&cfg.data_dir),
             ws_shutdown: watch::channel(None).0,
             ws_session_closed: Arc::new(Notify::new()),
             cached_agent_caps: Arc::new(std::sync::Mutex::new(AgentCapsCache::default())),
@@ -269,7 +272,7 @@ impl WorkerServerState {
             .unwrap_or_else(|| "roger-worker".to_string())
     }
 
-    async fn repo_write_lock(&self, key: &str) -> Arc<Mutex<()>> {
+    pub(super) async fn repo_write_lock(&self, key: &str) -> Arc<Mutex<()>> {
         let mut guard = self.repo_writes.lock().await;
         guard
             .entry(key.to_string())
@@ -355,7 +358,7 @@ impl WorkerServerState {
             .unwrap_or_default()
     }
 
-    fn resolve_checkout_path_for_keys(&self, keys: &[&str]) -> Option<PathBuf> {
+    pub(super) fn resolve_checkout_path_for_keys(&self, keys: &[&str]) -> Option<PathBuf> {
         for key in keys {
             let trimmed = key.trim();
             if trimmed.is_empty() {
@@ -1163,6 +1166,14 @@ pub fn build_worker_router(state: WorkerServerState) -> Router {
             post(update_handler).layer(DefaultBodyLimit::max(self_update::MAX_BUILD_BYTES)),
         )
         .route("/worker/update/from-git", post(update_from_git_handler))
+        .route(
+            "/worker/exec",
+            post(exec::start_handler).layer(DefaultBodyLimit::max(MAX_BUNDLE_BODY_BYTES)),
+        )
+        .route(
+            "/worker/exec/{exec_id}",
+            get(exec::status_handler).delete(exec::delete_handler),
+        )
         .with_state(state.clone())
         .merge(receive::router(receiver))
         .layer(middleware::from_fn_with_state(state, worker_auth_middleware))
@@ -1340,7 +1351,7 @@ async fn update_handler(
             "This worker cannot update itself.".into(),
         );
     };
-    if !query.force && !state.active_tasks.lock().await.is_empty() {
+    if !query.force && (!state.active_tasks.lock().await.is_empty() || state.execs.has_running()) {
         return refuse(
             StatusCode::CONFLICT,
             "A thread is running on this worker.".into(),
@@ -1389,7 +1400,7 @@ async fn update_from_git_handler(
             "A git self-update build is already running on this worker.".into(),
         );
     };
-    if !query.force && !state.active_tasks.lock().await.is_empty() {
+    if !query.force && (!state.active_tasks.lock().await.is_empty() || state.execs.has_running()) {
         return refuse(
             StatusCode::CONFLICT,
             "A thread is running on this worker.".into(),
@@ -3200,11 +3211,14 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
     let active_tasks = state.active_tasks.clone();
     let terminals = state.terminals.clone();
     // why: a held lock means a task is starting or ending right now.
+    let awake_execs = state.execs.clone();
     let _keep_awake = crate::runtime::keep_awake::spawn_keep_awake(move || {
         active_tasks.try_lock().map_or(true, |tasks| !tasks.is_empty())
             || terminals.has_open_terminals()
+            || awake_execs.has_running()
     });
     let ws_shutdown = state.ws_shutdown.clone();
+    let execs = state.execs.clone();
     let app = build_worker_router(state);
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
@@ -3218,6 +3232,7 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
         })
         .await
         .map_err(|e| format!("Worker server error: {e}"));
+    execs.shutdown().await;
     load_handle.abort();
     proxy_handle.abort();
     res

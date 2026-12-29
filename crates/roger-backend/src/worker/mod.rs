@@ -1,6 +1,7 @@
 pub mod builds;
 pub mod cli;
 pub mod config_sync;
+pub mod exec;
 pub mod git_sync;
 pub mod github_tokens;
 pub mod launchd;
