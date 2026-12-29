@@ -1,5 +1,6 @@
 pub mod backup;
 pub mod cli;
+pub mod transfer;
 
 use crate::app::AppState;
 use crate::mcp::secrets::write_private;

@@ -319,6 +319,8 @@ pub enum ServerEvent {
     SystemComputeUpdated(ComputeSnapshot),
     #[serde(rename = "workers:updated")]
     WorkersUpdated(Vec<WorkerNodeView>),
+    #[serde(rename = "hub:transfer_updated")]
+    HubTransferUpdated(TransferStatus),
     #[serde(rename = "devices:updated")]
     DevicesUpdated(Vec<DeviceView>),
     #[serde(rename = "orchestrator:event")]
@@ -512,6 +514,7 @@ impl<'de> Deserialize<'de> for ServerEvent {
             "workers:updated" => {
                 Self::WorkersUpdated(decode::<WorkersPayload, D::Error>(payload)?.into_workers())
             }
+            "hub:transfer_updated" => Self::HubTransferUpdated(decode(payload)?),
             "devices:updated" => {
                 Self::DevicesUpdated(decode::<DevicesResponse, D::Error>(payload)?.devices)
             }

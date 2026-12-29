@@ -92,6 +92,7 @@ impl AppState {
                 self.sync_worker_alert();
             }
             ServerEvent::DevicesUpdated(devices) => self.devices = devices,
+            ServerEvent::HubTransferUpdated(_) => {}
             ServerEvent::RepoIndexUpdated(index) => self.receive_repo_index(index),
             ServerEvent::SlackThreadUpdated(thread) => self.receive_slack_thread(thread),
             ServerEvent::BrowserScreenshot(screenshot) => self.receive_screenshot(screenshot),
