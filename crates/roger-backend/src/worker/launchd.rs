@@ -178,3 +178,35 @@ pub fn uninstall_launchd_service_for(label: &str) -> Result<bool, String> {
 pub fn uninstall_launchd_service() -> Result<bool, String> {
     uninstall_launchd_service_for(LAUNCHD_LABEL)
 }
+
+/// why: booting a job out kills it, so a process removing its own service must delete the plist first.
+pub fn remove_launchd_service_by_label(label: &str) -> Result<(), String> {
+    let path = plist_path_for(label)?;
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("remove {}: {e}", path.display())),
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("launchctl")
+            .args(["bootout", &format!("{}/{label}", gui_domain())])
+            .output();
+    }
+    Ok(())
+}
+
+pub fn launchd_service_loaded(label: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("launchctl")
+            .args(["print", &format!("{}/{label}", gui_domain())])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = label;
+        false
+    }
+}
