@@ -4,11 +4,11 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 
 ## Owning Paths
 
-`crates/roger-workspace/src/{git_diff,run_targets,attachments,file_range,skills}.rs`, `crates/roger-workspace/src/cargo_seed/`
+`crates/roger-workspace/src/{git_diff,affected_tests,run_targets,attachments,file_range,skills}.rs`, `crates/roger-workspace/src/cargo_seed/`
 
 ## Core Types
 
-`CreatedWorktree`, `MergeStrategy`, `MergeWorktreeOptions`, `MergeWorktreeResult`, `MergeWorktreeError`, `MergeBlockerCode`, `MergeBlockerInfo`, `ScopedGitDiff`, `ResolvedRunTarget`, `SkillsResponse`
+`CreatedWorktree`, `MergeStrategy`, `MergeWorktreeOptions`, `MergeWorktreeResult`, `MergeWorktreeError`, `MergeBlockerCode`, `MergeBlockerInfo`, `ScopedGitDiff`, `GateRules`, `CrateGraph`, `ResolvedRunTarget`, `SkillsResponse`
 
 ## Events
 
