@@ -292,6 +292,14 @@ fn was_on(state: &AppState) -> Result<bool, String> {
     })
 }
 
+/// why: once installed the journal's triggers record every change, connected or not.
+pub(crate) fn installed_journal(state: &AppState) -> Result<Option<Arc<Journal>>, String> {
+    if !was_on(state)? {
+        return Ok(None);
+    }
+    turn_on(state).map(Some)
+}
+
 /// why: called before anything else runs; a hub always syncs, and a member keeps noting changes until it reconnects.
 pub fn resume(state: &AppState) -> Result<(), String> {
     if !state.hub_identity.hub && !was_on(state)? {
