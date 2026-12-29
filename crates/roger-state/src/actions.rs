@@ -336,6 +336,9 @@ impl AppState {
             }
             UiAction::SetCanvasMode(mode) => {
                 self.canvas_mode = mode;
+                if mode == CanvasMode::Orbit25 {
+                    self.close_opened_card();
+                }
                 let mut switched_style = false;
                 if mode == CanvasMode::Cards {
                     self.sync_task_to_selected_deck();
@@ -797,6 +800,7 @@ impl AppState {
                 None
             }
             UiAction::OpenThreadCard(task_id) => self.open_thread_card(task_id),
+            UiAction::CloseThreadCard => self.close_opened_card(),
             UiAction::StartBlockedThread(task_id) => self.start_blocked_thread(task_id),
             UiAction::ToggleMcpAddTab(mode) => {
                 self.mcp_add_mode = mode;
@@ -885,6 +889,8 @@ impl AppState {
                         self.decision_discuss_open = false;
                         self.active_input = TextInputTarget::Launcher;
                     }
+                } else if self.opened_card_shown() {
+                    return self.close_opened_card();
                 } else if self.threads_dock_view != ThreadsDockView::Recent {
                     self.threads_dock_view = ThreadsDockView::Recent;
                 } else if self.orbit_focused_planet.is_some() {

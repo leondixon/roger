@@ -9,7 +9,7 @@ use crate::features::diff::DiffState;
 use crate::features::documents::DocumentsState;
 use crate::features::inspector::OpenFile;
 use crate::logic::threads::navigation_history::NavHistory;
-use crate::{AppState, StickToBottomState};
+use crate::{AppState, OpenedCard, StickToBottomState};
 use roger_core::{
     ArtifactViewMode, ArtifactsAction, CanvasMode, CommentFilter, DesignViewport, DocMode,
     FileBackdrop, InlinePlanViewMode, InspectorTab, SearchFilter, SettingsSection, SetupStep,
@@ -88,6 +88,7 @@ struct CardsSnapshot {
     dismissed_deck_keys: Vec<String>,
     blocked_card_task_id: Option<String>,
     thread_card_task_id: Option<String>,
+    opened_card: Option<OpenedCard>,
     decision_discuss_open: bool,
     expanded_previews: HashSet<String>,
     inline_plan_view: HashMap<String, InlinePlanViewMode>,
@@ -273,6 +274,7 @@ impl AppState {
             dismissed_deck_keys: self.dismissed_deck_keys.clone(),
             blocked_card_task_id: self.blocked_card_task_id.clone(),
             thread_card_task_id: self.thread_card_task_id.clone(),
+            opened_card: self.opened_card.clone(),
             decision_discuss_open: self.decision_discuss_open,
             expanded_previews: cards_state.expanded_previews.clone(),
             inline_plan_view: cards_state.inline_plan_view.clone(),
@@ -423,6 +425,7 @@ impl AppState {
             self.dismissed_deck_keys = cards.dismissed_deck_keys;
             self.blocked_card_task_id = cards.blocked_card_task_id;
             self.thread_card_task_id = cards.thread_card_task_id;
+            self.opened_card = cards.opened_card;
             self.decision_discuss_open = cards.decision_discuss_open;
             let cards_state = &mut self.features.cards;
             cards_state.expanded_previews = cards.expanded_previews;

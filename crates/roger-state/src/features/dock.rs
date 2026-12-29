@@ -22,10 +22,9 @@ use crate::logic::threads::threads_hud::{
     select_threads_hud_state, thread_timestamp_ms, ThreadDockSection, ThreadStep,
     ThreadsHudOptions, ThreadsHudSelection,
 };
-use crate::deck::is_actively_working;
-use crate::{AppState, BackendEffect, DeckCard, DeckCardKind};
+use crate::{AppState, BackendEffect, DeckCard, DeckCardKind, OpenedCard};
 use roger_core::{
-    CanvasMode, ComposerAction, DockAction, InspectorTab, PerfDisplayStyle, PerfSample,
+    CanvasMode, ComposerAction, DockAction, PerfDisplayStyle, PerfSample,
     ThreadsDockView, UiAction, UiCommand,
 };
 use roger_protocol::{
@@ -401,6 +400,59 @@ impl AppState {
         self.open_thread_card(task_id)
     }
 
+    pub fn opened_card_shown(&self) -> bool {
+        let Some(opened) = &self.opened_card else {
+            return false;
+        };
+        self.canvas_mode == CanvasMode::Cards
+            && self
+                .deck_cards()
+                .get(self.selected_deck_index)
+                .is_some_and(|card| card.task_ids().any(|id| id == opened.task_id))
+    }
+
+    pub(crate) fn close_opened_card(&mut self) -> Option<BackendEffect> {
+        let opened = self.opened_card.take()?;
+        if self.thread_card_task_id.as_deref() == Some(opened.task_id.as_str()) {
+            self.thread_card_task_id = None;
+        }
+        if self.blocked_card_task_id.as_deref() == Some(opened.task_id.as_str()) {
+            self.blocked_card_task_id = None;
+        }
+        self.plan_step = 0;
+        self.close_card_menus();
+        let cards = self.deck_cards();
+        if let Some(index) = cards
+            .iter()
+            .position(|card| Some(&card.id) == opened.from_card.as_ref())
+        {
+            self.selected_deck_index = index;
+        }
+        self.keep_viewed_card();
+        self.sync_task_to_selected_deck();
+        if opened.from_canvas == self.canvas_mode {
+            return None;
+        }
+        self.apply_action_inner(UiAction::SetCanvasMode(opened.from_canvas))
+    }
+
+    fn remember_opened_card(&mut self, task_id: &str) {
+        let (from_canvas, from_card) = match self.opened_card.take() {
+            Some(opened) => (opened.from_canvas, opened.from_card),
+            None => (
+                self.canvas_mode,
+                self.deck_cards()
+                    .get(self.selected_deck_index)
+                    .map(|card| card.id.clone()),
+            ),
+        };
+        self.opened_card = Some(OpenedCard {
+            task_id: task_id.to_string(),
+            from_canvas,
+            from_card,
+        });
+    }
+
     pub(crate) fn open_thread_card(&mut self, task_id: String) -> Option<BackendEffect> {
         self.paused_card_task_id = None;
         if self.thread_card_task_id.as_deref() == Some(task_id.as_str())
@@ -410,37 +462,25 @@ impl AppState {
         }
         let task = self.task_by_id(&task_id)?;
         let blocked = is_thread_blocked(task);
-        let working = is_actively_working(task);
-        if let Some(index) = self
-            .deck_cards()
-            .iter()
-            .position(|card| card.task_ids().any(|id| id == task_id))
-        {
-            if self.inspector_open() {
-                self.apply_action_inner(UiAction::CloseInspector);
-            }
-            self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
-            return self.apply_action_inner(UiAction::SelectDeckIndex(index));
-        }
-        if blocked {
-            if self.inspector_open() {
-                self.apply_action_inner(UiAction::CloseInspector);
-            }
-            self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
-            return self.apply_action_inner(UiAction::OpenBlockedCard(task_id));
-        }
-        if working {
-            return self.apply_action_inner(UiAction::OpenInspector {
-                task_id,
-                tab: InspectorTab::Activity,
-            });
-        }
         if self.inspector_open() {
             self.apply_action_inner(UiAction::CloseInspector);
         }
         if self.opens_paused_card(&task_id) {
             self.paused_card_task_id = Some(task_id);
             return None;
+        }
+        self.remember_opened_card(&task_id);
+        if let Some(index) = self
+            .deck_cards()
+            .iter()
+            .position(|card| card.task_ids().any(|id| id == task_id))
+        {
+            self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
+            return self.apply_action_inner(UiAction::SelectDeckIndex(index));
+        }
+        if blocked {
+            self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
+            return self.apply_action_inner(UiAction::OpenBlockedCard(task_id));
         }
         self.thread_card_task_id = Some(task_id.clone());
         self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
