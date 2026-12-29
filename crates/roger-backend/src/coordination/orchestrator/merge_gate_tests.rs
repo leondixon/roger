@@ -44,7 +44,16 @@ fn manifest(name: &str, dependencies: &str) -> String {
     format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{dependencies}\n")
 }
 
+// why: the gate drops the inherited build slot, so its cargo would queue in the machine's
+// real pool behind the very test run that started it.
+fn leave_the_real_build_queue() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::env::split_paths(&path).filter(|dir| !dir.ends_with("build-slots/bin"));
+    std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+}
+
 async fn gated(rules: &str) -> Fixture {
+    leave_the_real_build_queue();
     let f = fixture().await;
     write(
         &f.repo,
