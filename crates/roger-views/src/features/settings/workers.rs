@@ -879,7 +879,7 @@ fn hub(view: &View<'_>) -> Element {
         .child(fill(0.0).child(paragraph(&status_text, 12.0, text_color, 1.4)));
 
     let busy = hub.busy.is_some();
-    let test_btn = if demo || busy {
+    let test_btn = if demo || busy || state.hub_transfer_locked() {
         view.disabled_button_sized(
             "hub-test",
             if hub.busy == Some(HubBusy::Testing) {
@@ -909,6 +909,7 @@ fn hub(view: &View<'_>) -> Element {
     });
     let connect_disabled = demo
         || busy
+        || state.hub_transfer_locked()
         || (hub.connected
             && matches!(hub.status, HubStatus::Connected { .. })
             && sync_healthy
@@ -1020,7 +1021,7 @@ fn hub(view: &View<'_>) -> Element {
             );
         }
     }
-    card.child(actions)
+    card.child(actions).children(super::transfer::section(view))
 }
 
 fn pair(view: &View<'_>) -> Element {
@@ -1092,14 +1093,24 @@ fn pair(view: &View<'_>) -> Element {
         auto_sync,
         SettingsAction::SetPairAutoSync(!auto_sync),
     ))
-    .child(row(0.0).child(fill(0.0)).child(view.submit_button_icon(
-        "worker-pair",
-        "Pair worker",
-        "Pairing…",
-        Some(IconKind::Plus),
-        pairing,
-        SettingsAction::PairWorker,
-    )))
+    .child(row(0.0).child(fill(0.0)).child(if view.state.hub_transfer_locked() {
+        view.disabled_button_sized(
+            "worker-pair",
+            "Pair worker",
+            ButtonVariant::Primary,
+            BtnSize::Md,
+            false,
+        )
+    } else {
+        view.submit_button_icon(
+            "worker-pair",
+            "Pair worker",
+            "Pairing…",
+            Some(IconKind::Plus),
+            pairing,
+            SettingsAction::PairWorker,
+        )
+    }))
 }
 
 fn install(view: &View<'_>) -> Element {
@@ -1147,12 +1158,24 @@ fn busy_button(
     command: WorkerCommand,
     in_card: bool,
 ) -> Element {
-    if view.state.is_loading(command.clone()) {
+    let held = command.is_locked_by_transfer(view.state);
+    if held || view.state.is_loading(command.clone()) {
         view.disabled_button_sized(id, text, ButtonVariant::Secondary, BtnSize::Sm, in_card)
     } else if in_card {
         view.card_button(id, text, ButtonVariant::Secondary, Some(icon), run(command))
     } else {
         view.button(id, text, ButtonVariant::Secondary, Some(icon), run(command))
+    }
+}
+
+trait TransferLock {
+    fn is_locked_by_transfer(&self, state: &AppState) -> bool;
+}
+
+impl TransferLock for WorkerCommand {
+    /// why: refreshing only reads; everything else would change a worker while it is being moved.
+    fn is_locked_by_transfer(&self, state: &AppState) -> bool {
+        !matches!(self, WorkerCommand::List {}) && state.hub_transfer_locked()
     }
 }
 
@@ -1342,7 +1365,7 @@ fn upgrade_button(view: &View<'_>, node_id: &str, id: &str, text: &str) -> Eleme
         .workers
         .iter()
         .any(|worker| worker.id == node_id && is_busy(view.state, worker));
-    if !busy {
+    if !busy || command.is_locked_by_transfer(view.state) {
         return busy_button(view, id, text, IconKind::Refresh, command, true);
     }
     view.card_button(
@@ -1895,7 +1918,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         .child(toggle);
     let key = format!("worker:{id}");
     let mut remove = Vec::new();
-    if !view.confirming(&key) {
+    if !view.confirming(&key) && !view.state.hub_transfer_locked() {
         remove.push(view.danger_icon_button(
             &format!("worker-delete-{id}"),
             &format!("Remove worker {}", worker.name),
@@ -1929,7 +1952,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             .with_test_id(format!("worker-terminal-unsupported-{id}")),
         );
     }
-    if view.confirming(&key) {
+    if view.confirming(&key) && !view.state.hub_transfer_locked() {
         card = card.child(view.confirm_bar(
             &format!("worker-confirm-{id}"),
             &format!(
@@ -2107,13 +2130,22 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         },
     };
     let switch = format!("worker-autosync-{id}");
+    let mut auto_sync_switch =
+        view.switch_small(&switch, auto_sync, worker.auto_sync_configs, run(update));
+    if view.state.hub_transfer_locked() {
+        auto_sync_switch.action = None;
+        auto_sync_switch = auto_sync_switch
+            .with_disabled(true)
+            .with_focusable(false)
+            .with_effects(0.5, 0.0, 0.0);
+    }
     card.child(divider(tokens))
         .child(thread_limit_row)
         .child(divider(tokens))
         .child(view.setting_custom(
             auto_sync,
             "Send this Mac's Roger build, MCP servers and agent config automatically. A new build waits until no thread is running there.",
-            view.switch_small(&switch, auto_sync, worker.auto_sync_configs, run(update)),
+            auto_sync_switch,
             true,
         ))
 }
