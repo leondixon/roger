@@ -4,7 +4,7 @@ Part of [Coordination](../domain.md). Global maps: [domain.md](../../../domain.m
 
 ## Owning Paths
 
-`orchestrator/{spawn,runner,task_lifecycle,settle,merging,merge_gate,restart_resume,sleep,worktree_gc,test_runner,origin_sync,outcome_text,status_refs,workspace_files}.rs`, `work.rs`
+`orchestrator/{spawn,runner,task_lifecycle,settle,merging,merge_gate,remote_exec,restart_resume,sleep,worktree_gc,test_runner,origin_sync,outcome_text,status_refs,workspace_files}.rs`, `work.rs`
 
 ## Core Types
 
