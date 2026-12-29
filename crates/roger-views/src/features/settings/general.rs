@@ -1,11 +1,11 @@
-use super::widgets::{column, fill, row, Segment, View};
+use super::widgets::{column, fill, row, wrapping_row, Segment, View};
 use super::Section;
 use roger_core::{
     AccentName, AppUpdateState, Border, CanvasStyle, Color, CursorKind, Edges, FontWeight,
     NativeAction, QuickEntryStatus, RecordTarget, Role, SettingsAction, SetupStep, ThemeMode,
     UiAction,
 };
-use roger_kit::{divider, label, spacer, ButtonVariant};
+use roger_kit::{divider, label, split_wrapping_row, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_state::logic::integrations::shortcuts::format_accelerator;
 use serde_json::json;
@@ -176,7 +176,7 @@ pub(super) fn build(view: &View<'_>) -> Section {
 }
 
 fn setup_and_updates(view: &View<'_>) -> Element {
-    let mut buttons = row(8.0);
+    let mut buttons = wrapping_row(8.0);
     let update = view.state.native.app_update.as_ref();
     if let Some(update) = update.filter(|update| update.enabled) {
         let id = "settings-check-updates";
@@ -207,7 +207,13 @@ fn quick_entry(view: &View<'_>) -> Element {
         .child(view.title(entry.label))
         .child(view.detail(entry.description));
     let mut head = row(16.0)
-        .with_style(LayoutStyle::row().w_full().gap(16.0).align(Align::Center))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(16.0)
+                .align(Align::Center)
+                .min_w(0.0),
+        )
         .child(text);
     let wrap = column(16.0).with_style(
         LayoutStyle::column()
@@ -241,17 +247,15 @@ fn shortcut_row(view: &View<'_>, status: &QuickEntryStatus) -> Element {
     let tokens = view.tokens;
     let draft = &view.state.features.settings.draft;
     let shown = format_accelerator(&status.shortcut, cfg!(target_os = "macos"));
-    let mut controls = row(8.0)
-        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
-        .child(label(
-            "Shortcut",
-            12.0,
-            FontWeight::Regular,
-            tokens.text_secondary,
-        ));
+    let mut left = wrapping_row(8.0).child(label(
+        "Shortcut",
+        12.0,
+        FontWeight::Regular,
+        tokens.text_secondary,
+    ));
     let record = SettingsAction::Record(RecordTarget::QuickEntry);
-    controls = if draft.recording == Some(RecordTarget::QuickEntry) {
-        controls.child(
+    left = if draft.recording == Some(RecordTarget::QuickEntry) {
+        left.child(
             row(8.0)
                 .with_role(Role::Button)
                 .with_test_id(CHANGE)
@@ -262,6 +266,8 @@ fn shortcut_row(view: &View<'_>, status: &QuickEntryStatus) -> Element {
                         .padding(Edges::xy(10.0, 0.0))
                         .gap(8.0)
                         .align(Align::Center)
+                        .min_w(0.0)
+                        .max_w_full()
                         .shrink(0.0),
                 )
                 .with_background(tokens.accent_soft)
@@ -271,12 +277,15 @@ fn shortcut_row(view: &View<'_>, status: &QuickEntryStatus) -> Element {
                 .with_focusable(true)
                 .with_cursor(CursorKind::Pointer)
                 .capture_keys()
-                .child(label(
-                    "Press new shortcut…",
-                    12.0,
-                    FontWeight::Regular,
-                    tokens.text_strong,
-                ))
+                .child(
+                    label(
+                        "Press new shortcut…",
+                        12.0,
+                        FontWeight::Regular,
+                        tokens.text_strong,
+                    )
+                    .ellipsis(),
+                )
                 .child(
                     row(4.0)
                         .child(view.kbd("Esc", true))
@@ -284,20 +293,22 @@ fn shortcut_row(view: &View<'_>, status: &QuickEntryStatus) -> Element {
                 ),
         )
     } else {
-        controls
+        left
             .child(view.kbd(&shown, false).with_label(format!("Shortcut {shown}")))
             .child(
                 view.button(CHANGE, "Change", ButtonVariant::Ghost, None, record)
                     .with_label("Change quick-entry shortcut"),
             )
     };
-    controls.child(spacer()).child(view.button(
-        "quick-entry-open",
-        "Open now",
-        ButtonVariant::Secondary,
-        None,
-        UiAction::ToggleQuickEntry,
-    ))
+    split_wrapping_row(8.0)
+        .child(left)
+        .child(view.button(
+            "quick-entry-open",
+            "Open now",
+            ButtonVariant::Secondary,
+            None,
+            UiAction::ToggleQuickEntry,
+        ))
 }
 
 fn note(view: &View<'_>, status: &QuickEntryStatus) -> Option<Element> {

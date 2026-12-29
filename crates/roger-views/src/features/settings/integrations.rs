@@ -1,8 +1,8 @@
-use super::widgets::{column, fill, row, BtnSize, Field, View};
+use super::widgets::{column, fill, row, wrapping_row, BtnSize, Field, View};
 use super::{run, Section};
 use roger_core::{IconKind, Secrecy, SettingsAction, UiAction};
-use roger_kit::{ButtonVariant, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_kit::{split_wrapping_row, ButtonVariant, Tone};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{SettingsCommand, SlackStatus, SlackTokenKind};
 use roger_state::features::settings::field;
 
@@ -18,7 +18,15 @@ fn credential(view: &View<'_>, entry: &str, id: &str, placeholder: &str) -> Elem
     };
     let verb = if shown { "Hide" } else { "Show" };
     let control = row(6.0)
-        .with_style(LayoutStyle::row().gap(6.0).w(276.0).align(Align::Center).shrink(0.0))
+        .with_style(
+            LayoutStyle::row()
+                .gap(6.0)
+                .w(276.0)
+                .min_w(0.0)
+                .max_w_full()
+                .align(Align::Center)
+                .shrink(0.0),
+        )
         .child(
             view.field(
                 Field::new(id, info.label, placeholder)
@@ -126,27 +134,43 @@ fn service(
         .status_badge(tone, label)
         .with_test_id(format!("integration-{id}-status"))
         .with_label(label);
-    let line = row(16.0)
+    let title_row = row(6.0)
+        .with_style(
+            LayoutStyle::row()
+                .gap(6.0)
+                .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
+                .shrink(0.0),
+        )
+        .child(Element::icon(IconKind::Plug, view.tokens.text_strong, 12.0))
+        .child(view.title(name));
+    let info = column(2.0)
+        .with_style(
+            LayoutStyle::column()
+                .gap(2.0)
+                .min_w(0.0)
+                .max_w_full()
+                .shrink(1.0),
+        )
+        .child(title_row)
+        .child(view.detail(description));
+    let line = split_wrapping_row(12.0)
         .with_test_id(format!("integration-{id}"))
         .with_label(name)
         .with_style(
             LayoutStyle::row()
                 .w_full()
                 .py(10.0)
-                .gap(16.0)
+                .gap(12.0)
                 .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .wrapping()
+                .min_w(0.0)
                 .shrink(0.0),
         )
-        .child(
-            fill(2.0)
-                .child(
-                    row(6.0)
-                        .child(Element::icon(IconKind::Plug, view.tokens.text_strong, 12.0))
-                        .child(view.title(name)),
-                )
-                .child(view.detail(description)),
-        )
-        .child(row(8.0).child(badge).children(action));
+        .child(info)
+        .child(wrapping_row(8.0).child(badge).children(action));
     match extra {
         Some(extra) => column(6.0).child(line).child(extra),
         None => line,
@@ -354,6 +378,8 @@ fn bitwarden_vault(view: &View<'_>) -> Element {
                 LayoutStyle::row()
                     .gap(6.0)
                     .w(276.0)
+                    .min_w(0.0)
+                    .max_w_full()
                     .align(Align::Center)
                     .shrink(0.0),
             )
@@ -381,6 +407,8 @@ fn bitwarden_vault(view: &View<'_>) -> Element {
                 LayoutStyle::row()
                     .gap(6.0)
                     .w(276.0)
+                    .min_w(0.0)
+                    .max_w_full()
                     .align(Align::Center)
                     .shrink(0.0),
             )
@@ -455,11 +483,9 @@ fn bitwarden_vault(view: &View<'_>) -> Element {
     };
 
     card.child(
-        row(8.0)
+        split_wrapping_row(8.0)
             .child(clear_btn)
-            .child(fill(0.0))
-            .child(test_btn)
-            .child(save_btn),
+            .child(wrapping_row(8.0).child(test_btn).child(save_btn)),
     )
 }
 

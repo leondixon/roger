@@ -1,11 +1,11 @@
 use super::presets::{self, Tiers};
-use super::widgets::{column, fill, row, BtnSize, Field, Segment, View};
+use super::widgets::{column, fill, row, wrapping_row, BtnSize, Field, Segment, View};
 use super::{run, Section};
 use roger_core::{
     Border, Color, Edges, FallbackProfile, FontWeight, IconKind, Role, Secrecy, SettingsAction,
     SetupStep, ThemeMode, UiAction,
 };
-use roger_kit::{divider, label, spacer, ButtonVariant, MenuItem, Tone};
+use roger_kit::{divider, label, split_wrapping_row, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
     AntigravityUsageResponse, IntegrationCheck, OrchRoutingFeedback, SettingsCommand, TaskCommand,
@@ -130,29 +130,54 @@ fn usage_box(view: &View<'_>, provider: &Provider) -> Option<Element> {
         )
         .child(
             row(8.0)
-                .child(fill(0.0).child(label(
-                    provider.quota_title,
-                    12.0,
-                    FontWeight::Medium,
-                    view.tokens.text_secondary,
-                )))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .shrink(0.0),
+                )
+                .child(fill(0.0).child(
+                    label(
+                        provider.quota_title,
+                        12.0,
+                        FontWeight::Medium,
+                        view.tokens.text_secondary,
+                    )
+                    .ellipsis(),
+                ))
                 .child(button),
         );
     for bucket in usage.groups.iter().flat_map(|group| &group.buckets) {
         quota = quota.child(
             row(8.0)
-                .child(fill(0.0).child(label(
-                    &bucket.name,
-                    12.0,
-                    FontWeight::Regular,
-                    view.tokens.text_primary,
-                )))
-                .child(label(
-                    format!("{}% left", bucket.remaining_pct.round()),
-                    12.0,
-                    FontWeight::Regular,
-                    view.tokens.text_primary,
-                )),
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .shrink(0.0),
+                )
+                .child(fill(0.0).child(
+                    label(
+                        &bucket.name,
+                        12.0,
+                        FontWeight::Regular,
+                        view.tokens.text_primary,
+                    )
+                    .ellipsis(),
+                ))
+                .child(
+                    label(
+                        format!("{}% left", bucket.remaining_pct.round()),
+                        12.0,
+                        FontWeight::Regular,
+                        view.tokens.text_primary,
+                    )
+                    .with_style(LayoutStyle::default().shrink(0.0)),
+                ),
         );
     }
     Some(
@@ -204,7 +229,8 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
             FontWeight::SemiBold,
             1.45,
             view.tokens.text_strong,
-        ),
+        )
+        .ellipsis(),
         vec![badge],
         vec![button],
     );
@@ -224,7 +250,13 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
             (" from your PATH.", false),
         ]),
         row(0.0)
-            .with_style(LayoutStyle::row().w(240.0).shrink(0.0))
+            .with_style(
+                LayoutStyle::row()
+                    .w(240.0)
+                    .min_w(0.0)
+                    .max_w_full()
+                    .shrink(0.0),
+            )
             .child(
                 view.field(
                     Field::new(provider.path_field, "CLI path", provider.agent)
@@ -508,29 +540,33 @@ fn orchestration(view: &View<'_>) -> Element {
     }
 
     let profile = data.draft.profile;
-    let mut bar = row(8.0)
+    let mut bar = split_wrapping_row(8.0)
         .with_style(
             LayoutStyle::row()
                 .w_full()
                 .padding(Edges::new(10.0, 0.0, 0.0, 0.0))
                 .gap(8.0)
                 .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .wrapping()
+                .min_w(0.0)
                 .shrink(0.0),
         )
-        .child(profile_tabs(view, profile))
-        .child(spacer());
+        .child(profile_tabs(view, profile));
     let (_, choices) = state.profile_tiers(profile);
     if profile != FallbackProfile::All && choices.is_some() {
         if state.fallback_customized(profile) {
-            bar = bar
-                .child(view.badge("Customized", Tone::Accent))
-                .child(view.button_xs(
-                    "orch-reset-fallback",
-                    "Reset to smart defaults",
-                    ButtonVariant::Ghost,
-                    None,
-                    SettingsAction::ResetFallback(profile),
-                ));
+            bar = bar.child(
+                wrapping_row(6.0)
+                    .child(view.badge("Customized", Tone::Accent))
+                    .child(view.button_xs(
+                        "orch-reset-fallback",
+                        "Reset to smart defaults",
+                        ButtonVariant::Ghost,
+                        None,
+                        SettingsAction::ResetFallback(profile),
+                    )),
+            );
         } else {
             bar = bar.child(view.badge("Smart defaults", Tone::Muted));
         }
@@ -616,6 +652,7 @@ fn work_type_index(view: &View<'_>) -> Element {
                         .padding(Edges::xy(10.0, 7.0))
                         .gap(8.0)
                         .align(Align::Start)
+                        .min_w(0.0)
                         .shrink(0.0),
                 )
                 .with_background(slot_bg(tokens))
@@ -747,7 +784,7 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
         .clone()
         .unwrap_or_else(|| to.clone());
     let mut route_label = format!("{from} → {to}");
-    let mut route_row = row(5.0)
+    let mut route_row = wrapping_row(5.0)
         .child(
             crate::features::routing_badge::classification_badge(
                 &from_parts,
@@ -767,12 +804,15 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
         );
     if let Some(project) = item.project_name.as_deref().filter(|p| !p.is_empty()) {
         route_label = format!("{route_label} · {project}");
-        route_row = route_row.child(label(
-            format!("· {project}"),
-            10.0,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+        route_row = route_row.child(
+            label(
+                format!("· {project}"),
+                10.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .ellipsis(),
+        );
     }
     let age = format_relative_time(
         &item.created_at,
@@ -781,12 +821,15 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
     );
     if !age.is_empty() {
         route_label = format!("{route_label} · {age}");
-        route_row = route_row.child(label(
-            format!("· {age}"),
-            10.0,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+        route_row = route_row.child(
+            label(
+                format!("· {age}"),
+                10.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .ellipsis(),
+        );
     }
     let prompt = if item.prompt_snippet.is_empty() {
         &item.task_title
@@ -827,6 +870,7 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
                 .padding(Edges::xy(11.0, 9.0))
                 .gap(10.0)
                 .align(Align::Start)
+                .min_w(0.0)
                 .shrink(0.0),
         )
         .with_background(slot_bg(tokens))
@@ -865,17 +909,30 @@ fn refinements(view: &View<'_>) -> Element {
             FontWeight::SemiBold,
             tokens.text_muted,
         ));
-    let mut head = row(6.0)
-        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center).shrink(0.0))
+    let head_left = wrapping_row(6.0)
         .child(Element::icon(IconKind::Flag, tokens.spark, 13.0))
-        .child(label(
-            "Routing refinements",
-            12.0,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
-        .child(count_pill)
-        .child(spacer());
+        .child(
+            label(
+                "Routing refinements",
+                12.0,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            )
+            .ellipsis(),
+        )
+        .child(count_pill);
+    let mut head = split_wrapping_row(6.0)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(6.0)
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .wrapping()
+                .min_w(0.0)
+                .shrink(0.0),
+        )
+        .child(head_left);
     if !items.is_empty() {
         let clearing = view.state.is_loading(TaskCommand::ClearRoutingFeedback {});
         if view.confirming("clear-refinements") {
@@ -889,28 +946,32 @@ fn refinements(view: &View<'_>) -> Element {
             if clearing {
                 confirm_btn = confirm_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
             }
-            head = head
-                .child(
-                    view.button_xs(
-                        "refinements-clear-cancel",
-                        "Cancel",
-                        ButtonVariant::Ghost,
-                        None,
-                        SettingsAction::Confirm(None),
+            head = head.child(
+                wrapping_row(6.0)
+                    .child(
+                        view.button_xs(
+                            "refinements-clear-cancel",
+                            "Cancel",
+                            ButtonVariant::Ghost,
+                            None,
+                            SettingsAction::Confirm(None),
+                        )
+                        .with_disabled(clearing),
                     )
-                    .with_disabled(clearing),
-                )
-                .child(confirm_btn);
+                    .child(confirm_btn),
+            );
         } else {
             head = head.child(
-                view.button_xs(
-                    "refinements-clear",
-                    "Clear all",
-                    ButtonVariant::Ghost,
-                    None,
-                    SettingsAction::Confirm(Some("clear-refinements".to_string())),
-                )
-                .with_disabled(clearing),
+                wrapping_row(6.0).child(
+                    view.button_xs(
+                        "refinements-clear",
+                        "Clear all",
+                        ButtonVariant::Ghost,
+                        None,
+                        SettingsAction::Confirm(Some("clear-refinements".to_string())),
+                    )
+                    .with_disabled(clearing),
+                ),
             );
         }
     }
