@@ -979,6 +979,34 @@ fn offline_catching_up_returned_and_failed_workers_read_differently() {
 }
 
 #[test]
+fn hub_transfer_preselects_the_machine_with_no_project_work() {
+    for (workers, expected) in [
+        (vec![("Mac mini", false), ("raspberry-pi", false), ("shed", true)], "shed"),
+        (vec![("Mac mini", false), ("raspberry-pi", false)], "raspberry-pi"),
+        (vec![("studio", false), ("Mac mini", false)], "Mac mini"),
+        (vec![("studio", false), ("laptop", false)], "studio"),
+    ] {
+        let mut state = seeded();
+        state.workers = workers
+            .into_iter()
+            .map(|(name, no_project_work)| WorkerNodeView {
+                id: name.into(),
+                name: name.into(),
+                no_project_work,
+                ..Default::default()
+            })
+            .collect();
+        open_at(&mut state, SettingsSection::Workers);
+        let mut app = harness(state);
+        app.set_viewport(Size::new(1280.0, 2400.0));
+        run(
+            &mut app,
+            json!([{ "op": "assert_node", "test_id": "hub-transfer", "label_contains": format!("Transfer hub to {expected}") }]),
+        );
+    }
+}
+
+#[test]
 fn worker_alert_minimizes_to_left_tray_and_reopens() {
     let mut state = seeded();
     state.workers = vec![WorkerNodeView {
