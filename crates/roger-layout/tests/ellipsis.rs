@@ -168,3 +168,88 @@ fn max_lines_wraps_up_to_limit_and_truncates_excess_with_ellipsis() {
         .expect("short painted text");
     assert_eq!(short_painted, short);
 }
+
+#[test]
+fn wrapping_split_row_wraps_badges_and_truncates_oversized_names_inside_narrow_card() {
+    let engine = FontEngine::new();
+    let badge = |id: &str, text: &str| {
+        Element::row(Role::Badge)
+            .with_test_id(id)
+            .with_style(
+                LayoutStyle::row()
+                    .px(5.0)
+                    .py(1.0)
+                    .shrink(0.0)
+                    .min_w(0.0)
+                    .max_w_full(),
+            )
+            .child(Element::text(text, style()).ellipsis())
+    };
+    let build_card = |name: &str| {
+        let left = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .gap(5.0)
+                    .align(roger_layout::Align::Center)
+                    .wrapping()
+                    .min_w(0.0)
+                    .max_w_full(),
+            )
+            .child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .gap(5.0)
+                            .align(roger_layout::Align::Center)
+                            .min_w(0.0)
+                            .max_w_full(),
+                    )
+                    .child(
+                        Element::container(Role::Region)
+                            .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0)),
+                    )
+                    .child(Element::text(name, style()).ellipsis().with_test_id("name")),
+            )
+            .child(badge("stage", "Open"))
+            .child(badge("outdated", "Outdated"));
+
+        let head = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(5.0)
+                    .align(roger_layout::Align::Center)
+                    .justify(roger_layout::Justify::SpaceBetween)
+                    .wrapping()
+                    .min_w(0.0),
+            )
+            .child(left)
+            .child(
+                Element::text("5 running · 1 paused", style())
+                    .ellipsis()
+                    .with_test_id("counts")
+                    .with_style(LayoutStyle::default().shrink(0.0).max_w_full()),
+            );
+
+        Element::column(Role::Window)
+            .with_test_id("card")
+            .with_style(LayoutStyle::column().w(234.0))
+            .child(head)
+    };
+
+    for worker_name in [
+        "omarchy",
+        "production-linux-build-worker-us-west-2-very-long-hostname",
+    ] {
+        let frame = compute_frame(&build_card(worker_name), Size::new(234.0, 200.0), &engine);
+        let card = frame.ui_tree.find_by_test_id("card").expect("card").bounds;
+        for id in ["name", "stage", "outdated", "counts"] {
+            let bounds = frame.ui_tree.find_by_test_id(id).expect(id).bounds;
+            assert!(
+                bounds.x >= card.x - 0.5 && bounds.x + bounds.width <= card.x + card.width + 0.5,
+                "worker={worker_name:?} {id} {bounds:?} overflows card {card:?}"
+            );
+        }
+    }
+}
+

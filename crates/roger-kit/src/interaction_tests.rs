@@ -2069,3 +2069,66 @@ fn clicking_non_focusable_area_blurs_text_and_terminal_while_keeping_draft_and_a
     d.click("chrome");
     assert_eq!(d.focused(), None);
 }
+
+#[test]
+fn menu_row_truncates_long_labels_within_max_width() {
+    fn view(_app: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
+        let items = vec![MenuItem::new(
+            "long-item",
+            "crates/roger-views/src/features/cards/very_deeply_nested_implementation_module_with_long_name.rs",
+            UiAction::NoOp,
+        )
+        .badge("Modified")
+        .plain_hint("+128 -44")];
+        let mut r = root().child(
+            Element::row(Role::Button)
+                .with_test_id("trigger")
+                .with_style(LayoutStyle::row().w(100.0).h(28.0))
+                .with_action(UiAction::Ui(UiCommand::OpenPopover {
+                    id: "m".into(),
+                    anchor: AnchorTo::Node("trigger".into()),
+                })),
+        );
+        if let Some(layer) = menu(ui, "m", Placement::default(), items, tokens) {
+            r = r.child(layer);
+        }
+        r
+    }
+    let mut d = Driver::new(App::default(), view);
+    d.click("trigger");
+    let menu_node = d
+        .frame
+        .ui_tree
+        .nodes
+        .iter()
+        .find(|n| n.role == Role::Menu)
+        .expect("menu");
+    assert!(
+        menu_node.bounds.width <= 361.0,
+        "menu {:?} exceeded 360px",
+        menu_node.bounds
+    );
+    let row = d
+        .frame
+        .ui_tree
+        .find_by_test_id("long-item")
+        .expect("long-item");
+    assert!(
+        row.bounds.x >= menu_node.bounds.x - 1.0
+            && row.bounds.x + row.bounds.width <= menu_node.bounds.x + menu_node.bounds.width + 1.0,
+        "row {:?} overflows menu {:?}",
+        row.bounds,
+        menu_node.bounds
+    );
+    let badge = d
+        .frame
+        .ui_tree
+        .find_by_test_id("long-item-badge")
+        .expect("badge");
+    assert!(
+        badge.bounds.x + badge.bounds.width <= row.bounds.x + row.bounds.width + 1.0,
+        "badge {:?} overflows row {:?}",
+        badge.bounds,
+        row.bounds
+    );
+}

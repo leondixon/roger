@@ -1,6 +1,6 @@
 //! why: call [`modal`] every frame, open or not, so the closing animation can play.
 
-use crate::{button, label, spacer, ButtonVariant, Interaction};
+use crate::{button, label, split_wrapping_row, wrapping_row, ButtonVariant, Interaction};
 use roger_core::{
     AnchorTo, Color, Ease, Edges, FontWeight, LayerKind, ResolvedTokens, Role, UiAction, UiCommand,
 };
@@ -118,29 +118,37 @@ pub fn discard_bar(
                     .with_background(danger_border),
             )
             .child(
-                Element::row(Role::Region)
+                split_wrapping_row(8.0)
                     .with_style(
                         LayoutStyle::row()
                             .w_full()
+                            .min_w(0.0)
                             .padding(Edges::xy(18.0, 12.0))
                             .gap(8.0)
                             .align(Align::Center)
+                            .justify(Justify::SpaceBetween)
+                            .wrapping()
                             .shrink(0.0),
                     )
-                    .child(label(
-                        "Discard unsaved changes?",
-                        tokens.size_base,
-                        FontWeight::Medium,
-                        tokens.text_primary,
-                    ))
-                    .child(spacer())
-                    .child(btn(
-                        &keep_id,
-                        "Keep editing",
-                        ButtonVariant::Secondary,
-                        keep,
-                    ))
-                    .child(btn(&discard_btn, "Discard", ButtonVariant::Danger, discard)),
+                    .child(
+                        label(
+                            "Discard unsaved changes?",
+                            tokens.size_base,
+                            FontWeight::Medium,
+                            tokens.text_primary,
+                        )
+                        .ellipsis(),
+                    )
+                    .child(
+                        wrapping_row(8.0)
+                            .child(btn(
+                                &keep_id,
+                                "Keep editing",
+                                ButtonVariant::Secondary,
+                                keep,
+                            ))
+                            .child(btn(&discard_btn, "Discard", ButtonVariant::Danger, discard)),
+                    ),
             ),
     )
 }
