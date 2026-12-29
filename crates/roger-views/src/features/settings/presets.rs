@@ -1,4 +1,4 @@
-use super::widgets::{column, fill, mix, row, tone_soft_bg, BtnSize, Field, View};
+use super::widgets::{column, fill, mix, row, tone_soft_bg, wrapping_row, BtnSize, Field, View};
 use roger_core::{
     AnchorTo, Border, Color, CursorKind, Edges, FontWeight, IconKind, Role, SettingsAction,
     SetupStep, TierPick, UiAction, UiCommand,
@@ -196,7 +196,7 @@ impl Tiers<'_> {
             let control = if picker.efforts.is_empty() {
                 self.menu(view, tier, Part::Model, copy.label, &picker, 240.0)
             } else {
-                row(6.0)
+                wrapping_row(6.0)
                     .child(self.menu(view, tier, Part::Model, copy.label, &picker, 174.0))
                     .child(self.menu(
                         view,
@@ -225,7 +225,7 @@ impl Tiers<'_> {
     pub fn picks(&self, view: &View<'_>, tier: TierId, name: &str) -> Element {
         let choice = tier.choice(self.choices);
         let picker = build_tier_picker(tier, choice, self.catalog);
-        let mut pair = row(6.0).child(self.menu(
+        let mut pair = wrapping_row(6.0).child(self.menu(
             view,
             tier,
             Part::Model,
@@ -333,6 +333,7 @@ pub(crate) fn picker_w(
         .with_style(
             LayoutStyle::row()
                 .w(width)
+                .max_w_full()
                 .h(30.0)
                 .padding(Edges::new(0.0, 8.0, 0.0, 10.0))
                 .gap(8.0)
@@ -361,7 +362,15 @@ pub(crate) fn picker_w(
         tokens,
         || panel(view, id, presets, matched, modified, apply),
     );
-    column(0.0).child(trigger).children(panel)
+    column(0.0)
+        .with_style(
+            LayoutStyle::column()
+                .min_w(0.0)
+                .max_w_full()
+                .shrink(0.0),
+        )
+        .child(trigger)
+        .children(panel)
 }
 
 fn panel(
@@ -386,7 +395,7 @@ fn panel(
                     .with_letter_spacing_em(0.03),
             )
     };
-    let option = |preset: &ResolvedPreset| {
+    let option = |preset: &ResolvedPreset, full_width: bool| {
         let option_id = format!("{id}-option-{}", preset.id);
         let chosen = matched.is_some_and(|m| m.id == preset.id);
         let tick = if chosen {
@@ -394,18 +403,28 @@ fn panel(
         } else {
             Color::TRANSPARENT
         };
+        let style = if full_width {
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::new(6.0, 8.0, 6.0, 4.0))
+                .gap(6.0)
+                .min_w(0.0)
+                .align(Align::Start)
+                .shrink(0.0)
+        } else {
+            LayoutStyle::row()
+                .padding(Edges::new(6.0, 8.0, 6.0, 4.0))
+                .gap(6.0)
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .align(Align::Start)
+        };
         let mut option = row(6.0)
             .with_role(Role::MenuItem)
             .with_test_id(option_id.clone())
             .with_label(preset.name.clone())
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .padding(Edges::new(6.0, 8.0, 6.0, 4.0))
-                    .gap(6.0)
-                    .grow(1.0)
-                    .align(Align::Start),
-            )
+            .with_style(style)
             .with_radius(tokens.radius_md)
             .with_action(apply(preset.id.clone()))
             .with_focusable(true)
@@ -453,7 +472,7 @@ fn panel(
     let built_in: Vec<&ResolvedPreset> = presets.iter().filter(|p| p.builtin).collect();
     if !built_in.is_empty() {
         panel = panel.child(heading("Built-in"));
-        panel = panel.children(built_in.iter().copied().map(option));
+        panel = panel.children(built_in.iter().copied().map(|preset| option(preset, true)));
     }
     let custom: Vec<&ResolvedPreset> = presets.iter().filter(|p| !p.builtin).collect();
     if !custom.is_empty() {
@@ -473,8 +492,15 @@ fn panel(
             )
         } else {
             row(2.0)
-                .with_style(LayoutStyle::row().w_full().gap(2.0).align(Align::Center))
-                .child(option(preset))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(2.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .shrink(0.0),
+                )
+                .child(option(preset, false))
                 .child(view.danger_icon_button(
                     &format!("{id}-delete-{}", preset.id),
                     &format!("Delete preset {}", preset.name),
@@ -510,6 +536,7 @@ fn panel(
                     .padding(Edges::xy(8.0, 6.0))
                     .gap(6.0)
                     .align(Align::Center)
+                    .min_w(0.0)
                     .shrink(0.0),
             )
             .with_radius(tokens.radius_md)

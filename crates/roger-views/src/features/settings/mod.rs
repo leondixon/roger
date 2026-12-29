@@ -21,12 +21,12 @@ use roger_core::{
     Border, CursorKind, Edges, FontWeight, IconKind, Role, SettingsSection, Shadow, UiAction,
 };
 use roger_kit::{
-    discard_bar, divider, guard_close, label, scroll_area, text_field, ButtonVariant, FieldProps,
-    Tone,
+    discard_bar, divider, guard_close, label, scroll_area, split_wrapping_row, text_field,
+    ButtonVariant, FieldProps, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_state::WorkerAlertSeverity;
-use widgets::{column, fill, row, View};
+use widgets::{column, fill, row, wrapping_row, View};
 
 const MODAL: &str = "settings-backdrop";
 const SEARCH: &str = "settings-search";
@@ -419,38 +419,49 @@ fn section(view: &View<'_>, section: SettingsSection) -> Element {
     let Section { actions, blocks } = build(view, section);
     let id = section.id();
 
-    let mut titles = fill(3.0).child(
-        view.text_lh(
-            section.label(),
-            14.0,
-            FontWeight::SemiBold,
-            1.45,
-            tokens.text_strong,
+    let mut titles = column(3.0)
+        .with_style(
+            LayoutStyle::column()
+                .gap(3.0)
+                .min_w(0.0)
+                .max_w_full()
+                .shrink(1.0),
         )
-        .with_role(Role::Heading),
-    );
+        .child(
+            view.text_lh(
+                section.label(),
+                14.0,
+                FontWeight::SemiBold,
+                1.45,
+                tokens.text_strong,
+            )
+            .with_role(Role::Heading),
+        );
     if !searching {
         titles = titles.child(view.card_detail(search::description(section)));
     }
-    let mut header = row(12.0)
+    let mut header = split_wrapping_row(12.0)
         .with_style(
             LayoutStyle::row()
                 .w_full()
                 .gap(12.0)
                 .align(Align::Start)
+                .justify(Justify::SpaceBetween)
+                .wrapping()
+                .min_w(0.0)
                 .shrink(0.0),
         )
         .child(titles);
     if searching {
-        header = header.child(view.button_xs(
+        header = header.child(wrapping_row(8.0).child(view.button_xs(
             &format!("settings-open-{id}"),
             &format!("Open {}", section.label()),
             ButtonVariant::Ghost,
             None,
             UiAction::SelectSettingsSection(section),
-        ));
-    } else {
-        header = header.children(actions);
+        )));
+    } else if !actions.is_empty() {
+        header = header.child(wrapping_row(8.0).children(actions));
     }
     let body = column(14.0)
         .with_style(LayoutStyle::column().w_full().gap(14.0).shrink(0.0))
