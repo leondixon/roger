@@ -1,5 +1,6 @@
 pub mod backup;
 pub mod cli;
+pub mod phone_app;
 pub mod transfer;
 
 use crate::app::ServerState;

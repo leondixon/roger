@@ -28,6 +28,7 @@ pub(crate) struct ServeConfig {
     pub hub_mode: bool,
     pub hub_name: Option<String>,
     pub public_url: Option<String>,
+    pub hub_config: Option<PathBuf>,
 }
 
 pub(crate) fn build_app(state: impl Into<ServerState>, auth_token: Arc<String>) -> Router {
@@ -201,6 +202,7 @@ pub(crate) async fn serve(config: ServeConfig) {
         hub_mode,
         hub_name,
         public_url,
+        hub_config,
     } = config;
 
     if hub_mode && auth_token.trim().is_empty() {
@@ -228,6 +230,12 @@ pub(crate) async fn serve(config: ServeConfig) {
     let mut state = ServerState::new_with_data_dir(db, agents, data_dir, port);
     state.hub_identity.hub = hub_mode;
     state.devices = crate::auth::devices::DeviceService::new(public_url);
+    let site = hub_config.map(|config_path| hub::phone_app::HubSite {
+        config_path,
+        bind_ip,
+        port,
+    });
+    state.phone_app = Arc::new(hub::phone_app::PhoneAppService::new(site));
     if let Some(name) = hub_name {
         state.hub_identity.name = name;
     }

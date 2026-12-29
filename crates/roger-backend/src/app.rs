@@ -28,6 +28,7 @@ pub struct ServerState {
     pub devices: DeviceService,
     pub web_dir: Option<PathBuf>,
     pub hub_transfer: Arc<TransferService>,
+    pub phone_app: Arc<crate::hub::phone_app::PhoneAppService>,
 }
 
 impl ServerState {
@@ -61,6 +62,7 @@ impl ServerState {
             devices: DeviceService::new(None),
             web_dir: None,
             hub_transfer: Arc::default(),
+            phone_app: Arc::default(),
             app,
         }
     }

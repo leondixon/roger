@@ -57,6 +57,7 @@ use roger_core::{
     ThreadsDockView, ToastVariant, UiAction, ViewMode, PLANET_NAMES,
 };
 use roger_protocol::{
+    HubInfo,
     AgentStatusView, AppSettings, ApprovalRequestRecord, Chat, ComputeSnapshot, GitDiffResponse,
     LinearAssignedIssue, McpServerConfig, OrchArtifact, OrchDecision, OrchDecisionChatMessage,
     OrchStandaloneChat, OrchStandaloneChatStatus, OrchTask, OrchTaskMessage, OrchTaskStatus,
@@ -394,6 +395,8 @@ pub struct AppState {
     pub repo_indexes: Vec<ProjectRepoIndex>,
     #[serde(default)]
     pub workers: Vec<WorkerNodeView>,
+    #[serde(default)]
+    pub this_machine: HubInfo,
     pub devices: Vec<roger_protocol::DeviceView>,
     #[serde(default)]
     pub agents: Vec<AgentStatusView>,
@@ -567,6 +570,7 @@ impl Default for AppState {
             project_origin_statuses: HashMap::new(),
             repo_indexes: Vec::new(),
             workers: Vec::new(),
+            this_machine: HubInfo::default(),
             devices: Vec::new(),
             agents: Vec::new(),
             mcp_servers: Vec::new(),

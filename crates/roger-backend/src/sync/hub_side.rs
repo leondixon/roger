@@ -39,7 +39,7 @@ pub fn router() -> Router<ServerState> {
         ))
 }
 
-pub(super) fn welcome(
+pub(crate) fn welcome(
     state: &ServerState,
     auth: &AuthContext,
     caller: &Caller,

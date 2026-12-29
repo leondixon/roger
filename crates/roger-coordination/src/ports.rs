@@ -2,7 +2,7 @@
 //! nothing bound, as in a test, there are no peers and no MCP answers.
 
 use super::access::AuthContext;
-use super::orchestrator::spawn::{SpawnTaskError, SpawnTaskOutcome, SpawnTaskRequest};
+use super::orchestrator::spawn::{HubStart, SpawnTaskError, SpawnTaskRequest};
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -21,13 +21,15 @@ pub struct McpCall {
 pub trait ServerPorts: Send + Sync {
     /// why: `None` means the server has no such MCP path.
     fn tunnel_mcp(&self, call: McpCall) -> BoxFuture<'static, Option<Response>>;
-    /// why: `None` means the thread should start here.
     fn start_on_hub(
         &self,
         thread: SpawnTaskRequest,
-    ) -> BoxFuture<'static, Result<Option<SpawnTaskOutcome>, SpawnTaskError>>;
+    ) -> BoxFuture<'static, Result<HubStart, SpawnTaskError>>;
     fn repo_updated(&self, project_id: String, base_branch: String) -> BoxFuture<'static, ()>;
     fn has_active_peers(&self) -> bool;
+    fn is_hub(&self) -> bool;
+    /// why: `None` means this Roger syncs with no hub.
+    fn hub_name(&self) -> Option<String>;
 }
 
 #[derive(Clone, Default)]
@@ -58,10 +60,10 @@ impl ServerLink {
     pub async fn start_on_hub(
         &self,
         thread: SpawnTaskRequest,
-    ) -> Result<Option<SpawnTaskOutcome>, SpawnTaskError> {
+    ) -> Result<HubStart, SpawnTaskError> {
         match self.ports() {
             Some(ports) => ports.start_on_hub(thread).await,
-            None => Ok(None),
+            None => Ok(HubStart::Declined("Roger is still starting.".to_string())),
         }
     }
 
@@ -75,5 +77,13 @@ impl ServerLink {
 
     pub fn has_active_peers(&self) -> bool {
         self.ports().is_some_and(|ports| ports.has_active_peers())
+    }
+
+    pub fn is_hub(&self) -> bool {
+        self.ports().is_some_and(|ports| ports.is_hub())
+    }
+
+    pub fn hub_name(&self) -> Option<String> {
+        self.ports()?.hub_name()
     }
 }

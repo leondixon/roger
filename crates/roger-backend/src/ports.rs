@@ -1,7 +1,5 @@
 use crate::app::ServerState;
-use crate::coordination::orchestrator::spawn::{
-    SpawnTaskError, SpawnTaskOutcome, SpawnTaskRequest,
-};
+use crate::coordination::orchestrator::spawn::{HubStart, SpawnTaskError, SpawnTaskRequest};
 use crate::coordination::ports::{McpCall, ServerPorts};
 use crate::mcp::relay::relay;
 use crate::mcp::server::integrations::handle_integrations_mcp;
@@ -48,7 +46,7 @@ impl ServerPorts for HubPorts {
     fn start_on_hub(
         &self,
         thread: SpawnTaskRequest,
-    ) -> BoxFuture<'static, Result<Option<SpawnTaskOutcome>, SpawnTaskError>> {
+    ) -> BoxFuture<'static, Result<HubStart, SpawnTaskError>> {
         let state = self.0.clone();
         Box::pin(async move { state.sync.start_on_hub(&state, thread).await })
     }
@@ -65,5 +63,13 @@ impl ServerPorts for HubPorts {
 
     fn has_active_peers(&self) -> bool {
         self.0.sync.has_active_peers(self.0.hub_identity.hub)
+    }
+
+    fn is_hub(&self) -> bool {
+        self.0.hub_identity.hub
+    }
+
+    fn hub_name(&self) -> Option<String> {
+        self.0.sync.hub_name()
     }
 }

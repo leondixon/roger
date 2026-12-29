@@ -88,6 +88,10 @@ impl AppState {
             (ApiCommand::Worker(command), ApiResponse::Worker(reply)) => {
                 self.apply_worker_reply(command, reply);
             }
+            (ApiCommand::Hub(_), ApiResponse::Hub(reply)) => match reply {
+                HubReply::Info(info) => self.this_machine = *info,
+                HubReply::OpenPhoneApp(app) => self.features.settings.phone_app = Some(*app),
+            },
             (ApiCommand::Vault(command), ApiResponse::Vault(reply)) => {
                 self.apply_vault_reply(command, reply);
             }

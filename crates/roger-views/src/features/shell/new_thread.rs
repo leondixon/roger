@@ -340,7 +340,7 @@ pub(crate) fn sheet(ctx: &RenderCtx<'_>) -> Element {
             .child(launcher::autonomous_group(ctx))
             .child(launcher::loop_chip(ctx))
             .child(launcher::preset_chip(ctx));
-        if !state.workers.is_empty() || state.features.settings.hub.connected {
+        if state.can_choose_machine() {
             chips = chips.child(launcher::node_chip(ctx));
         }
         body = body.child(chips);
