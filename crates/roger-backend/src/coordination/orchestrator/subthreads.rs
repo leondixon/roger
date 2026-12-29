@@ -189,6 +189,7 @@ pub async fn spawn_subthreads(
             parent = promoted;
         }
     }
+    sync_remote_parent_branch_to_hub(state, &parent).await?;
 
     let mut created: Vec<(OrchTask, String)> = Vec::new();
     let mut failure = None;
@@ -230,6 +231,71 @@ pub async fn spawn_subthreads(
     Ok(started)
 }
 
+async fn sync_remote_parent_branch_to_hub(
+    state: &AppState,
+    parent: &OrchTask,
+) -> Result<(), String> {
+    let Some(node_id) = parent
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    let has_local_wt = parent
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|p| !p.is_empty() && Path::new(p).is_dir());
+    if has_local_wt && !state.orchestrator.is_task_active(&parent.id).await {
+        return Ok(());
+    }
+    let Some(branch) = parent
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && git_diff::is_thread_branch(s))
+    else {
+        return Ok(());
+    };
+    let Some(pid) = parent
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    let Some(project) = state.db.get_project(pid)? else {
+        return Ok(());
+    };
+    if !project.default_use_worktree {
+        return Ok(());
+    }
+    let repo_dir = PathBuf::from(super::checkout_queue::resolve_task_repo_path(
+        &project,
+        parent.repo_id.as_deref(),
+    ));
+    if git_diff::get_origin_url(&repo_dir).await.is_some() {
+        if let Err(err) = state
+            .workers
+            .push_remote_branch(state, node_id, &parent.id, &project.id, branch)
+            .await
+        {
+            eprintln!(
+                "[orchestrator] remote parent branch push to origin failed for task {}: {err}",
+                parent.id
+            );
+        }
+    }
+    state
+        .workers
+        .export_remote_branch_to_hub(state, parent, &project)
+        .await
+        .map(|_| ())
+}
+
 async fn create_subthread(
     state: &AppState,
     parent: &OrchTask,
@@ -253,6 +319,41 @@ async fn create_subthread(
     } else {
         None
     };
+    let inherits_remote_node = inherited_requested_node
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|n| {
+            !n.is_empty()
+                && !n.eq_ignore_ascii_case("local")
+                && !n.eq_ignore_ascii_case("auto")
+        });
+    let base_branch = match parent
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(branch) => {
+            let repo_dir = resolve_task_primary_repo_dir(state, parent);
+            if let Some(dir) = repo_dir.as_deref().filter(|d| d.is_dir()) {
+                if git_diff::local_branch_exists(dir, branch).await {
+                    Some(branch.to_string())
+                } else {
+                    parent.base_branch.clone()
+                }
+            } else {
+                Some(branch.to_string())
+            }
+        }
+        None => parent.base_branch.clone(),
+    };
+    // why: remote sub-threads skip local worktree creation, so keeping parent.branch would make
+    // parallel writers commit and push onto the parent's own branch.
+    let initial_branch = if inherits_remote_node {
+        None
+    } else {
+        parent.branch.clone()
+    };
     let task = store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -260,8 +361,8 @@ async fn create_subthread(
             goal: spec.goal,
             project_id: parent.project_id.clone(),
             repo_id: parent.repo_id.clone(),
-            branch: parent.branch.clone(),
-            base_branch: parent.branch.clone(),
+            branch: initial_branch,
+            base_branch,
             worktree_path: None,
             agent_id: spec.agent_id,
             model: spec.model,
@@ -312,7 +413,19 @@ async fn start_subthread(
     task: OrchTask,
     prompt: String,
 ) -> Result<OrchTask, String> {
-    let started = if build_teams::is_writer(&task) && !turbo::leads(&state.db, &task) {
+    let targets_remote = task
+        .requested_node_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|n| {
+            !n.is_empty()
+                && !n.eq_ignore_ascii_case("local")
+                && !n.eq_ignore_ascii_case("auto")
+        });
+    let started = if build_teams::is_writer(&task)
+        && !turbo::leads(&state.db, &task)
+        && !targets_remote
+    {
         spawn_task_turn(state.clone(), task.id.clone(), prompt).await
     } else {
         start_new_thread(state, &task.id, prompt, Vec::new()).await
@@ -765,8 +878,14 @@ fn describe(db: &Database, sub: &OrchTask) -> Result<String, String> {
             compact_single_line(&sub.latest_summary, SUMMARY_CHARS)
         ));
     }
-    if let (Some(path), Some(branch)) = (&sub.worktree_path, &sub.branch) {
-        lines.push(format!("  Files: `{path}` (branch `{branch}`)"));
+    match (&sub.worktree_path, &sub.branch) {
+        (Some(path), Some(branch)) => {
+            lines.push(format!("  Files: `{path}` (branch `{branch}`)"));
+        }
+        (None, Some(branch)) if sub.node_id.is_some() => {
+            lines.push(format!("  Branch: `{branch}`"));
+        }
+        _ => {}
     }
     for artifact in store::list_artifacts(db, Some(&sub.id))? {
         lines.push(format!("  Artifact: {} “{}”", artifact.kind, artifact.title));
@@ -1080,13 +1199,17 @@ pub(super) async fn bring_in(
         .filter(|p| p.is_dir());
     let mut notes = Vec::with_capacity(picked.len());
     for (i, sub) in picked.iter().enumerate() {
-        let (Some(dir), Some(branch)) = (sub.worktree_path.as_deref(), sub.branch.as_deref())
-        else {
+        let Some(branch) = sub.branch.as_deref().filter(|b| !b.trim().is_empty()) else {
             notes.push("its files are in this thread's folder".to_string());
             continue;
         };
-        if let Err(e) = git_diff::commit_all(Path::new(dir), &sub.title).await {
-            notes.push(format!("NOT merged: {e}. Its files are in `{dir}`"));
+        if let Some(dir) = sub.worktree_path.as_deref().filter(|d| Path::new(d).is_dir()) {
+            if let Err(e) = git_diff::commit_all(Path::new(dir), &sub.title).await {
+                notes.push(format!("NOT merged: {e}. Its files are in `{dir}`"));
+                continue;
+            }
+        } else if sub.node_id.as_deref().is_none_or(|n| n.trim().is_empty()) {
+            notes.push("its files are in this thread's folder".to_string());
             continue;
         }
         if !has_unmerged_changes(state, sub).await {

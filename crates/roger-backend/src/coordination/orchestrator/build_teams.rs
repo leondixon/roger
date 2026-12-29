@@ -369,6 +369,9 @@ fn unmerged_note(writer: &OrchTask) -> String {
         (Some(dir), Some(branch)) => format!(
             "NOT merged. Its unfinished work is on branch `{branch}` in `{dir}`, some of it possibly uncommitted"
         ),
+        (None, Some(branch)) if writer.node_id.is_some() => {
+            format!("NOT merged. Its unfinished work is on branch `{branch}`")
+        }
         _ => "it worked in this thread's folder, so check what it left there".to_string(),
     }
 }

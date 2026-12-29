@@ -2004,3 +2004,266 @@ async fn execute_remote_turn_marks_worker_offline_when_sync_origin_unreachable()
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn export_remote_branch_resets_clean_managed_worktree_on_rebase_and_preserves_dirty_or_external_worktree()
+{
+    let (_base_url, state, tmp) = spawn_test_server().await;
+    let bare_dir = tmp.join("origin.git");
+    std::fs::create_dir_all(&bare_dir).unwrap();
+    git_sync(&bare_dir, &["init", "--bare"]);
+
+    let hub_repo = tmp.join("hub-repo");
+    init_temp_git_repo(&hub_repo);
+    let origin_url = bare_dir.to_string_lossy().to_string();
+    git_sync(&hub_repo, &["remote", "add", "origin", &origin_url]);
+    git_sync(&hub_repo, &["push", "-u", "origin", "main"]);
+
+    let worker_clone = tmp.join("worker-clone");
+    git_sync(
+        &tmp,
+        &["clone", &origin_url, worker_clone.to_str().unwrap()],
+    );
+    git_sync(&worker_clone, &["config", "user.name", "Worker"]);
+    git_sync(&worker_clone, &["config", "user.email", "worker@example.com"]);
+
+    #[derive(Clone, Default)]
+    struct ExportState {
+        bundle_bytes: Arc<Mutex<Vec<u8>>>,
+        head_sha: Arc<Mutex<String>>,
+    }
+    let export_state = ExportState::default();
+    let app = Router::new()
+        .route(
+            "/worker/tasks/{task_id}/export-bundle",
+            post(|axum::extract::State(st): axum::extract::State<ExportState>| async move {
+                let bytes = st.bundle_bytes.lock().unwrap().clone();
+                let sha = st.head_sha.lock().unwrap().clone();
+                (
+                    axum::http::StatusCode::OK,
+                    [
+                        ("x-roger-head-sha", sha),
+                        ("x-roger-has-changes", "true".to_string()),
+                    ],
+                    bytes,
+                )
+            }),
+        )
+        .with_state(export_state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let worker_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    insert_online_worker(&state, "node_rebase", &format!("http://{addr}"));
+    let project = state
+        .db
+        .create_project(CreateProjectReq {
+            name: "RebaseFetch".to_string(),
+            description: String::new(),
+            path: Some(hub_repo.to_string_lossy().to_string()),
+            github: None,
+            color: "#1884fc".to_string(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: Some("node_rebase".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    git_sync(&worker_clone, &["checkout", "-b", "roger/managed-rebase", "main"]);
+    std::fs::write(worker_clone.join("note.txt"), "v1\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "-m", "v1"]);
+    git_sync(&worker_clone, &["push", "origin", "roger/managed-rebase"]);
+
+    let managed_wt = state
+        .db
+        .worktrees_dir
+        .join("RebaseFetch")
+        .join("managed-rebase");
+    std::fs::create_dir_all(managed_wt.parent().unwrap()).unwrap();
+    let task_managed = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Managed worktree rebase".to_string(),
+            goal: "Reset clean Roger-managed worktree when worker amends".to_string(),
+            project_id: Some(project.id.clone()),
+            branch: Some("roger/managed-rebase".to_string()),
+            base_branch: Some("main".to_string()),
+            worktree_path: Some(managed_wt.to_string_lossy().to_string()),
+            agent_id: "claude".to_string(),
+            model: "sonnet".to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let task_managed = store::update_task(
+        &state.db,
+        &task_managed.id,
+        UpdateOrchTaskParams {
+            node_id: Some(Some("node_rebase".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_managed, &project)
+        .await
+        .unwrap();
+    git_sync(
+        &hub_repo,
+        &[
+            "worktree",
+            "add",
+            managed_wt.to_str().unwrap(),
+            "roger/managed-rebase",
+        ],
+    );
+
+    std::fs::write(worker_clone.join("note.txt"), "v2 amended\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "--amend", "-m", "v2 amended"]);
+    git_sync(
+        &worker_clone,
+        &["push", "--force", "origin", "roger/managed-rebase"],
+    );
+    let expected_v2 = git_stdout(&worker_clone, &["rev-parse", "HEAD"]);
+
+    let changed = state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_managed, &project)
+        .await
+        .unwrap();
+    assert!(changed);
+    assert_eq!(git_stdout(&managed_wt, &["rev-parse", "HEAD"]), expected_v2);
+    assert_eq!(
+        std::fs::read_to_string(managed_wt.join("note.txt")).unwrap(),
+        "v2 amended\n"
+    );
+
+    std::fs::write(managed_wt.join("dirty.txt"), "keep local edit\n").unwrap();
+    std::fs::write(worker_clone.join("note.txt"), "v3 amended\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "--amend", "-m", "v3 amended"]);
+    git_sync(
+        &worker_clone,
+        &["push", "--force", "origin", "roger/managed-rebase"],
+    );
+    let bundle_v3 = tmp.join("v3.bundle");
+    git_sync(
+        &worker_clone,
+        &[
+            "bundle",
+            "create",
+            bundle_v3.to_str().unwrap(),
+            "refs/heads/roger/managed-rebase",
+        ],
+    );
+    *export_state.bundle_bytes.lock().unwrap() = std::fs::read(&bundle_v3).unwrap();
+    *export_state.head_sha.lock().unwrap() = git_stdout(&worker_clone, &["rev-parse", "HEAD"]);
+
+    let dirty_err = state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_managed, &project)
+        .await
+        .unwrap_err();
+    assert!(
+        dirty_err.contains("cannot fast-forward"),
+        "expected refusal on dirty managed worktree, got: {dirty_err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(managed_wt.join("dirty.txt")).unwrap(),
+        "keep local edit\n"
+    );
+    assert_eq!(git_stdout(&managed_wt, &["rev-parse", "HEAD"]), expected_v2);
+
+    git_sync(&worker_clone, &["checkout", "-b", "roger/ext-rebase", "main"]);
+    std::fs::write(worker_clone.join("ext.txt"), "ext v1\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "-m", "ext v1"]);
+    git_sync(&worker_clone, &["push", "origin", "roger/ext-rebase"]);
+
+    let task_ext = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "External worktree rebase".to_string(),
+            goal: "Never reset an external user worktree on divergence".to_string(),
+            project_id: Some(project.id.clone()),
+            branch: Some("roger/ext-rebase".to_string()),
+            base_branch: Some("main".to_string()),
+            agent_id: "claude".to_string(),
+            model: "sonnet".to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let task_ext = store::update_task(
+        &state.db,
+        &task_ext.id,
+        UpdateOrchTaskParams {
+            node_id: Some(Some("node_rebase".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_ext, &project)
+        .await
+        .unwrap();
+    let ext_wt = tmp.join("user-external-wt");
+    git_sync(
+        &hub_repo,
+        &[
+            "worktree",
+            "add",
+            ext_wt.to_str().unwrap(),
+            "roger/ext-rebase",
+        ],
+    );
+    let ext_v1_sha = git_stdout(&ext_wt, &["rev-parse", "HEAD"]);
+
+    std::fs::write(worker_clone.join("ext.txt"), "ext v2 amended\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "--amend", "-m", "ext v2"]);
+    git_sync(
+        &worker_clone,
+        &["push", "--force", "origin", "roger/ext-rebase"],
+    );
+    let ext_bundle = tmp.join("ext-v2.bundle");
+    git_sync(
+        &worker_clone,
+        &[
+            "bundle",
+            "create",
+            ext_bundle.to_str().unwrap(),
+            "refs/heads/roger/ext-rebase",
+        ],
+    );
+    *export_state.bundle_bytes.lock().unwrap() = std::fs::read(&ext_bundle).unwrap();
+    *export_state.head_sha.lock().unwrap() = git_stdout(&worker_clone, &["rev-parse", "HEAD"]);
+
+    let ext_err = state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_ext, &project)
+        .await
+        .unwrap_err();
+    assert!(
+        ext_err.contains("cannot fast-forward"),
+        "expected refusal on external worktree, got: {ext_err}"
+    );
+    assert_eq!(git_stdout(&ext_wt, &["rev-parse", "HEAD"]), ext_v1_sha);
+
+    worker_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

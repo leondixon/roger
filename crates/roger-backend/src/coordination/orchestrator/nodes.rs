@@ -4403,7 +4403,13 @@ impl WorkerNodeManager {
                 .unwrap_or_else(|| "main".to_string());
 
             let branch = match task.branch.as_deref().map(str::trim) {
-                Some(b) if !b.is_empty() && git_diff::is_thread_branch(b) => b.to_string(),
+                Some(b)
+                    if !b.is_empty()
+                        && git_diff::is_thread_branch(b)
+                        && b != base_branch =>
+                {
+                    b.to_string()
+                }
                 _ => {
                     let slug = slugify_branch_hint(&task.title);
                     let short_id: String = task
@@ -5924,6 +5930,39 @@ async fn find_checked_out_worktree_for_fetch(
     checked_out
 }
 
+fn is_managed_worktree(repo_dir: &Path, worktrees_dir: &Path, wt_path: &Path) -> bool {
+    if paths_refer_to_same_dir(repo_dir, wt_path) {
+        return false;
+    }
+    match (
+        std::fs::canonicalize(worktrees_dir),
+        std::fs::canonicalize(wt_path),
+    ) {
+        (Ok(root), Ok(wt)) => wt.starts_with(&root) && wt != root,
+        _ => wt_path.starts_with(worktrees_dir) && wt_path != worktrees_dir,
+    }
+}
+
+async fn is_worktree_clean_and_idle(repo_dir: &Path, wt_path: &Path) -> bool {
+    let git_common_dir = resolve_git_common_dir(repo_dir).await;
+    if let Some(wt_git_dir) = resolve_worktree_git_dir(git_common_dir.as_deref(), wt_path) {
+        for marker in [
+            "rebase-merge",
+            "rebase-apply",
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "BISECT_START",
+        ] {
+            if wt_git_dir.join(marker).exists() {
+                return false;
+            }
+        }
+    }
+    run_git_capture(wt_path, &["status", "--porcelain"])
+        .await
+        .is_ok_and(|out| out.trim().is_empty())
+}
+
 async fn fetch_branch_from_source(
     repo_dir: &Path,
     worktrees_dir: &Path,
@@ -5934,10 +5973,22 @@ async fn fetch_branch_from_source(
     let head = format!("refs/heads/{branch}");
     let checked_out =
         find_checked_out_worktree_for_fetch(repo_dir, worktrees_dir, task, &head).await;
-    // why: git refuses to fetch into a checked out branch, and only a fast forward is safe there.
+    // why: git refuses to fetch into a checked out branch; fast-forward first, and only reset a
+    // clean Roger-managed worktree when the worker rebased or amended its branch.
     if let Some(worktree) = checked_out {
         run_git_capture(&worktree, &["fetch", source, &head]).await?;
-        run_git_capture(&worktree, &["merge", "--ff-only", "FETCH_HEAD"]).await?;
+        if let Err(err) = run_git_capture(&worktree, &["merge", "--ff-only", "FETCH_HEAD"]).await {
+            if is_managed_worktree(repo_dir, worktrees_dir, &worktree)
+                && is_worktree_clean_and_idle(repo_dir, &worktree).await
+            {
+                run_git_capture(&worktree, &["reset", "--hard", "FETCH_HEAD"]).await?;
+                return Ok(());
+            }
+            return Err(format!(
+                "branch '{branch}' is checked out at '{}' and cannot fast-forward: {err}",
+                worktree.display()
+            ));
+        }
         return Ok(());
     }
     let refspec = format!("{head}:{head}");

@@ -557,3 +557,114 @@ async fn turbo_threads_are_refused_slack_and_linear_actions_without_asking() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn remote_parent_writers_get_isolated_branches_and_bring_back_cleanly() {
+    within_deadline(async {
+        let f = fixture().await;
+        let node = pair_worker(&f, "mini", 4, None).await;
+        let parent = store::create_task(
+            &f.state.db,
+            store::CreateOrchTaskParams {
+                title: "Plan: Multi-difficulty work types".into(),
+                goal: "Split work across remote writers".into(),
+                project_id: Some(f.project_id.clone()),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                work_type: Some("feature_spec".into()),
+                routing_slot: Some(roger_protocol::RoutingSlot::Hardest),
+                base_routing_slot: Some(roger_protocol::RoutingSlot::Hardest),
+                requested_node_id: Some(node.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        start_new_thread(
+            &f.state,
+            &parent.id,
+            "writefile: round1.txt".into(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+        let parent = f
+            .wait_for(&parent.id, "the remote parent round 1 to end", |t| {
+                !matches!(t.status, OrchTaskStatus::Running | OrchTaskStatus::Queued)
+            })
+            .await;
+        assert_eq!(parent.error, None);
+        assert_eq!(parent.node_id.as_deref(), Some(node.as_str()));
+        let parent_branch = parent.branch.clone().unwrap();
+        assert_eq!(
+            git(&f.repo, &["show", &format!("{parent_branch}:round1.txt")]),
+            "written by the mock agent"
+        );
+
+        let slices = start_slices(&f, &parent.id, &["slice-a", "slice-b"]).await;
+        assert_eq!(slices.len(), 2);
+        release(&f, "slice-a");
+        release(&f, "slice-b");
+
+        wait_until("both remote writers to finish", || {
+            slices.iter().all(|s| {
+                let current = f.get(&s.id);
+                !matches!(
+                    current.status,
+                    OrchTaskStatus::Running | OrchTaskStatus::Queued
+                )
+            })
+        })
+        .await;
+
+        let mut writer_branches = HashSet::new();
+        for slice in &slices {
+            let done = f.get(&slice.id);
+            assert_eq!(done.error, None, "{done:#?}");
+            assert_eq!(done.node_id.as_deref(), Some(node.as_str()), "{done:#?}");
+            assert_eq!(
+                done.base_branch.as_deref(),
+                Some(parent_branch.as_str()),
+                "{done:#?}"
+            );
+            let branch = done.branch.clone().unwrap();
+            assert_ne!(branch, parent_branch, "writer reused parent branch");
+            assert!(
+                writer_branches.insert(branch.clone()),
+                "writers collided on branch {branch}"
+            );
+            assert_eq!(
+                git(&f.repo, &["show", &format!("{branch}:round1.txt")]),
+                "written by the mock agent"
+            );
+            assert_eq!(
+                git(
+                    &f.repo,
+                    &["show", &format!("{branch}:{}.txt", slice.title)]
+                ),
+                "written by the mock agent"
+            );
+        }
+
+        wait_until("parent to be resumed after writers finish", || {
+            slices
+                .iter()
+                .all(|s| f.get(&s.id).acknowledged_at.is_some())
+        })
+        .await;
+        let resumed_parent = f
+            .wait_for(&parent.id, "parent round 3 to finish", |t| {
+                !matches!(t.status, OrchTaskStatus::Running | OrchTaskStatus::Queued)
+            })
+            .await;
+        assert_eq!(resumed_parent.error, None, "{resumed_parent:#?}");
+        let msgs = store::list_task_messages(&f.state.db, &parent.id).unwrap();
+        for branch in &writer_branches {
+            assert!(
+                msgs.iter().any(|m| m.content.contains(branch)),
+                "expected resumed parent prompt to reference writer branch {branch}, msgs: {msgs:#?}"
+            );
+        }
+    })
+    .await;
+}
