@@ -17,9 +17,13 @@ impl GpuDevice {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn create_web_instance() -> wgpu::Instance {
+    pub fn create_web_instance(webgpu: bool) -> wgpu::Instance {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL;
+        desc.backends = if webgpu {
+            wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL
+        } else {
+            wgpu::Backends::GL
+        };
         wgpu::Instance::new(desc)
     }
 

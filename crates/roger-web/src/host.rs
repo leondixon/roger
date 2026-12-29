@@ -365,6 +365,15 @@ fn install_viewport(host: &Shared) -> Result<(), JsValue> {
     Ok(())
 }
 
+fn webgpu_usable(window: &web_sys::Window) -> bool {
+    // why: wgpu reads GPUAdapter.info, which older engines (Chromium < 127) lack; they get WebGL2 instead of a crash.
+    js_sys::Reflect::get(window, &"GPUAdapter".into())
+        .ok()
+        .filter(|adapter| !adapter.is_undefined())
+        .and_then(|adapter| js_sys::Reflect::get(&adapter, &"prototype".into()).ok())
+        .is_some_and(|prototype| js_sys::Reflect::has(&prototype, &"info".into()).unwrap_or(false))
+}
+
 pub async fn run(source: Box<dyn FrameSource>) -> Result<(), JsValue> {
     let window = web_sys::window().ok_or("no window")?;
     let document = window.document().ok_or("no document")?;
@@ -375,7 +384,7 @@ pub async fn run(source: Box<dyn FrameSource>) -> Result<(), JsValue> {
 
     let fonts = bundled_fonts();
 
-    let instance = GpuDevice::create_web_instance();
+    let instance = GpuDevice::create_web_instance(webgpu_usable(&window));
     let surface = instance
         .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
         .map_err(to_js)?;
