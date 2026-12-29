@@ -583,6 +583,9 @@ impl<'a, 'c> Card<'a, 'c> {
             .with_test_id("review-title"),
         );
         copy = copy.children(self.domains());
+        if self.task.status == OrchTaskStatus::Testing {
+            copy = copy.child(super::thread::live_iteration_section(self.ctx, self.task));
+        }
         if self.outcome_pending {
             return copy.child(
                 paragraph(
@@ -597,9 +600,10 @@ impl<'a, 'c> Card<'a, 'c> {
 
         let outcome = self.ctx.state.review_outcome(self.task, strip_verification);
         let raw = self.state.is_some_and(|c| c.show_raw_summary);
+        let mut outcome_children: Vec<Element> = Vec::new();
         if raw && !outcome.raw.is_empty() {
             let raw = strip_status_refs(&outcome.raw).into_owned();
-            copy = copy.child(
+            outcome_children.push(
                 paragraph(raw, 13.5, tokens.text_primary, 1.55).with_selectable(Selectable {
                     key: format!("review-outcome:{}:raw", self.task.id),
                     brk: BlockBreak::Paragraph,
@@ -608,8 +612,20 @@ impl<'a, 'c> Card<'a, 'c> {
             );
         } else {
             for (index, block) in outcome.blocks.iter().enumerate() {
-                copy = copy.child(self.outcome_block(index, block));
+                outcome_children.push(self.outcome_block(index, block));
             }
+        }
+        if self.task.status == OrchTaskStatus::Testing && !outcome_children.is_empty() {
+            let prev = Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
+                .children(outcome_children);
+            copy = copy.child(super::thread::previous_turn_summary_section(
+                self.ctx,
+                &self.task.id,
+                prev,
+            ));
+        } else {
+            copy = copy.children(outcome_children);
         }
         if outcome.truncated {
             let text = if raw {
