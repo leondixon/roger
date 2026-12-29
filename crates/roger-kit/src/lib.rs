@@ -32,7 +32,7 @@ pub use modal::{discard_bar, guard_close, modal};
 pub use popover::{completions, menu, popover, preview_enter, tooltip_layer, MenuItem};
 pub use primitives::{
     badge, divider, heading, hstack, kbd_chip, label, mono_line, paragraph, perf_metric_chip,
-    spacer, status_dot, tone_colors, vstack, Tone,
+    spacer, split_wrapping_row, status_dot, tone_colors, vstack, wrapping_row, Tone,
 };
 pub use rich::markdown_view;
 pub use selection::{Selected, SelectionContext};
