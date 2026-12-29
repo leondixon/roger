@@ -49,7 +49,7 @@ To pair by hand, make a code (`POST /api/devices/pairings` with the hub token), 
 
 In Settings, Workers, Hub, press **Transfer hub to <worker>**. It moves this Roger to the machine of that paired worker (a Mac, or Linux with systemd such as a Raspberry Pi), which becomes the hub, and this Mac becomes a member. It is for a Mac that is not yet connected to a hub.
 
-The new hub only passes work on: it has **no project work on this machine** switched on, so it never runs project threads. Merge gates and checks run on workers too. A worker returns a report of what it ran, and one that was away catches up when it is back.
+A hub can run project threads itself. On its first start it decides from its memory: a machine with less than 15 GB, such as a Raspberry Pi, only passes work on, and a larger one runs project threads too. Change it in Settings, Workers, Hub with **Machine actions only (no project work)**. While that is on, merge gates and checks run on workers too, and Turbo threads cannot be led from the hub. A worker returns a report of what it ran, and one that was away catches up when it is back.
 
 ### Before
 

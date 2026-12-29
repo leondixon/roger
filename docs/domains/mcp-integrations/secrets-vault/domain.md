@@ -4,7 +4,7 @@ Part of [MCP & Integrations](../domain.md). Global maps: [domain.md](../../../do
 
 ## Owning Paths
 
-`crates/roger-backend/src/vault/`, `crates/roger-backend/src/http/vault.rs`, `crates/roger-backend/src/coordination/orchestrator/vault_cards.rs`
+`crates/roger-mcp/src/vault/`, `crates/roger-backend/src/http/vault.rs`, `crates/roger-coordination/src/orchestrator/vault_cards.rs`
 
 ## Core Types
 

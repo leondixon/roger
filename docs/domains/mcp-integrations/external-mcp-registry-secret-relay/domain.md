@@ -4,7 +4,7 @@ Part of [MCP & Integrations](../domain.md). Global maps: [domain.md](../../../do
 
 ## Owning Paths
 
-`crates/roger-backend/src/mcp/{registry,secrets,oauth,relay,client,sign_in}.rs`
+`crates/roger-mcp/src/{registry,secrets,oauth,client,sign_in}.rs`, `crates/roger-backend/src/mcp/relay.rs`
 
 ## Core Types
 

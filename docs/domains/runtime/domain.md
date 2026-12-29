@@ -9,7 +9,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 - `crates/roger-runtime/src/providers/` — `mod.rs`, `cli.rs`, `antigravity.rs`, `claude.rs`, `models.rs`, `usage.rs`
 - `crates/roger-backend-models/src/` — `lib.rs`, `events.rs`, `llm.rs`, `models.rs`, `sandbox_env.rs`, `ticket_prefix.rs`, `worker_types.rs`
 - `crates/roger-backend/src/auth/` — `mod.rs` Axum auth & CORS middleware, `devices.rs` pairing codes + per-device cookie policy (Origin check, route deny-list, redaction), `AuthContext`, least-privileged `clks_*` route allowlist, `PreviewSigner` HMAC-SHA256 tokens, bind guard
-- `crates/roger-backend/src/setup.rs` — required/optional tool & engine readiness checks, auto-installers (`brew`/scripts), interactive sign-in launcher
+- `crates/roger-runtime/src/{setup,terminal,locate}.rs` — PTY terminals, workspace lookup, required/optional tool & engine readiness checks, auto-installers (`brew`/scripts), interactive sign-in launcher
 - **Primary State / Persistence:** `agents.json` (`AgentRegistry`), `acp_sessions` SQLite table, `settings` (`provider_limits`, `claude_acp_usage`), build-slot lock dir (`build_slots`), in-memory `SessionTokenStore` & live `AcpSessionManager` pools.
 
 ## Sub-Domains
@@ -47,8 +47,8 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 - **Enforced Boundaries (`scripts/lint-boundaries.py`):**
   - `roger-backend-models` -> `roger-protocol` only.
   - `roger-runtime` -> `{roger-protocol, roger-backend-models, roger-workspace, roger-db}` (never `roger-integrations` or `roger-backend`; communicates upward via `CoreEventPublisher` and `McpServerProvider` traits).
-  - Backend module `runtime` -> `{models, events, ticket_prefix, db, workspace, llm}`; `auth` adds `runtime`; `setup` has full backend module access.
-  - Tracked legacy exceptions (must not grow): `workspace -> runtime` (4), `coordination -> setup` (2).
+  - `auth` in `roger-backend` uses only the crates below it.
+- **Real engines are opt-in:** the server calls `use_real_engines()` at start; anything else, such as a test, gets the scripted models.
 
 ### Links
 
