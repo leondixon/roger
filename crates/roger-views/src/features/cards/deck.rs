@@ -20,6 +20,7 @@ use super::thread::build_thread_card;
 use super::unblocked::unblocked_strip;
 use super::vault::build_vault_card;
 use super::worker_pair::build_worker_pair_card;
+use super::workspace_repo::build_workspace_repo_card;
 use crate::features::status_chips::status_chip;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -709,6 +710,9 @@ fn build_deck_card(
         DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::McpSetup => build_mcp_setup_card(ctx, base, card, active_idx, total),
         DeckCardKind::WorkerPair => build_worker_pair_card(ctx, base, card, active_idx, total),
+        DeckCardKind::WorkspaceRepo => {
+            build_workspace_repo_card(ctx, base, card, active_idx, total)
+        }
         DeckCardKind::Terminal => build_terminal_card(ctx, base, card, active_idx, total),
         DeckCardKind::VaultSecret => build_vault_card(ctx, base, card, active_idx, total),
         DeckCardKind::Plan => build_plan_card(ctx, base, card, active_idx, total),
@@ -1091,6 +1095,7 @@ pub(super) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::Reply => tokens.warning,
         DeckCardKind::McpSetup
         | DeckCardKind::WorkerPair
+        | DeckCardKind::WorkspaceRepo
         | DeckCardKind::Terminal
         | DeckCardKind::VaultSecret => tokens.accent_text,
     }

@@ -1,5 +1,6 @@
 use crate::coordination::auto_fix::AutoFix;
 use crate::coordination::orchestrator::pair_card::WorkerPairCards;
+use crate::coordination::orchestrator::repo_card::WorkspaceRepoCards;
 use crate::coordination::orchestrator::terminal_card::TerminalCards;
 use crate::coordination::orchestrator::test_runner::TaskTestRunner;
 use crate::coordination::orchestrator::vault_cards::VaultCardStore;
@@ -59,6 +60,7 @@ pub struct AppState {
     pub compute: Arc<crate::runtime::compute_monitor::ComputeMonitor>,
     pub workers: Arc<crate::coordination::orchestrator::nodes::WorkerNodeManager>,
     pub worker_pair_cards: WorkerPairCards,
+    pub workspace_repo_cards: WorkspaceRepoCards,
     pub terminal_cards: TerminalCards,
     pub vault: Arc<VaultBroker>,
     pub vault_cards: Arc<VaultCardStore>,
@@ -98,6 +100,7 @@ impl AppState {
         let mcp_oauth = McpOAuth::new(mcp.secrets().clone(), port);
         let mcp_setups = McpSetups::open(&data_dir, mcp.clone(), mcp_oauth.clone());
         let worker_pair_cards = WorkerPairCards::open(&data_dir, mcp.secrets().clone());
+        let workspace_repo_cards = WorkspaceRepoCards::open(&data_dir);
         let terminal_cards = TerminalCards::open(&data_dir, crate::sandbox_mode::enabled());
         let vault = Arc::new(VaultBroker::open(&data_dir, mcp.secrets().clone()));
         let vault_cards = Arc::new(VaultCardStore::open(&data_dir));
@@ -136,6 +139,7 @@ impl AppState {
             compute: Arc::new(crate::runtime::compute_monitor::ComputeMonitor::new()),
             workers: Arc::new(crate::coordination::orchestrator::nodes::WorkerNodeManager::new()),
             worker_pair_cards,
+            workspace_repo_cards,
             terminal_cards,
             vault,
             vault_cards,

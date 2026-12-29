@@ -866,6 +866,13 @@ impl AppState {
             | ProjectReply::DeleteRepo(project) => {
                 self.workspace_repos_updated(*project);
             }
+            ProjectReply::ListRepoCards(cards) => self.replace_workspace_repo_cards(*cards),
+            ProjectReply::ConfirmRepoCard(card) => self.receive_workspace_repo_card(*card),
+            ProjectReply::DismissRepoCard(_) => {
+                if let ProjectCommand::DismissRepoCard { id } = command {
+                    self.forget_workspace_repo_card(id);
+                }
+            }
             ProjectReply::GithubRepos(repos) => self.receive_github_repos(*repos),
             ProjectReply::Delete(_) => {
                 if let ProjectCommand::Delete { project_id } = command {
@@ -1285,6 +1292,11 @@ impl AppState {
         }
         if let ApiCommand::Worker(command) = command {
             if self.worker_pair_failed(command, &error.message) {
+                return true;
+            }
+        }
+        if let ApiCommand::Project(command) = command {
+            if self.workspace_repo_failed(command, &error.message) {
                 return true;
             }
         }

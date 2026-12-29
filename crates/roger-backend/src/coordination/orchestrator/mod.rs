@@ -22,6 +22,7 @@ pub mod nodes;
 pub mod origin_sync;
 mod outcome_text;
 pub mod pair_card;
+pub mod repo_card;
 pub mod plan_change_summary;
 pub mod plan_explainer;
 pub mod plan_replies;
@@ -83,6 +84,8 @@ mod handoff_tests;
 mod lifecycle_tests;
 #[cfg(test)]
 mod pair_card_tests;
+#[cfg(test)]
+mod repo_card_tests;
 #[cfg(test)]
 mod queued_messages_tests;
 #[cfg(test)]

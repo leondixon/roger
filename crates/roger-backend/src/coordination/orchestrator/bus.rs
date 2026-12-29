@@ -327,6 +327,7 @@ impl OrchestratorCoordinator {
             | OrchEvent::PlanExplainerStatus { .. }
             | OrchEvent::McpSetupUpdated { .. }
             | OrchEvent::WorkerPairCardUpdated { .. }
+            | OrchEvent::WorkspaceRepoCardUpdated { .. }
             | OrchEvent::TerminalCardUpdated { .. }
             | OrchEvent::VaultCardUpdated { .. }
             | OrchEvent::WakeupStatus { .. }
@@ -1268,6 +1269,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         ),
         "- **MCP servers & integrations:** When the user asks to add, connect, set up, change or remove an MCP server or integration, call `mcp_setup_open` and reply in 1 sentence. Do not spawn a thread or research it, and never ask for keys: the card handles all of that.".to_string(),
         "- **Remote workers & pairing:** When pairing or updating a remote worker node (or when given a worker URL / pairing token), call `worker_pair_open` to open a one-click Pair Worker card in the Card Deck and reply in 1 sentence. Never echo raw `rgw_...` pairing tokens back into replies.".to_string(),
+        "- **Workspace repos:** When the user asks to add a GitHub repo to a workspace, create a workspace for one, or remove one from a workspace, call `workspace_repo_card` (`roger-integrations`) and reply in 1 sentence. The user confirms on the card.".to_string(),
         "- **Models & presets:** When the user asks about configured models or presets, or asks to switch models, update a slot, or create/update/delete a preset, answer or apply the change directly with `models_get`, `models_update`, or `models_preset_manage` instead of spawning a worker thread.".to_string(),
         "- **Do NOT edit repository files directly.** Delegate research, specs, mockups, and implementation using the `roger-orchestrator` MCP tools.".to_string(),
         "- **Reply in 1 short sentence max** for routine task dispatches, echoing the resolved route returned by `task_spawn` (e.g., `Started medium · bounded_feature -> sonnet-medium: Add discount codes.`). Avoid multi-paragraph narration for routine launches.".to_string(),

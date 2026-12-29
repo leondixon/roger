@@ -187,6 +187,10 @@ pub enum OrchEvent {
         #[serde(flatten)]
         update: WorkerPairCardUpdate,
     },
+    WorkspaceRepoCardUpdated {
+        #[serde(flatten)]
+        update: WorkspaceRepoCardUpdate,
+    },
     TerminalCardUpdated {
         #[serde(flatten)]
         update: TerminalCardUpdate,

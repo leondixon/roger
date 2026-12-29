@@ -113,6 +113,20 @@ pub fn tool_definitions() -> Vec<ToolDef> {
             }),
         ),
         ToolDef::new(
+            "workspace_repo_card",
+            "Propose a change to which GitHub repositories are in which Roger workspace: add a repo to a workspace, create a new workspace with it, or remove it from one. This only opens a confirmation card. Nothing changes until the user confirms on the card, and they may cancel, so never say the change is done.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["add", "create", "remove"], "description": "add: put the repo in an existing workspace. create: make a new workspace with it. remove: take it out of a workspace (the local clone is kept)." },
+                    "repo": { "type": "string", "description": "GitHub repository as owner/name or a GitHub URL." },
+                    "workspace": { "type": "string", "description": "For add and remove: the workspace's id or name (optional, the user can pick on the card). For create: the new workspace's name (required)." }
+                },
+                "required": ["action", "repo"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
             "browser_capture",
             "Capture a screenshot of a URL (or ingest a local screenshot file) and attach it to the active chat.",
             json!({
@@ -425,6 +439,7 @@ async fn execute_tool(
                 Err(e) => ToolOutput::err(e),
             }
         }
+        "workspace_repo_card" => state.workspace_repo_cards.open_tool(state, auth, &args).await,
         "browser_capture" => {
             let url = match arg_required_str(&args, &["url"]) {
                 Ok(v) => v,

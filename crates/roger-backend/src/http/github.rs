@@ -1,6 +1,7 @@
 use crate::app::AppState;
 use crate::http::err_resp;
 use crate::worker::github_tokens;
+use crate::workspace::gh::{gh_binary, looks_signed_out, stderr_or_stdout};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -75,14 +76,6 @@ struct GhApiUser {
     login: Option<String>,
 }
 
-fn gh_binary() -> String {
-    std::env::var("ROGER_GH_BIN")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "gh".to_string())
-}
-
 fn github_api_base() -> String {
     std::env::var("ROGER_GITHUB_API_BASE")
         .ok()
@@ -94,24 +87,6 @@ fn github_api_base() -> String {
 fn parse_refresh_flag(raw: Option<&str>) -> bool {
     raw.map(str::trim)
         .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
-}
-
-fn stderr_or_stdout(output: &std::process::Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if !stderr.is_empty() {
-        return stderr;
-    }
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-fn looks_signed_out(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
-    lower.contains("not logged in")
-        || lower.contains("not logged into")
-        || lower.contains("gh auth login")
-        || lower.contains("bad credentials")
-        || lower.contains("requires authentication")
-        || lower.contains("http 401")
 }
 
 async fn fetch_github_repos_uncached(gh_bin: &str) -> GithubReposResponse {
@@ -608,11 +583,7 @@ mod tests {
     use std::path::PathBuf;
     use tower::ServiceExt;
 
-    static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
-    fn env_lock() -> &'static Mutex<()> {
-        ENV_LOCK.get_or_init(|| Mutex::new(()))
-    }
+    use crate::workspace::gh::ENV_LOCK;
 
     fn make_test_state() -> (AppState, PathBuf) {
         let dir = std::env::temp_dir().join(format!("roger-http-gh-{}", uuid::Uuid::new_v4()));
@@ -637,7 +608,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn github_repos_handles_not_installed_and_signed_out() {
-        let _guard = env_lock().lock().await;
+        let _guard = ENV_LOCK.lock().await;
         let (state, dir) = make_test_state();
         let app = crate::http::build_router(state);
 
@@ -693,7 +664,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn github_repos_fetches_caches_filters_and_populates_project_id() {
-        let _guard = env_lock().lock().await;
+        let _guard = ENV_LOCK.lock().await;
         let (state, dir) = make_test_state();
 
         let project = state
@@ -790,7 +761,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_github_tokens_validate_save_list_and_delete() {
-        let _guard = env_lock().lock().await;
+        let _guard = ENV_LOCK.lock().await;
         let (state, dir) = make_test_state();
 
         state

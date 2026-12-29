@@ -40,6 +40,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(workers::router())
         .merge(vault::router())
         .merge(crate::coordination::orchestrator::pair_card::router())
+        .merge(crate::coordination::orchestrator::repo_card::router())
         .merge(crate::coordination::orchestrator::terminal_card::router())
         .merge(chats::router())
         .merge(github::router())

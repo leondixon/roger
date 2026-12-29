@@ -121,6 +121,7 @@ impl AppState {
         self.enqueue(ChatCommand::Approvals {});
         self.enqueue(McpCommand::ListSetups {});
         self.enqueue(WorkerCommand::ListPairCards {});
+        self.enqueue(ProjectCommand::ListRepoCards {});
         self.enqueue(RunCommand::ListTerminalCards {});
         self.enqueue(VaultCommand::Status {});
         self.enqueue(VaultCommand::ListCards {});

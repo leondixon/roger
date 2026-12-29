@@ -931,6 +931,10 @@ pub enum OrchEvent {
         #[serde(flatten)]
         update: roger_protocol::WorkerPairCardUpdate,
     },
+    WorkspaceRepoCardUpdated {
+        #[serde(flatten)]
+        update: roger_protocol::WorkspaceRepoCardUpdate,
+    },
     TerminalCardUpdated {
         #[serde(flatten)]
         update: roger_protocol::TerminalCardUpdate,
@@ -992,6 +996,7 @@ impl OrchEvent {
             Self::PlanExplainerStatus { .. } => "plan_explainer_status",
             Self::McpSetupUpdated { .. } => "mcp_setup_updated",
             Self::WorkerPairCardUpdated { .. } => "worker_pair_card_updated",
+            Self::WorkspaceRepoCardUpdated { .. } => "workspace_repo_card_updated",
             Self::TerminalCardUpdated { .. } => "terminal_card_updated",
             Self::VaultCardUpdated { .. } => "vault_card_updated",
             Self::WakeupStatus { .. } => "wakeup_status",
@@ -1032,6 +1037,7 @@ impl OrchEvent {
             Self::ThreadProposalUpdated { proposal } => proposal.spawned_task_id.as_deref(),
             Self::McpSetupUpdated { .. }
             | Self::WorkerPairCardUpdated { .. }
+            | Self::WorkspaceRepoCardUpdated { .. }
             | Self::TerminalCardUpdated { .. }
             | Self::VaultCardUpdated { .. }
             | Self::WakeupStatus { .. }
@@ -1056,6 +1062,7 @@ impl OrchEvent {
                 | Self::PlanExplainerStatus { .. }
                 | Self::McpSetupUpdated { .. }
                 | Self::WorkerPairCardUpdated { .. }
+                | Self::WorkspaceRepoCardUpdated { .. }
                 | Self::TerminalCardUpdated { .. }
                 | Self::VaultCardUpdated { .. }
                 | Self::WakeupStatus { .. }

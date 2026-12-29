@@ -10,7 +10,7 @@ use crate::features::cards::OnSuccess;
 use crate::{AppState, BackendEffect};
 use roger_core::{
     McpCardAction, ResultsAction, TerminalCardAction, UiAction, VaultCardAction,
-    WorkerPairCardAction,
+    WorkerPairCardAction, WorkspaceRepoCardAction,
 };
 use roger_protocol::{
     DecisionCommand, OrchTask, OrchTaskStatus, TerminalCardOrigin, VaultCardKind, VaultCardStatus,
@@ -32,6 +32,7 @@ pub enum DeckCardKind {
     Reply,
     McpSetup,
     WorkerPair,
+    WorkspaceRepo,
     Terminal,
     VaultSecret,
     Results,
@@ -53,6 +54,7 @@ impl DeckCardKind {
             Self::Reply => "Reply",
             Self::McpSetup => "MCP setup",
             Self::WorkerPair => "Pair worker",
+            Self::WorkspaceRepo => "Workspace repo",
             Self::Terminal => "Terminal",
             Self::VaultSecret => "Secret",
             Self::Results => "Results",
@@ -76,7 +78,11 @@ impl DeckCardKind {
         match self {
             Self::Chat => 0,
             Self::Reply => 1,
-            Self::McpSetup | Self::WorkerPair | Self::Terminal | Self::VaultSecret => 2,
+            Self::McpSetup
+            | Self::WorkerPair
+            | Self::WorkspaceRepo
+            | Self::Terminal
+            | Self::VaultSecret => 2,
             Self::Results | Self::Plan | Self::Decision => 3,
             Self::Permission => 4,
             Self::Approval => 5,
@@ -549,6 +555,28 @@ impl AppState {
             ));
         }
 
+        for (at, repo_card) in (0_i64..).zip(self.workspace_repo_cards()) {
+            let card_id = format!("workspace_repo:{}", repo_card.id);
+            let card = DeckCard {
+                id: card_id.clone(),
+                kind: DeckCardKind::WorkspaceRepo,
+                task_id: String::new(),
+                ticket_number: 0,
+                decision_id: None,
+                title: repo_card.repo.clone(),
+                subtitle: DeckCardKind::WorkspaceRepo.label().to_string(),
+                summary: String::new(),
+                ask: None,
+            };
+            entries.push((
+                DeckCardKind::WorkspaceRepo.sort_rank(),
+                at,
+                repo_card.created_at.clone(),
+                card_id,
+                card,
+            ));
+        }
+
         let asked_for = self
             .features
             .settings
@@ -797,6 +825,12 @@ impl AppState {
                 return self.apply_worker_pair_card(
                     card.id.strip_prefix("worker_pair:")?,
                     WorkerPairCardAction::Dismiss,
+                );
+            }
+            (DeckCardKind::WorkspaceRepo, _) => {
+                return self.apply_workspace_repo_card(
+                    card.id.strip_prefix("workspace_repo:")?,
+                    WorkspaceRepoCardAction::Dismiss,
                 );
             }
             (DeckCardKind::Terminal, _) => {
