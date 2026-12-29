@@ -7,13 +7,12 @@
 //! - `skills`: slash commands and built-in skills
 
 pub(crate) mod gh;
-pub(crate) mod locate;
 pub mod markdown_files;
 pub(crate) mod project_edits;
 pub mod review_ranking;
-pub mod terminal;
 
 pub use roger_workspace::{
-    affected_tests, attachments, cargo_seed, change_guide, file_range, git_diff, repo_index,
+    affected_tests, attachments, change_guide, file_range, git_diff, repo_index,
     review_hunks, run_targets,
 };
+pub use roger_runtime::{locate, terminal};

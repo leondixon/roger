@@ -41,7 +41,6 @@ ALL_BACKEND_MODULES = frozenset(
         "ports",
         "server",
         "sandbox_mode",
-        "setup",
     }
 )
 
@@ -54,7 +53,7 @@ BACKEND_ALLOWED = {
     "llm": frozenset({"models", "events", "ticket_prefix", "db"}),
     "runtime": frozenset({"models", "events", "ticket_prefix", "db", "workspace", "llm"}),
     "auth": frozenset(
-        {"models", "events", "ticket_prefix", "db", "workspace", "llm", "runtime", "coordination"}
+        {"models", "events", "ticket_prefix", "db", "workspace", "llm", "runtime", "worker", "coordination"}
     ),
     "integrations": frozenset(
         {"models", "events", "ticket_prefix", "db", "workspace", "llm", "runtime", "auth"}
@@ -96,7 +95,6 @@ BACKEND_ALLOWED = {
             "workspace",
             "llm",
             "runtime",
-            "auth",
             "integrations",
             "mcp",
             "vault",
@@ -135,19 +133,16 @@ BACKEND_ALLOWED = {
     "ports": ALL_BACKEND_MODULES,
     "server": ALL_BACKEND_MODULES,
     "sandbox_mode": ALL_BACKEND_MODULES,
-    "setup": ALL_BACKEND_MODULES,
 }
 
 KNOWN_EXCEPTIONS = {
-    ("coordination", "setup"): 2,
     ("events", "coordination"): 1,
     ("events", "worker"): 1,
-    ("worker", "hub"): 1,
     ("mcp", "app"): 9,
     ("mcp", "coordination"): 21,
     ("mcp", "sync"): 1,
     ("workspace", "app"): 1,
-    ("workspace", "runtime"): 4,
+    ("workspace", "runtime"): 2,
 }
 
 CRATE_ALLOWED = {
@@ -238,6 +233,26 @@ CRATE_ALLOWED = {
     "roger-runtime": frozenset(
         {"roger-protocol", "roger-backend-models", "roger-workspace", "roger-db"}
     ),
+    "roger-mcp": frozenset(
+        {
+            "roger-protocol",
+            "roger-backend-models",
+            "roger-workspace",
+            "roger-db",
+            "roger-runtime",
+        }
+    ),
+    "roger-worker": frozenset(
+        {
+            "roger-protocol",
+            "roger-backend-models",
+            "roger-workspace",
+            "roger-db",
+            "roger-runtime",
+            "roger-integrations",
+            "roger-mcp",
+        }
+    ),
     "roger-backend": frozenset(
         {
             "roger-protocol",
@@ -248,6 +263,8 @@ CRATE_ALLOWED = {
             "roger-db",
             "roger-integrations",
             "roger-runtime",
+            "roger-mcp",
+            "roger-worker",
         }
     ),
 }

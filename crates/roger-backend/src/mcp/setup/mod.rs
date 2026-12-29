@@ -9,7 +9,7 @@ mod flow;
 mod guard;
 pub mod routes;
 pub mod tool;
-pub mod types;
+pub use roger_mcp::setup::types;
 
 #[cfg(test)]
 mod tests;

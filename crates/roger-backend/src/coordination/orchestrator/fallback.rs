@@ -19,7 +19,7 @@ use crate::models::{AppSettings, TierModelChoice};
 use crate::runtime::acp_manager::{AcpSessionManager, AcpStreamEvent, AcpTurnRequest};
 use crate::runtime::build_team::BuildTeam;
 use crate::runtime::provider_limits::{self, LimitProvider, LimitWindow};
-use crate::setup::{EngineState, SetupEngine};
+use crate::runtime::setup::{EngineState, SetupEngine};
 use chrono::{DateTime, Duration, Utc};
 use roger_protocol::builtin_preset_binding;
 use serde::{Deserialize, Serialize};
@@ -115,7 +115,7 @@ pub async fn refresh_ready_engines(state: &AppState) {
         return;
     }
     let settings = state.db.get_settings().unwrap_or_default();
-    let engines = crate::setup::check_engines(&settings, &state.agents, false).await;
+    let engines = crate::runtime::setup::check_engines(&settings, &state.agents, false).await;
     if let Err(e) = save_setup_engines(&state.db, &engines) {
         eprintln!("[provider-limits] cannot save ready engines: {e}");
     }

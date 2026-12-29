@@ -16,15 +16,16 @@ mod server;
 #[cfg(test)]
 mod slack_server_tests;
 mod sync;
-mod setup;
-mod vault;
-mod worker;
+#[cfg(test)]
+mod vault_tests;
 mod workspace;
 
 pub use roger_backend_models::{llm, models, ticket_prefix};
 pub use roger_db as db;
 pub use roger_integrations as integrations;
+pub use roger_mcp::vault;
 pub use roger_runtime as runtime;
+pub use roger_worker as worker;
 
 #[cfg(test)]
 pub(crate) use auth::compute_artifact_preview_token;
@@ -151,7 +152,7 @@ fn main() {
     if let Some(code) = runtime::build_slots::run_if_requested() {
         std::process::exit(code);
     }
-    if let Some(code) = worker::cli::run_if_requested() {
+    if let Some(code) = worker::cli::run_if_requested(hub::transfer::receive::worker_routes) {
         std::process::exit(code);
     }
     if let Some(code) = hub::cli::run_if_requested() {

@@ -1,5 +1,6 @@
 use crate::db::Database;
 use devices::DeviceService;
+use crate::worker::bearer::{constant_time_eq, extract_bearer};
 use crate::runtime::acp_manager::{SessionTokenInfo, SessionTokenStore};
 use axum::{
     extract::Request,
@@ -18,25 +19,6 @@ pub(crate) mod devices;
 
 pub(crate) use crate::coordination::access::compute_artifact_preview_token;
 pub use crate::coordination::access::{AuthContext, PreviewSigner};
-
-pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-pub(crate) fn extract_bearer(auth_header: Option<&str>) -> Option<&str> {
-    let h = auth_header?;
-    h.strip_prefix("Bearer ")
-        .or_else(|| h.strip_prefix("bearer "))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
 
 fn check_auth_token(
     expected: &str,

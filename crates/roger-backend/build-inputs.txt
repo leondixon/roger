@@ -12,11 +12,15 @@ crates/roger-db/Cargo.toml
 crates/roger-db/src
 crates/roger-integrations/Cargo.toml
 crates/roger-integrations/src
+crates/roger-mcp/Cargo.toml
+crates/roger-mcp/src
 crates/roger-protocol/Cargo.toml
 crates/roger-protocol/src
 crates/roger-runtime/Cargo.toml
 crates/roger-runtime/src
 crates/roger-sync/Cargo.toml
 crates/roger-sync/src
+crates/roger-worker/Cargo.toml
+crates/roger-worker/src
 crates/roger-workspace/Cargo.toml
 crates/roger-workspace/src

@@ -1814,7 +1814,7 @@ mod tests {
     use crate::runtime::acp_manager::SessionTokenInfo;
     use crate::runtime::agent_registry::AgentRegistry;
     use crate::worker::protocol::{WorkerCapabilities, WorkerNodeRecord};
-    use crate::worker::server::{build_worker_router, WorkerServerConfig, WorkerServerState};
+    use crate::worker::server::{build_worker_router, no_extra_routes, WorkerServerConfig, WorkerServerState};
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use std::net::IpAddr;
     use tokio::net::TcpListener;
@@ -1899,7 +1899,7 @@ mod tests {
         };
         let (state, proxy_handle) = WorkerServerState::new(cfg).await.unwrap();
         let (hold_creates, held) = watch::channel(false);
-        let app = build_worker_router(state.clone()).layer(axum::middleware::from_fn(
+        let app = build_worker_router(state.clone(), no_extra_routes).layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
                 let mut held = held.clone();
                 async move {

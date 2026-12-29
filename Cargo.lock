@@ -3447,9 +3447,11 @@ dependencies = [
  "roger-creator",
  "roger-db",
  "roger-integrations",
+ "roger-mcp",
  "roger-protocol",
  "roger-runtime",
  "roger-sync",
+ "roger-worker",
  "roger-workspace",
  "rusqlite",
  "serde",
@@ -3565,6 +3567,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "roger-mcp"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "dirs",
+ "libc",
+ "reqwest",
+ "ring",
+ "roger-backend-models",
+ "roger-db",
+ "roger-protocol",
+ "roger-runtime",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "roger-protocol"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -3576,6 +3599,7 @@ dependencies = [
 name = "roger-runtime"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "dirs",
  "futures-util",
@@ -3746,6 +3770,34 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "roger-worker"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "dirs",
+ "futures-util",
+ "libc",
+ "reqwest",
+ "ring",
+ "roger-backend-models",
+ "roger-db",
+ "roger-integrations",
+ "roger-mcp",
+ "roger-protocol",
+ "roger-runtime",
+ "roger-workspace",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]

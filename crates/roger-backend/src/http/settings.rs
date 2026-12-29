@@ -384,7 +384,7 @@ async fn setup_status(
 
 async fn setup_snapshot(state: &ServerState, refresh: bool) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
-    let status = crate::setup::status(&settings, &state.agents, refresh).await;
+    let status = crate::runtime::setup::status(&settings, &state.agents, refresh).await;
     match fallback::save_setup_engines(&state.db, &status.engines) {
         Ok(true) => fallback::refresh_routing(state),
         Ok(false) => {}
@@ -394,7 +394,7 @@ async fn setup_snapshot(state: &ServerState, refresh: bool) -> Response {
 }
 
 async fn setup_install(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
-    if let Err(e) = crate::setup::start_install(&id) {
+    if let Err(e) = crate::runtime::setup::start_install(&id) {
         let code = if e.contains("already installing") {
             StatusCode::CONFLICT
         } else {
@@ -407,7 +407,7 @@ async fn setup_install(State(state): State<ServerState>, Path(id): Path<String>)
 
 async fn setup_sign_in(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
-    match crate::setup::open_sign_in(&id, &settings, &state.data_dir).await {
+    match crate::runtime::setup::open_sign_in(&id, &settings, &state.data_dir).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }

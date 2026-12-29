@@ -672,7 +672,7 @@ async fn the_worker_router_asks_for_its_token_on_transfer_routes() {
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = build_worker_router(state);
+    let app = build_worker_router(state, super::worker_routes);
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });

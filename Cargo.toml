@@ -20,6 +20,8 @@ members = [
     "crates/roger-db",
     "crates/roger-integrations",
     "crates/roger-runtime",
+    "crates/roger-mcp",
+    "crates/roger-worker",
     "crates/roger-backend",
     "crates/roger-web",
 ]
@@ -48,6 +50,8 @@ roger-workspace = { path = "crates/roger-workspace" }
 roger-db = { path = "crates/roger-db" }
 roger-integrations = { path = "crates/roger-integrations" }
 roger-runtime = { path = "crates/roger-runtime" }
+roger-mcp = { path = "crates/roger-mcp" }
+roger-worker = { path = "crates/roger-worker" }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -171,6 +175,12 @@ inherits = "dev"
 opt-level = 2
 
 [profile.dev-fast.package.roger-backend]
+opt-level = 0
+
+[profile.dev-fast.package.roger-mcp]
+opt-level = 0
+
+[profile.dev-fast.package.roger-worker]
 opt-level = 0
 
 [profile.release]
