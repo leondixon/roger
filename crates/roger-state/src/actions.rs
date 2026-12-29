@@ -12,6 +12,7 @@ impl AppState {
         self.note_user_activity();
         self.store_card_inputs();
         let effect = self.apply_action_inner(action);
+        self.drop_left_thread_card();
         self.reconcile_card_inputs();
         self.sync_front_card_catch_up(0);
         self.sync_file_filter();
