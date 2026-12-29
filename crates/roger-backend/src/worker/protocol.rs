@@ -922,9 +922,13 @@ pub struct WorkerUpdateFromGitReq {
 pub struct WorkerUpdateFromGitResp {
     pub ok: bool,
     #[serde(default)]
+    pub already_up_to_date: bool,
+    #[serde(default)]
     pub build_id: Option<String>,
     #[serde(default)]
     pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

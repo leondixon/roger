@@ -45,6 +45,12 @@ pub struct GitUpdateResult {
     pub commit: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitUpdateOutcome {
+    Updated(GitUpdateResult),
+    AlreadyUpToDate { branch: String, commit: String },
+}
+
 #[derive(Clone)]
 pub struct UpdateTarget {
     pub exe: PathBuf,
@@ -635,7 +641,7 @@ pub async fn rebuild_from_git(
     repo_url: Option<&str>,
     running_commit: Option<&str>,
     running_dirty: Option<bool>,
-) -> Result<GitUpdateResult, String> {
+) -> Result<GitUpdateOutcome, String> {
     let path_env = augmented_path_env();
     let branch = branch
         .map(str::trim)
@@ -677,9 +683,10 @@ pub async fn rebuild_from_git(
     }
 
     if commits_match(Some(&remote_sha), running_commit) && running_dirty != Some(true) {
-        return Err(format!(
-            "origin/{branch} ({remote_sha}) is already running on this worker."
-        ));
+        return Ok(GitUpdateOutcome::AlreadyUpToDate {
+            branch: branch.to_string(),
+            commit: remote_sha,
+        });
     }
 
     if !is_managed {
@@ -723,10 +730,10 @@ pub async fn rebuild_from_git(
         .map_err(|e| format!("Cannot read rebuilt binary at {}: {e}", built_bin.display()))?;
     let sha = fingerprint(&bytes);
     install(exe, &bytes, &sha).await?;
-    Ok(GitUpdateResult {
+    Ok(GitUpdateOutcome::Updated(GitUpdateResult {
         build_id: sha,
         commit: remote_sha,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -866,5 +873,79 @@ mod tests {
         linux_caps.commit = Some("a5224321".to_string());
         linux_caps.commit_epoch = Some(1_700_000_200);
         assert_eq!(classify_mismatch_with(&linux_caps, &hub, no_builds), None);
+    }
+
+    #[tokio::test]
+    async fn rebuild_from_git_returns_already_up_to_date_when_running_origin_main() {
+        let base = std::env::temp_dir().join(format!(
+            "roger-self-update-git-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let remote = base.join("remote.git");
+        let work = base.join("work");
+        let data = base.join("data");
+        fs::create_dir_all(&remote).unwrap();
+        fs::create_dir_all(work.join("crates/roger-backend")).unwrap();
+        fs::create_dir_all(&data).unwrap();
+
+        let git = |cwd: &Path, args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        git(&remote, &["init", "--bare", "--initial-branch=main"]);
+        git(&work, &["init", "--initial-branch=main"]);
+        fs::write(
+            work.join("crates/roger-backend/Cargo.toml"),
+            "[package]\nname = \"roger-backend\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-m", "init"]);
+        git(
+            &work,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        git(&work, &["push", "-u", "origin", "main"]);
+        let head_short: String = git(&work, &["rev-parse", "HEAD"])
+            .chars()
+            .take(12)
+            .collect();
+
+        let outcome = rebuild_from_git(
+            &base.join("roger-backend"),
+            &data,
+            Some(&work),
+            Some("main"),
+            None,
+            Some(&head_short),
+            Some(false),
+        )
+        .await
+        .expect("already up to date should succeed");
+
+        assert_eq!(
+            outcome,
+            GitUpdateOutcome::AlreadyUpToDate {
+                branch: "main".to_string(),
+                commit: head_short,
+            }
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

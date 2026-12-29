@@ -22,8 +22,8 @@ use crate::worker::protocol::{
     WorkerNodeRecord, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerProbeResponse,
     WorkerPushBranchReq, WorkerPushBranchResp, WorkerRefsResponse, WorkerRepoSyncReq,
     WorkerRepoSyncResp, WorkerSeedOriginReq, WorkerSetProjectsRootReq, WorkerSyncedSettings,
-    WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateState, WorkerUpdateStatus,
-    TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
+    WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateFromGitResp, WorkerUpdateState,
+    WorkerUpdateStatus, TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
 };
 use crate::worker::self_update;
 use crate::workspace::git_diff;
@@ -286,6 +286,7 @@ struct NodeUpdateTracker {
     restarting_since: Option<Instant>,
     saw_disconnect_while_restarting: bool,
     permanent_unsupported: bool,
+    git_up_to_date: bool,
     updated_at: String,
 }
 
@@ -302,6 +303,7 @@ impl NodeUpdateTracker {
             restarting_since: None,
             saw_disconnect_while_restarting: false,
             permanent_unsupported: false,
+            git_up_to_date: false,
             updated_at: Utc::now().to_rfc3339(),
         }
     }
@@ -316,6 +318,7 @@ impl NodeUpdateTracker {
         self.restarting_since = None;
         self.saw_disconnect_while_restarting = false;
         self.permanent_unsupported = false;
+        self.git_up_to_date = false;
         self.updated_at = Utc::now().to_rfc3339();
     }
 
@@ -2478,6 +2481,34 @@ impl WorkerNodeManager {
         self.publish_views(state);
     }
 
+    fn record_git_already_up_to_date(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        target_build: Option<&str>,
+        note: String,
+    ) {
+        {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, target_build);
+            tracker.queued_by_user = false;
+            tracker.state = WorkerUpdateState::Idle;
+            tracker.target_build_id = target_build.map(str::to_string);
+            tracker.error = Some(note);
+            tracker.attempts = 0;
+            tracker.next_retry_at = None;
+            tracker.next_retry_at_iso = None;
+            tracker.restarting_since = None;
+            tracker.saw_disconnect_while_restarting = false;
+            tracker.git_up_to_date = true;
+            tracker.updated_at = Utc::now().to_rfc3339();
+        }
+        self.publish_views(state);
+    }
+
     fn record_permanent_unsupported(
         &self,
         state: &AppState,
@@ -2629,7 +2660,8 @@ impl WorkerNodeManager {
             } else if matches!(
                 tracker.state,
                 WorkerUpdateState::Uploading | WorkerUpdateState::Building
-            ) {
+            ) || tracker.git_up_to_date
+            {
                 Action::None { publish: changed }
             } else if mismatch.is_protected_manual_build() {
                 if tracker.state != WorkerUpdateState::Idle
@@ -2836,6 +2868,7 @@ impl WorkerNodeManager {
                 tracker.next_retry_at = None;
                 tracker.next_retry_at_iso = None;
                 tracker.permanent_unsupported = false;
+                tracker.git_up_to_date = false;
                 tracker.error = None;
                 tracker.updated_at = Utc::now().to_rfc3339();
             }
@@ -3033,6 +3066,11 @@ impl WorkerNodeManager {
                     };
                     return Err(format!("{} is busy (HTTP 409): {detail}", node.name));
                 }
+                _ if is_legacy_git_already_up_to_date(status, &reason) => {
+                    let note = format_legacy_git_up_to_date_note(&node.name, &reason);
+                    self.record_git_already_up_to_date(state, node_id, Some(target_key), note);
+                    return Ok(self.view_for_record(state, node));
+                }
                 _ => {
                     let err = if reason.trim().is_empty() {
                         format!(
@@ -3052,6 +3090,31 @@ impl WorkerNodeManager {
                 }
             }
         }
+        let body = resp.text().await.unwrap_or_default();
+        if let Ok(parsed) = serde_json::from_str::<WorkerUpdateFromGitResp>(&body) {
+            if parsed.already_up_to_date {
+                let branch = parsed
+                    .branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("main");
+                let note = match parsed
+                    .commit
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(sha) => format!("{} is already running origin/{branch} ({sha}).", node.name),
+                    None => format!(
+                        "{} is already running the latest origin/{branch}.",
+                        node.name
+                    ),
+                };
+                self.record_git_already_up_to_date(state, node_id, Some(target_key), note);
+                return Ok(self.view_for_record(state, node));
+            }
+        }
         {
             let mut guard = self
                 .update_trackers
@@ -3066,6 +3129,7 @@ impl WorkerNodeManager {
             tracker.next_retry_at_iso = None;
             tracker.restarting_since = Some(Instant::now());
             tracker.saw_disconnect_while_restarting = false;
+            tracker.git_up_to_date = false;
             tracker.updated_at = Utc::now().to_rfc3339();
         }
         self.publish_views(state);
@@ -4809,6 +4873,25 @@ fn ensure_tracker_for_build<'a>(
         }
     }
     (entry, changed)
+}
+
+fn is_legacy_git_already_up_to_date(status: reqwest::StatusCode, reason: &str) -> bool {
+    let trimmed = reason.trim();
+    status == reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        && trimmed.starts_with("origin/")
+        && trimmed.contains("is already running on this worker")
+}
+
+fn format_legacy_git_up_to_date_note(node_name: &str, reason: &str) -> String {
+    let trimmed = reason.trim();
+    if let Some(ref_part) = trimmed
+        .strip_suffix(" is already running on this worker.")
+        .or_else(|| trimmed.strip_suffix(" is already running on this worker"))
+    {
+        format!("{node_name} is already running {ref_part}.")
+    } else {
+        format!("{node_name}: {trimmed}")
+    }
 }
 
 fn is_cross_os(worker_os: Option<&str>) -> bool {
@@ -10910,6 +10993,129 @@ for raw in sys.stdin:
 
         server.abort();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn git_self_update_already_up_to_date_succeeds_without_failure_or_retry_loop() {
+        for legacy_500 in [false, true] {
+            let (state, dir) =
+                make_test_state_with_timings(Duration::from_millis(15), Duration::from_secs(5));
+            let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let hits_clone = hits.clone();
+            let app = axum::Router::new().route(
+                "/worker/update/from-git",
+                axum::routing::post(move || {
+                    let hits = hits_clone.clone();
+                    async move {
+                        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if legacy_500 {
+                            (
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                axum::Json(serde_json::json!({
+                                    "error": "origin/main (ec2e3a5d40a1) is already running on this worker."
+                                })),
+                            )
+                        } else {
+                            (
+                                axum::http::StatusCode::OK,
+                                axum::Json(serde_json::json!({
+                                    "ok": true,
+                                    "already_up_to_date": true,
+                                    "commit": "ec2e3a5d40a1",
+                                    "branch": "main",
+                                })),
+                            )
+                        }
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+
+            insert_worker_in_db(
+                &state,
+                "node_pi5",
+                "Raspberry Pi 5",
+                &format!("http://{addr}"),
+                "tok",
+                true,
+            );
+
+            let mut hb = make_test_heartbeat(
+                "node_pi5",
+                0,
+                Some("pi5-build"),
+                WORKER_PROTOCOL_VERSION,
+                Some(true),
+            );
+            hb.os = "linux".to_string();
+            hb.arch = FOREIGN_LINUX_ARCH.to_string();
+            hb.target = Some(FOREIGN_LINUX_TARGET.to_string());
+            hb.worker_version = "0.0.1".to_string();
+            hb.commit = Some("ec2e3a5d40a1".to_string());
+            hb.can_git_update = Some(true);
+            hb.capabilities.os = Some("linux".to_string());
+            hb.capabilities.arch = Some(FOREIGN_LINUX_ARCH.to_string());
+            hb.capabilities.target = Some(FOREIGN_LINUX_TARGET.to_string());
+            hb.capabilities.worker_version = Some("0.0.1".to_string());
+            hb.capabilities.commit = Some("ec2e3a5d40a1".to_string());
+            hb.capabilities.commit_epoch = Some(1_600_000_000);
+            hb.capabilities.can_git_update = Some(true);
+
+            let node_before = state.db.get_worker_node("node_pi5").unwrap().unwrap();
+            let _ = state.db.update_worker_node_runtime(
+                &node_before.id,
+                WorkerNodeStatus::Online,
+                Some(&hb.normalized_capabilities()),
+                Some(&hb.telemetry),
+                None,
+                None,
+                None,
+                Some(None),
+            );
+
+            let view = state
+                .workers
+                .update_node(&state, "node_pi5")
+                .await
+                .expect("already-up-to-date git self-update should not error");
+            assert_eq!(view.update_status.state, WorkerUpdateState::Idle);
+            assert_eq!(
+                view.update_status.error.as_deref(),
+                Some("Raspberry Pi 5 is already running origin/main (ec2e3a5d40a1).")
+            );
+            assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            state
+                .workers
+                .handle_heartbeat(&state, "node_pi5", hb.clone())
+                .await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+            let after_hb = state.workers.view_for_record(
+                &state,
+                state.db.get_worker_node("node_pi5").unwrap().unwrap(),
+            );
+            assert_eq!(after_hb.update_status.state, WorkerUpdateState::Idle);
+            assert_eq!(
+                after_hb.update_status.error.as_deref(),
+                Some("Raspberry Pi 5 is already running origin/main (ec2e3a5d40a1).")
+            );
+
+            let manual_again = state
+                .workers
+                .update_node(&state, "node_pi5")
+                .await
+                .expect("manual retry should re-check origin/main cleanly");
+            assert_eq!(manual_again.update_status.state, WorkerUpdateState::Idle);
+            assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+            server.abort();
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[tokio::test]

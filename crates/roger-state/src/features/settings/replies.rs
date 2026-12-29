@@ -207,14 +207,16 @@ impl AppState {
                     .insert(field::worker_max_slots(&worker.id), max.to_string());
                 self.set_success_toast(format!("{} max threads set to {max}", worker.name));
             }
-            (WorkerCommand::Upgrade { .. }, WorkerReply::Upgrade(worker)) => {
-                self.set_info_toast(format!("{} is restarting with the new build", worker.name));
-            }
-            (WorkerCommand::ForceUpgrade { .. }, WorkerReply::ForceUpgrade(worker)) => {
-                self.set_info_toast(format!("{} is restarting with the new build", worker.name));
+            (WorkerCommand::Upgrade { .. }, WorkerReply::Upgrade(worker))
+            | (WorkerCommand::ForceUpgrade { .. }, WorkerReply::ForceUpgrade(worker)) => {
+                self.announce_worker_upgrade(worker);
             }
             (WorkerCommand::UpgradeWhenIdle { .. }, WorkerReply::UpgradeWhenIdle(worker)) => {
-                self.set_info_toast(format!("{} will update when it is idle", worker.name));
+                if worker.update_status.state == roger_protocol::WorkerUpdateState::WaitingForIdle {
+                    self.set_info_toast(format!("{} will update when it is idle", worker.name));
+                } else {
+                    self.announce_worker_upgrade(worker);
+                }
             }
             (WorkerCommand::SyncConfig { id, .. }, WorkerReply::SyncConfig(reply)) => {
                 let name = self.worker_name(id);
@@ -260,6 +262,22 @@ impl AppState {
                 self.set_success_toast(format!("Saved projects folder for {}", worker.name));
             }
             _ => {}
+        }
+    }
+
+    fn announce_worker_upgrade(&mut self, worker: &WorkerNodeView) {
+        if worker.update_status.state == roger_protocol::WorkerUpdateState::Restarting {
+            self.set_info_toast(format!("{} is restarting with the new build", worker.name));
+        } else if let Some(note) = worker
+            .update_status
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.set_info_toast(note.to_string());
+        } else {
+            self.set_info_toast(format!("{} is already up to date", worker.name));
         }
     }
 

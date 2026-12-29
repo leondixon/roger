@@ -1550,21 +1550,33 @@ fn update_state_banner(view: &View<'_>, worker: &WorkerNodeView) -> Option<Eleme
         .map(|b| format!(" (target build {})", short_hash(b, 8)))
         .unwrap_or_default();
     let (tone, text) = match worker.update_status.state {
-        WorkerUpdateState::Idle if !is_offline(worker) => match worker.mismatch {
-            Some(WorkerMismatchKind::WorkerNewer) => (
-                Tone::Warning,
-                "Worker is running a newer Roger build than this hub. Auto-update is paused to avoid downgrading; click Match Hub Build to replace it.".to_string(),
-            ),
-            Some(WorkerMismatchKind::DifferentProfile) => (
-                Tone::Warning,
-                "Worker is running a different build profile at the same commit. Auto-update is paused; click Match Hub Build to replace it.".to_string(),
-            ),
-            Some(WorkerMismatchKind::DifferentBuild) => (
-                Tone::Warning,
-                "Worker is running a different Roger build with ambiguous provenance. Auto-update is paused; click Match Hub Build to replace it.".to_string(),
-            ),
-            _ => return None,
-        },
+        WorkerUpdateState::Idle if !is_offline(worker) => {
+            if let Some(note) = worker
+                .update_status
+                .error
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                (Tone::Warning, note.to_string())
+            } else {
+                match worker.mismatch {
+                    Some(WorkerMismatchKind::WorkerNewer) => (
+                        Tone::Warning,
+                        "Worker is running a newer Roger build than this hub. Auto-update is paused to avoid downgrading; click Match Hub Build to replace it.".to_string(),
+                    ),
+                    Some(WorkerMismatchKind::DifferentProfile) => (
+                        Tone::Warning,
+                        "Worker is running a different build profile at the same commit. Auto-update is paused; click Match Hub Build to replace it.".to_string(),
+                    ),
+                    Some(WorkerMismatchKind::DifferentBuild) => (
+                        Tone::Warning,
+                        "Worker is running a different Roger build with ambiguous provenance. Auto-update is paused; click Match Hub Build to replace it.".to_string(),
+                    ),
+                    _ => return None,
+                }
+            }
+        }
         WorkerUpdateState::WaitingForIdle => (
             Tone::Warning,
             format!(

@@ -1169,12 +1169,24 @@ async fn update_from_git_handler(
     )
     .await
     {
-        Ok(res) => {
+        Ok(self_update::GitUpdateOutcome::Updated(res)) => {
             spawn_restart(&state, target, query.force);
             Json(WorkerUpdateFromGitResp {
                 ok: true,
+                already_up_to_date: false,
                 build_id: Some(res.build_id),
                 commit: Some(res.commit),
+                branch: None,
+            })
+            .into_response()
+        }
+        Ok(self_update::GitUpdateOutcome::AlreadyUpToDate { branch, commit }) => {
+            Json(WorkerUpdateFromGitResp {
+                ok: true,
+                already_up_to_date: true,
+                build_id: self_update::build_id().map(str::to_string),
+                commit: Some(commit),
+                branch: Some(branch),
             })
             .into_response()
         }
