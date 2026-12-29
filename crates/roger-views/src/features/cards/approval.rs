@@ -11,9 +11,10 @@ use roger_core::{
 };
 use roger_kit::{
     button_with_kbd, divider, hstack, label, menu, paragraph, popover, scroll_area, scroll_scope,
-    slack_text_field, spacer, text_field, ButtonVariant, FieldProps, MenuItem,
+    slack_text_field, spacer, split_wrapping_row, text_field, wrapping_row, ButtonVariant,
+    FieldProps, MenuItem,
 };
-use roger_layout::{Align, Element, ElementKind, LayoutStyle, Placement};
+use roger_layout::{Align, Element, ElementKind, Justify, LayoutStyle, Placement};
 use roger_protocol::{ApprovalRequestRecord, SlackChannel, SlackCommand};
 use roger_state::features::cards::approval::{
     approval_reject_draft, approval_revise_draft, APPROVAL_REASON, APPROVAL_REVISION,
@@ -156,6 +157,7 @@ impl Card<'_> {
                     .padding(Edges::xy(8.0, 5.0))
                     .gap(6.0)
                     .align(Align::Center)
+                    .min_w(0.0)
                     .shrink(0.0),
             )
             .with_background(bg)
@@ -168,18 +170,21 @@ impl Card<'_> {
                 },
             ))
             .with_radius(7.0)
-            .child(Element::text(
-                label_text,
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 12.5,
-                    weight: FontWeight::Regular,
-                    line_height: 1.45,
-                    color: tokens.text_primary,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            ))
+            .child(
+                Element::text(
+                    label_text,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 12.5,
+                        weight: FontWeight::Regular,
+                        line_height: 1.45,
+                        color: tokens.text_primary,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )
+                .ellipsis(),
+            )
             .child(spacer())
             .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 13.0));
         if self.busy {
@@ -432,16 +437,9 @@ impl Card<'_> {
                 },
             ));
         let action_pill = request_mono_pill(tokens, self.approval.action.as_str());
-        let row = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .gap(6.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            )
-            .child(source_pill)
-            .child(action_pill);
+        let pills = wrapping_row(6.0).child(source_pill).child(action_pill);
+        let mut row = split_wrapping_row(8.0).child(pills);
+        row.style.flex_shrink = 0.0;
         if !self.form.is_post {
             return row;
         }
@@ -514,7 +512,7 @@ impl Card<'_> {
             }
             el
         };
-        row.child(spacer()).child(
+        row.child(
             Element::row(Role::TabList)
                 .with_label("Message view")
                 .with_style(
@@ -552,6 +550,7 @@ impl Card<'_> {
                     .min_h(33.0)
                     .gap(10.0)
                     .align(Align::Center)
+                    .min_w(0.0)
                     .shrink(0.0),
             )
             .child(
@@ -568,6 +567,7 @@ impl Card<'_> {
             .with_style(LayoutStyle::column().w_full().px(14.0).shrink(0.0));
         if let Some(from) = post.from {
             let from = label(from.clone(), 13.0, FontWeight::Regular, tokens.text_primary)
+                .ellipsis()
                 .with_test_id("appr-from")
                 .with_label(from);
             envelope = envelope
@@ -605,7 +605,9 @@ impl Card<'_> {
                     .margin(Edges::new(0.0, 0.0, 0.0, -6.0))
                     .gap(5.0)
                     .align(Align::Center)
-                    .shrink(0.0),
+                    .min_w(0.0)
+                    .max_w_full()
+                    .shrink(1.0),
             )
             .with_background(if hovered {
                 tokens.bg_surface_hover
@@ -621,39 +623,46 @@ impl Card<'_> {
                 },
             ))
             .with_radius(tokens.radius_sm)
-            .child(label(to, 13.0, FontWeight::Regular, tokens.text_primary))
+            .child(
+                label(to, 13.0, FontWeight::Regular, tokens.text_primary).ellipsis(),
+            )
             .child(Element::icon(IconKind::ChevronDown, tokens.text_primary, 13.0));
         if self.busy {
             trigger = trigger.with_effects(0.5, 0.0, 0.0);
         }
-        let mut value = hstack(6.0)
-            .with_style(
-                LayoutStyle::row()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(6.0)
-                    .align(Align::Center),
-            )
-            .child(trigger);
+        let mut dest_group = wrapping_row(6.0).child(trigger);
         if post.is_reply {
             let how = if self.form.destination.is_some() {
                 "Sends as a new message"
             } else {
                 "Reply in thread"
             };
-            value = value.child(
+            dest_group = dest_group.child(
                 label(
                     format!("· {how}"),
                     13.0,
                     FontWeight::Regular,
                     tokens.text_muted,
                 )
+                .ellipsis()
                 .with_test_id("appr-reply")
                 .with_label(how),
             );
         }
+        let mut value = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .grow(1.0)
+                    .shrink(1.0)
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .justify(Justify::SpaceBetween)
+                    .wrapping(),
+            )
+            .child(dest_group);
         if let Some(chip) = self.revert_chip(ApprovalField::Destination, "destination") {
-            value = value.child(spacer()).child(chip);
+            value = value.child(chip);
         }
         envelope
             .child(self.envelope_row("To", value))
@@ -811,16 +820,11 @@ impl Card<'_> {
             .child(self.envelope())
             .child(self.message());
         if !pinged.is_empty() || revert.is_some() {
-            let mut foot = Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .padding(Edges::xy(14.0, 6.0))
-                        .gap(8.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                );
-            if !pinged.is_empty() {
+            let mut foot = split_wrapping_row(8.0);
+            foot.style = foot.style.padding(Edges::xy(14.0, 6.0)).shrink(0.0);
+            if pinged.is_empty() {
+                foot.style.justify_content = Justify::End;
+            } else {
                 let notifies = format!("Notifies {}", pinged.join(", "));
                 foot = foot.child(
                     label(
@@ -829,12 +833,13 @@ impl Card<'_> {
                         FontWeight::Regular,
                         self.ctx.tokens.text_muted,
                     )
+                    .ellipsis()
                     .with_test_id("appr-notifies")
                     .with_label(notifies),
                 );
             }
             if let Some(chip) = revert {
-                foot = foot.child(spacer()).child(chip);
+                foot = foot.child(chip);
             }
             letter = letter.child(divider(tokens)).child(foot);
         }
@@ -1029,13 +1034,14 @@ impl Card<'_> {
                     .px(8.0)
                     .py(5.0)
                     .align(Align::Center)
+                    .min_w(0.0)
                     .shrink(0.0),
             )
             .with_radius(tokens.radius_sm)
             .with_action(self.pick(channel))
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer)
-            .child(label(name, 12.5, FontWeight::Regular, tokens.text_primary));
+            .child(label(name, 12.5, FontWeight::Regular, tokens.text_primary).ellipsis());
         if self.ctx.is_hovered(&test_id) {
             row = row.with_background(tokens.bg_surface_hover);
         } else if chosen {
@@ -1183,16 +1189,7 @@ impl Card<'_> {
     }
 
     fn actions(&self, rejecting: bool) -> Element {
-        let mut row = Element::row(Role::Region)
-            .with_test_id("appr-actions")
-            .with_label("Approval actions")
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .gap(6.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            );
+        let mut buttons = wrapping_row(8.0);
         if rejecting {
             let reason_draft = approval_reject_draft(&self.approval.id);
             let reason_uploading = self
@@ -1219,7 +1216,7 @@ impl Card<'_> {
                 CardsAction::RejectRequest(self.id()).into(),
                 self.busy || reason_uploading,
             );
-            row = row.child(confirm).child(self.action_button(
+            buttons = buttons.child(confirm).child(self.action_button(
                 "appr-cancel-reject",
                 "Cancel",
                 RequestButtonTone::Ghost,
@@ -1235,7 +1232,7 @@ impl Card<'_> {
             } else {
                 "Approve edited · once"
             };
-            row = row
+            buttons = buttons
                 .child(self.action_button(
                     "appr-approve",
                     approve,
@@ -1253,6 +1250,11 @@ impl Card<'_> {
                     self.rejecting_toggle(true),
                 ));
         }
+        let mut row = split_wrapping_row(8.0)
+            .with_test_id("appr-actions")
+            .with_label("Approval actions")
+            .child(buttons);
+        row.style.flex_shrink = 0.0;
         let count = self.form.edited.len();
         let hint = if count > 0 {
             let fields = if count == 1 { "field" } else { "fields" };
@@ -1277,6 +1279,7 @@ impl Card<'_> {
                     wrap: false,
                 },
             )
+            .ellipsis()
             .with_test_id("appr-hint")
             .with_label(hint),
         )

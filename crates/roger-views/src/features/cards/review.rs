@@ -17,7 +17,8 @@ use roger_core::{
 use roger_kit::rich::reference_hover;
 use roger_kit::{
     badge, button, button_with_kbd, divider, hstack, label, menu, mode_toggle, paragraph,
-    rich::MarkdownView, scroll_area, scroll_scope, spacer, ButtonVariant, MenuItem, Tone,
+    rich::MarkdownView, scroll_area, scroll_scope, split_wrapping_row, wrapping_row, ButtonVariant,
+    MenuItem, Tone,
 };
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{OrchSuggestedAction, OrchTask, OrchTaskStatus};
@@ -141,16 +142,6 @@ fn section() -> Element {
 fn line() -> Element {
     Element::row(Role::Region)
         .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
-}
-
-fn lines(items: Vec<Element>, per_line: usize) -> Element {
-    let mut column = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
-    let mut items = items.into_iter().peekable();
-    while items.peek().is_some() {
-        column = column.child(line().children(items.by_ref().take(per_line)));
-    }
-    column
 }
 
 fn dot(color: Color) -> Element {
@@ -451,16 +442,26 @@ impl<'a, 'c> Card<'a, 'c> {
                     + measure_head_text(branch, FontKind::Mono.normal(), 11.0, FontWeight::Regular);
                 items.push(HeadItem::new(
                     hstack(4.0)
-                        .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
+                        .with_style(
+                            LayoutStyle::row()
+                                .gap(4.0)
+                                .align(Align::Center)
+                                .min_w(0.0)
+                                .max_w_full()
+                                .shrink(1.0),
+                        )
                         .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                        .child(Element::text(
-                            branch,
-                            super::head::head_text_style(
-                                FontKind::Mono,
-                                FontWeight::Regular,
-                                tokens.text_muted,
-                            ),
-                        )),
+                        .child(
+                            Element::text(
+                                branch,
+                                super::head::head_text_style(
+                                    FontKind::Mono,
+                                    FontWeight::Regular,
+                                    tokens.text_muted,
+                                ),
+                            )
+                            .ellipsis(),
+                        ),
                     width,
                 ));
             }
@@ -472,10 +473,7 @@ impl<'a, 'c> Card<'a, 'c> {
                         11.0,
                         FontWeight::Regular,
                     );
-                    items.push(HeadItem::new(
-                        meta(project).with_style(LayoutStyle::default().shrink(0.0)),
-                        width,
-                    ));
+                    items.push(HeadItem::new(meta(project).ellipsis(), width));
                 }
             }
         }
@@ -657,18 +655,21 @@ impl<'a, 'c> Card<'a, 'c> {
                 self.pill(&id, &domain.label, action)
                     .with_tooltip(domain.tooltip.clone())
                     .child(dot(color))
-                    .child(Element::text(
-                        domain.label.clone(),
-                        TextStyle {
-                            font: FontKind::Sans,
-                            size: 11.0,
-                            weight: FontWeight::Regular,
-                            line_height: 1.4,
-                            color: tokens.text_primary,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
-                    ))
+                    .child(
+                        Element::text(
+                            domain.label.clone(),
+                            TextStyle {
+                                font: FontKind::Sans,
+                                size: 11.0,
+                                weight: FontWeight::Regular,
+                                line_height: 1.4,
+                                color: tokens.text_primary,
+                                align: TextAlign::Left,
+                                wrap: false,
+                            },
+                        )
+                        .ellipsis(),
+                    )
                     .child(Element::text(
                         domain.paths.len().to_string(),
                         TextStyle {
@@ -707,23 +708,14 @@ impl<'a, 'c> Card<'a, 'c> {
                 },
             )));
         }
-        let mut strip = Element::column(Role::Region)
+        let mut strip = wrapping_row(6.0)
             .with_label("Touched domains")
-            .with_style(
-                LayoutStyle::column()
-                    .w_full()
-                    .margin(Edges::xy(0.0, 2.0))
-                    .gap(5.0)
-                    .shrink(0.0),
-            );
-        let mut iter = pills.into_iter().peekable();
-        while iter.peek().is_some() {
-            strip = strip.child(
-                Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
-                    .children(iter.by_ref().take(3)),
-            );
-        }
+            .children(pills);
+        strip.style = strip
+            .style
+            .w_full()
+            .margin(Edges::xy(0.0, 2.0))
+            .shrink(0.0);
         Some(strip)
     }
 
@@ -741,6 +733,8 @@ impl<'a, 'c> Card<'a, 'c> {
                     .padding(Edges::xy(8.0, 2.0))
                     .gap(5.0)
                     .align(Align::Center)
+                    .min_w(0.0)
+                    .max_w_full()
                     .shrink(0.0),
             )
             .with_background(if lit {
@@ -956,30 +950,35 @@ impl<'a, 'c> Card<'a, 'c> {
         let startable = ctx.state.startable_actions(task).len();
         let selected = ctx.state.selected_actions(task).len();
 
-        let mut head = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(6.0))
-            .child(Element::icon(
-                IconKind::Sparkle,
-                tokens.text_secondary,
-                12.0,
-            ))
-            .child(
-                label("Pick work to start", 11.0, FontWeight::SemiBold, tokens.text_secondary)
+        let mut head = split_wrapping_row(8.0).child(
+            hstack(6.0)
+                .child(Element::icon(
+                    IconKind::Sparkle,
+                    tokens.text_secondary,
+                    12.0,
+                ))
+                .child(
+                    label(
+                        "Pick work to start",
+                        11.0,
+                        FontWeight::SemiBold,
+                        tokens.text_secondary,
+                    )
                     .with_letter_spacing_em(0.02),
-            )
-            .child(spacer());
+                ),
+        );
+        head.style.flex_shrink = 0.0;
         if startable > 0 {
             let hint = if selected > 0 {
                 format!("{selected} of {startable} selected")
             } else {
                 "Select one or more".to_string()
             };
-            let mut tools = Element::row(Role::Region)
-                .with_style(LayoutStyle::row().gap(12.0).align(Align::Center).shrink(0.0))
-                .child(
-                    label(hint, 11.0, FontWeight::Regular, tokens.text_muted)
-                        .with_test_id("audit-selection-hint"),
-                );
+            let mut tools = wrapping_row(6.0).child(
+                label(hint, 11.0, FontWeight::Regular, tokens.text_muted)
+                    .ellipsis()
+                    .with_test_id("audit-selection-hint"),
+            );
             if selected < startable {
                 let action = ReviewAction::SelectSuggestions {
                     task_id: self.id(),
@@ -1046,41 +1045,44 @@ impl<'a, 'c> Card<'a, 'c> {
         };
         let name = action.label.clone();
 
+        let mut title_row = wrapping_row(8.0)
+            .child(
+                label(
+                    name.clone(),
+                    12.0,
+                    if selected {
+                        FontWeight::SemiBold
+                    } else {
+                        FontWeight::Medium
+                    },
+                    if locked {
+                        tokens.text_secondary
+                    } else {
+                        tokens.text_strong
+                    },
+                )
+                .ellipsis(),
+            )
+            .child(
+                label(
+                    kind,
+                    10.0,
+                    FontWeight::SemiBold,
+                    if started {
+                        tokens.success
+                    } else if selected {
+                        tokens.accent_text
+                    } else {
+                        tokens.text_muted
+                    },
+                )
+                .with_style(LayoutStyle::default().shrink(0.0))
+                .with_letter_spacing_em(0.04),
+            );
+        title_row.style = title_row.style.w_full().shrink(0.0);
         let mut copy = Element::column(Role::Region)
             .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(2.0))
-            .child(
-                Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().gap(8.0).align(Align::Center))
-                    .child(label(
-                        name.clone(),
-                        12.0,
-                        if selected {
-                            FontWeight::SemiBold
-                        } else {
-                            FontWeight::Medium
-                        },
-                        if locked {
-                            tokens.text_secondary
-                        } else {
-                            tokens.text_strong
-                        },
-                    ))
-                    .child(
-                        label(
-                            kind,
-                            10.0,
-                            FontWeight::SemiBold,
-                            if started {
-                                tokens.success
-                            } else if selected {
-                                tokens.accent_text
-                            } else {
-                                tokens.text_muted
-                            },
-                        )
-                        .with_letter_spacing_em(0.04),
-                    ),
-            );
+            .child(title_row);
         if let Some(holder) = holder {
             let title = strip_status_refs(&holder.title).into_owned();
             let open = self
@@ -1091,12 +1093,11 @@ impl<'a, 'c> Card<'a, 'c> {
                 )
                 .with_label(format!("Open thread {title}"));
             let note = format!("Being worked on in “{title}”.");
-            copy = copy.child(
-                Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
-                    .child(label(note, 11.0, FontWeight::Regular, tokens.text_secondary))
-                    .child(open),
-            );
+            let mut holder_row = wrapping_row(5.0)
+                .child(label(note, 11.0, FontWeight::Regular, tokens.text_secondary).ellipsis())
+                .child(open);
+            holder_row.style = holder_row.style.w_full().shrink(0.0);
+            copy = copy.child(holder_row);
         } else if let Some(text) = action.description.as_deref().filter(|d| !d.is_empty()) {
             copy = copy.child(status_linked_text(
                 ctx,
@@ -1273,16 +1274,12 @@ impl<'a, 'c> Card<'a, 'c> {
         if !self.facts.read_only || (!show_repo && !show_node) {
             return None;
         }
-        let mut row = line()
-            .with_test_id("audit-target-repo-row")
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .padding(Edges::new(10.0, 0.0, 0.0, 0.0))
-                    .gap(8.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            );
+        let mut row = wrapping_row(6.0).with_test_id("audit-target-repo-row");
+        row.style = row
+            .style
+            .w_full()
+            .padding(Edges::new(10.0, 0.0, 0.0, 0.0))
+            .shrink(0.0);
         let mut popovers: Vec<Element> = Vec::new();
 
         if show_repo {
@@ -1341,12 +1338,15 @@ impl<'a, 'c> Card<'a, 'c> {
                 popovers.push(list);
             }
             if self.task.project_id.is_none() && chosen.is_empty() && !show_node {
-                row = row.child(label(
-                    "Pick a repo to land code, or stay repo-less",
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                ));
+                row = row.child(
+                    label(
+                        "Pick a repo to land code, or stay repo-less",
+                        11.0,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    )
+                    .ellipsis(),
+                );
             }
         }
 
@@ -1514,7 +1514,10 @@ impl<'a, 'c> Card<'a, 'c> {
             .map(|(text, _, _)| text.as_str())
             .collect::<Vec<_>>()
             .join(" · ");
-        let mut status = line().with_test_id("review-status").with_label(text);
+        let mut status = wrapping_row(6.0)
+            .with_test_id("review-status")
+            .with_label(text);
+        status.style = status.style.w_full().shrink(0.0);
         let testing = !facts.push_failed && task.status == OrchTaskStatus::Testing;
         for (index, (text, color, sep_before)) in parts.into_iter().enumerate() {
             if index > 0 && sep_before {
@@ -1522,7 +1525,7 @@ impl<'a, 'c> Card<'a, 'c> {
             } else if index == 0 && testing {
                 status = status.child(Element::icon(IconKind::Loader2, muted, 10.0));
             }
-            status = status.child(label(text, 11.0, FontWeight::Regular, color));
+            status = status.child(label(text, 11.0, FontWeight::Regular, color).ellipsis());
         }
         section().child(status)
     }

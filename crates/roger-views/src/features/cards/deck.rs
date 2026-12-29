@@ -931,7 +931,6 @@ pub(super) fn build_card_head(
             )
             .ellipsis();
             title_el.style.max_width = Dim::Px(260.0);
-            title_el.style.flex_shrink = 0.0;
             let width =
                 measure_head_text(&t.title, FontKind::Sans.normal(), 11.0, FontWeight::Medium)
                     .min(260.0);
@@ -946,7 +945,7 @@ pub(super) fn build_card_head(
                 proj,
                 head_text_style(FontKind::Sans, FontWeight::Regular, tokens.text_muted),
             )
-            .with_style(LayoutStyle::default().shrink(0.0)),
+            .ellipsis(),
             width,
         ));
     }
@@ -959,12 +958,22 @@ pub(super) fn build_card_head(
             15.0 + measure_head_text(branch, FontKind::Mono.normal(), 11.0, FontWeight::Regular);
         items.push(HeadItem::new(
             hstack(4.0)
-                .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
+                .with_style(
+                    LayoutStyle::row()
+                        .gap(4.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .max_w_full()
+                        .shrink(1.0),
+                )
                 .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                .child(Element::text(
-                    branch,
-                    head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted),
-                )),
+                .child(
+                    Element::text(
+                        branch,
+                        head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted),
+                    )
+                    .ellipsis(),
+                ),
             width,
         ));
     }

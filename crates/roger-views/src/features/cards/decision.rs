@@ -11,7 +11,7 @@ use roger_core::{
 };
 use roger_kit::{
     button_with_kbd, divider, flat_radio_option, label, rich::MarkdownView, scroll_area,
-    scroll_scope, spacer, ButtonVariant,
+    scroll_scope, split_wrapping_row, wrapping_row, ButtonVariant,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::OrchDecision;
@@ -204,29 +204,20 @@ pub(super) fn build_decision_card(
         .iter()
         .filter(|a| a.task_id == card.task_id)
         .count();
-    let mut footer = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(button_with_kbd(
-            "deck-dismiss",
-            "Dismiss",
-            ButtonVariant::Ghost,
-            None,
-            None,
-            Some("⌘2"),
-            UiAction::DismissDeckCard(card.id.clone()),
-            ctx.is_hovered("deck-dismiss"),
-            ctx.is_focused("deck-dismiss"),
-            tokens,
-        ));
+    let mut footer_left = wrapping_row(8.0).child(button_with_kbd(
+        "deck-dismiss",
+        "Dismiss",
+        ButtonVariant::Ghost,
+        None,
+        None,
+        Some("⌘2"),
+        UiAction::DismissDeckCard(card.id.clone()),
+        ctx.is_hovered("deck-dismiss"),
+        ctx.is_focused("deck-dismiss"),
+        tokens,
+    ));
     if artifact_count > 0 {
-        footer = footer.child(button_with_kbd(
+        footer_left = footer_left.child(button_with_kbd(
             "decision-artifacts",
             format!("Artifacts ({artifact_count})"),
             ButtonVariant::Ghost,
@@ -242,7 +233,6 @@ pub(super) fn build_decision_card(
             tokens,
         ));
     }
-    let footer = footer.child(spacer());
     let send = UiAction::ApproveDecision {
         decision_id: card.decision_id.clone().unwrap_or_default(),
     };
@@ -313,7 +303,13 @@ pub(super) fn build_decision_card(
     if !can_submit {
         primary = primary.with_disabled(true).with_effects(0.5, 0.0, 0.0);
     }
-    let footer = footer.children(hold_buttons(ctx, card, send).unwrap_or_else(|| vec![primary]));
+    let mut footer = split_wrapping_row(8.0)
+        .child(footer_left)
+        .child(
+            wrapping_row(8.0)
+                .children(hold_buttons(ctx, card, send).unwrap_or_else(|| vec![primary])),
+        );
+    footer.style = footer.style.padding(Edges::xy(22.0, 11.0)).shrink(0.0);
 
     base.child(build_card_head(ctx, card, active_idx, total))
         .children(card_relations(ctx, card))

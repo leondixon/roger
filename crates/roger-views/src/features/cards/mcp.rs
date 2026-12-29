@@ -50,12 +50,9 @@ pub fn build_mcp_setup_card(
     };
     let view = ctx.state.mcp_view(setup);
 
-    let details = vec![label(
-        card.name,
-        11.0,
-        FontWeight::Medium,
-        tokens.text_primary,
-    )];
+    let details = vec![
+        label(card.name, 11.0, FontWeight::Medium, tokens.text_primary).ellipsis(),
+    ];
     let mut content = body(ctx, &format!("mcp-body-{}", setup.id));
     if let Some(asked) = setup.request_text.as_deref().filter(|t| !t.is_empty()) {
         content = content.child(card.note(format!("You asked: “{asked}”")));
@@ -254,12 +251,9 @@ impl Card<'_, '_> {
                     .min_w(0.0)
                     .gap(2.0),
             )
-            .child(label(
-                title,
-                12.5,
-                FontWeight::Medium,
-                tokens.text_primary,
-            ));
+            .child(
+                label(title, 12.5, FontWeight::Medium, tokens.text_primary).ellipsis(),
+            );
         if !hint.is_empty() {
             words = words.child(self.note(hint));
         }
@@ -325,7 +319,9 @@ impl Card<'_, '_> {
                     .align(Align::Start)
                     .px(12.0)
                     .py(10.0)
-                    .shrink(0.0),
+                    .min_w(0.0)
+                    .shrink(0.0)
+                    .clip(),
             )
             .with_radius(tokens.radius_md)
             .with_border(Border::new(
@@ -1139,13 +1135,22 @@ impl Card<'_, '_> {
         if ctx.state.mcp_confirming_remove(setup) {
             let question = Element::column(Role::Region)
                 .with_label(format!("Remove {name}?"))
-                .with_style(LayoutStyle::column().gap(2.0).shrink(1.0).min_w(0.0))
-                .child(label(
-                    format!("Remove {name}?"),
-                    12.0,
-                    FontWeight::SemiBold,
-                    ctx.tokens.text_strong,
-                ))
+                .with_style(
+                    LayoutStyle::column()
+                        .gap(2.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .max_w_full(),
+                )
+                .child(
+                    label(
+                        format!("Remove {name}?"),
+                        12.0,
+                        FontWeight::SemiBold,
+                        ctx.tokens.text_strong,
+                    )
+                    .ellipsis(),
+                )
                 .child(self.note(
                     "Agents lose it on their next turn. Its saved keys and sign-in are deleted.",
                 ));
@@ -1194,7 +1199,7 @@ impl Card<'_, '_> {
             .child(
                 Element::row(Role::Region)
                     .with_style(LayoutStyle::row().grow(1.0).shrink(1.0).min_w(0.0).clip())
-                    .child(label(value, 12.0, FontWeight::Regular, tokens.text_primary)),
+                    .child(label(value, 12.0, FontWeight::Regular, tokens.text_primary).ellipsis()),
             );
         if let Some(change) = change {
             fact = fact.child(change);

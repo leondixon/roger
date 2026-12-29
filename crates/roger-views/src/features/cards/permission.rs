@@ -7,7 +7,7 @@ use roger_core::{
     Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, IconKind, PermissionTier,
     RichText, Role, SettingsSection, TextAlign, TextSpan, TextStyle, UiAction,
 };
-use roger_kit::{diff_view, divider, hstack, paragraph};
+use roger_kit::{diff_view, divider, hstack, paragraph, wrapping_row};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{PermissionOption, PermissionRequestEvent, StreamTarget, ToolCallRecord};
 use roger_state::approvals::{classify_permission_option, option_for_tier, pick_rule_option};
@@ -331,11 +331,13 @@ fn choices(
     });
 
     let row = |choices: Vec<Choice<'_>>| {
-        hstack(6.0).children(
+        let mut el = wrapping_row(6.0).children(
             choices
                 .into_iter()
                 .map(|choice| choice_button(ctx, request, choice, busy)),
-        )
+        );
+        el.style = el.style.w_full().shrink(0.0);
+        el
     };
     let mut group = Element::column(Role::Region)
         .with_test_id("perm-choices")
@@ -413,25 +415,27 @@ fn scope_note(ctx: &RenderCtx<'_>, project: Option<&str>) -> Element {
             .with_border(Border::new(1.0, tokens.focus_ring))
             .with_radius(3.0);
     }
-    Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .align(Align::Center)
-                .shrink(0.0),
+    let mut note = wrapping_row(4.0)
+        .child(
+            Element::rich_text(RichText::new(
+                &base,
+                vec![
+                    TextSpan::new("Always allow", &strong),
+                    TextSpan::new(
+                        format!(" saves this exact action for {project}. Revoke it anytime in "),
+                        &base,
+                    ),
+                ],
+            ))
+            .with_style(LayoutStyle::default().min_w(0.0).max_w_full()),
         )
-        .child(Element::rich_text(RichText::new(
-            &TextStyle { wrap: false, ..base },
-            vec![
-                TextSpan::new("Always allow", &TextStyle { wrap: false, ..strong }),
-                TextSpan::new(
-                    format!(" saves this exact action for {project}. Revoke it anytime in "),
-                    &TextStyle { wrap: false, ..base },
-                ),
-            ],
-        )))
-        .child(link)
-        .child(Element::text(".", TextStyle { wrap: false, ..base }))
+        .child(
+            hstack(0.0)
+                .child(link)
+                .child(Element::text(".", TextStyle { wrap: false, ..base })),
+        );
+    note.style = note.style.w_full().shrink(0.0);
+    note
 }
 
 pub fn build_permission_card(
