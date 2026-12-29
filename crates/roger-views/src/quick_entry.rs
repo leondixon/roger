@@ -155,14 +155,17 @@ fn footer(ctx: &RenderCtx<'_>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .align(Align::Center)
                 .gap(10.0)
-                .shrink(0.0),
+                .shrink(0.0)
+                .clip(),
         )
         .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 18.0))
         .child(repository_chip(ctx))
         .child(
             label(hint, 11.0, FontWeight::Regular, tokens.text_muted)
+                .ellipsis()
                 .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
         )
         .child(send)
@@ -208,6 +211,7 @@ fn repository_chip(ctx: &RenderCtx<'_>) -> Element {
                 .h(24.0)
                 .px(8.0)
                 .gap(5.0)
+                .min_w(0.0)
                 .max_w(170.0)
                 .align(Align::Center)
                 .shrink(0.0)
@@ -217,7 +221,7 @@ fn repository_chip(ctx: &RenderCtx<'_>) -> Element {
         .with_border(Border::new(1.0, edge))
         .with_radius(999.0)
         .child(Element::icon(IconKind::Folder, tokens.text_secondary, 11.0))
-        .child(label(name, 11.0, FontWeight::Medium, tokens.text_secondary))
+        .child(label(name, 11.0, FontWeight::Medium, tokens.text_secondary).ellipsis())
 }
 
 // why: the window is too small for a menu over the message, so the list takes its place.
@@ -243,14 +247,16 @@ fn repository_list(ctx: &RenderCtx<'_>) -> Element {
             .with_style(
                 LayoutStyle::row()
                     .w_full()
+                    .min_w(0.0)
                     .px(8.0)
                     .py(3.0)
                     .align(Align::Center)
-                    .shrink(0.0),
+                    .shrink(0.0)
+                    .clip(),
             )
             .with_background(fill)
             .with_radius(tokens.radius_sm)
-            .child(label(name, 12.0, FontWeight::Regular, tokens.text_primary))
+            .child(label(name, 12.0, FontWeight::Regular, tokens.text_primary).ellipsis())
     };
     let mut list = scroll_area(ctx.ui, "quick-entry-repos", tokens)
         .with_role(Role::Menu)
