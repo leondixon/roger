@@ -231,11 +231,14 @@ pub fn build_failed_card(
             .shrink(0.0),
     );
 
+    content.style.flex_grow = 1.0;
+
     base.with_test_id("failed-card")
         .child(head(ctx, "Failed", tokens.danger, details, (index, total)))
         .children(relations_strip(ctx, task, false))
         .child(divider(tokens))
         .child(content)
+        .child(super::thread::card_chat_composer(ctx, task))
         .child(divider(tokens))
         .child(actions)
 }

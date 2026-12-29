@@ -198,6 +198,8 @@ pub fn build_blocked_card(
     )
     .with_background(tokens.bg_chat);
 
+    content.style.flex_grow = 1.0;
+
     base.child(head_with_controls(
         ctx,
         "Blocked",
@@ -209,6 +211,7 @@ pub fn build_blocked_card(
     .children(relations_strip(ctx, task, false))
     .child(divider(tokens))
     .child(content)
+    .child(super::thread::card_chat_composer(ctx, task))
     .child(divider(tokens))
     .child(actions)
 }

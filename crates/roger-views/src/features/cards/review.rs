@@ -206,15 +206,24 @@ pub fn build_review_card(
     body = body.children(card.suggestions());
     body = body.children(card.warning());
     body = body.children(card.target_repo());
-    if !card.facts.push_failed {
-        body = body.child(card.composer());
-    }
     body = body.child(card.status_line());
+
+    let pinned_composer = (!card.facts.push_failed).then(|| {
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .shrink(0.0)
+                    .padding(Edges::new(0.0, PAD_X, 6.0, PAD_X)),
+            )
+            .child(card.composer())
+    });
 
     base.child(card.head((active_idx, total)))
         .children(relations_strip(ctx, card.task, false))
         .child(divider(ctx.tokens))
         .child(body)
+        .children(pinned_composer)
         .children(recovery(&card))
         .children(close_confirm(&card))
         .child(footer(&card))

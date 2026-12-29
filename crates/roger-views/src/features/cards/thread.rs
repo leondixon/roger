@@ -1,7 +1,9 @@
 use super::model_flag;
+use super::note::flat_composer;
 use super::shell::{
     body, checkout_progress_section, footer, head, heading, markdown, prose, CardButton,
 };
+use crate::features::composer::{Composer, Stop};
 use crate::features::status_chips::relations_strip;
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
@@ -15,6 +17,7 @@ use roger_protocol::{
     OrchActivityStep, OrchActivitySummary, OrchTask, OrchTaskMessage, OrchTaskStatus,
     StatusRefTone, TaskCommand, ToolCallRecord,
 };
+use roger_state::features::composer::composer_field;
 use roger_state::features::dock::can_resume;
 use roger_state::logic::threads::activity::{
     format_activity_model_label, format_raw_log_toggle_label, is_waiting_task_status,
@@ -874,6 +877,68 @@ pub(super) fn previous_turn_summary_section(
     wrapper
 }
 
+pub(super) fn card_chat_composer(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let tokens = ctx.tokens;
+    let id = task.id.as_str();
+    let field = composer_field(id);
+    let live = task.status.is_live();
+    let running = task.status == OrchTaskStatus::Running;
+    let title = strip_status_refs(&task.title);
+    let props = Composer {
+        field: &field,
+        draft: id,
+        value: ctx.state.field_text(&field),
+        placeholder: if live {
+            "Queue a follow-up for when this turn finishes…"
+        } else {
+            "Steer or follow up on this thread…"
+        },
+        lines: 1..=6,
+        submit: DockAction::SendPaused(id.to_string()).into(),
+        send_label: if live {
+            "Queue follow-up"
+        } else {
+            "Send follow-up"
+        },
+        stop: running.then(|| Stop {
+            label: "Stop thread",
+            action: UiAction::StopActiveThread(task.id.clone()),
+        }),
+        catch_all: false,
+    };
+    let mut wrap = Element::column(Role::Region)
+        .with_test_id("thread-card-composer")
+        .with_label(format!("Follow up on {title}"))
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::new(0.0, 22.0, 8.0, 22.0))
+                .gap(6.0),
+        );
+    if !task.queued_messages.is_empty() {
+        let count = task.queued_messages.len();
+        let noun = if count == 1 {
+            "follow-up queued"
+        } else {
+            "follow-ups queued"
+        };
+        wrap = wrap.child(
+            Element::row(Role::Region)
+                .with_test_id("thread-queued-count")
+                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+                .child(Element::icon(IconKind::Clock, tokens.text_muted, 11.0))
+                .child(label(
+                    format!("{count} {noun}"),
+                    tokens.size_2xs,
+                    FontWeight::Medium,
+                    tokens.text_muted,
+                )),
+        );
+    }
+    wrap.child(flat_composer(ctx, &props))
+}
+
 pub fn build_thread_card(
     ctx: &RenderCtx<'_>,
     base: Element,
@@ -898,6 +963,7 @@ pub fn build_thread_card(
             ..Selectable::default()
         }),
     );
+    content.style.flex_grow = 1.0;
 
     let activity_open = is_card_activity_open(ctx, task);
     if let Some(push_err) = task
@@ -1069,6 +1135,7 @@ pub fn build_thread_card(
         .children(relations_strip(ctx, task, false))
         .child(divider(tokens))
         .child(content)
+        .child(card_chat_composer(ctx, task))
         .child(divider(tokens))
         .child(actions)
 }
@@ -1463,6 +1530,10 @@ mod tests {
         assert!(raw_expanded_frame
             .ui_tree
             .find_by_test_id("card-raw-log-body")
+            .is_some());
+        assert!(raw_expanded_frame
+            .ui_tree
+            .find_by_test_id("thread-card-composer")
             .is_some());
         assert_eq!(state.inspector_task_id, None);
     }
