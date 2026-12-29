@@ -250,6 +250,7 @@ fn filter_bar(ctx: &RenderCtx<'_>, task: &OrchTask, files: usize) -> Option<Elem
             .with_style(
                 LayoutStyle::row()
                     .w_full()
+                    .min_w(0.0)
                     .shrink(0.0)
                     .px(12.0)
                     .py(6.0)
@@ -257,7 +258,7 @@ fn filter_bar(ctx: &RenderCtx<'_>, task: &OrchTask, files: usize) -> Option<Elem
                     .align(Align::Center),
             )
             .with_background(tokens.accent_soft)
-            .child(text_line(said, tokens.size_xs, tokens.text_secondary))
+            .child(text_line(said, tokens.size_xs, tokens.text_secondary).ellipsis())
             .child(roger_kit::spacer())
             .child(small_button(
                 ctx,
@@ -350,10 +351,12 @@ fn toolbar(
             LayoutStyle::row()
                 .w_full()
                 .min_h(36.0)
+                .min_w(0.0)
                 .shrink(0.0)
                 .padding(Edges::xy(8.0, 6.0))
                 .gap(8.0)
-                .align(Align::Center),
+                .align(Align::Center)
+                .wrapping(),
         )
         .with_background(tokens.bg_surface)
         .with_radius(tokens.radius_md);
@@ -902,23 +905,23 @@ fn file_header(
                 .min_w(0.0)
                 .clip(),
         )
-        .child(Element::text(name, name_style));
+        .child(Element::text(name, name_style).ellipsis());
     if !dir.is_empty() {
-        path_row = path_row.child(
-            Element::text(
-                dir.trim_end_matches('/'),
-                TextStyle {
-                    font: FontKind::Mono,
-                    size: 10.5,
-                    weight: FontWeight::Regular,
-                    line_height: 1.3,
-                    color: tokens.text_secondary,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            )
-            .ellipsis(),
-        );
+        let mut dir_el = Element::text(
+            dir.trim_end_matches('/'),
+            TextStyle {
+                font: FontKind::Mono,
+                size: 10.5,
+                weight: FontWeight::Regular,
+                line_height: 1.3,
+                color: tokens.text_secondary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        )
+        .ellipsis();
+        dir_el.style.flex_shrink = 10.0;
+        path_row = path_row.child(dir_el);
     }
 
     let mut title = Element::row(Role::Button)
@@ -973,7 +976,7 @@ fn file_header(
         } else {
             format!("{} · {}", tier_label(meta.tier), meta.reason)
         };
-        title = title.child(text_line(hint, 10.5, tokens.text_muted));
+        title = title.child(text_line(hint, 10.5, tokens.text_muted).ellipsis());
     }
 
     let del_color = pick(tokens.theme, hex(0xf85149), hex(0xcf222e));

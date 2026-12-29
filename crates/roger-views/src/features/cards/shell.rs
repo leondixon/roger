@@ -5,10 +5,10 @@ use roger_core::{
     Role, ScrollAxis, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{
-    button_with_kbd, hstack, label, rich::MarkdownView, scroll_axis,
-    scroll_into_view, spacer, ButtonVariant,
+    button_with_kbd, hstack, label, rich::MarkdownView, scroll_axis, scroll_into_view, spacer,
+    split_wrapping_row, wrapping_row, ButtonVariant,
 };
-use roger_layout::{Align, Dim, Element, LayoutStyle};
+use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     CheckoutFailure, CheckoutState, OrchTask, OrchTaskStatus, SettingsCommand, TaskCommand,
 };
@@ -120,18 +120,18 @@ pub(super) fn row() -> Element {
 }
 
 pub(super) fn footer(left: Vec<Element>, right: Vec<Element>) -> Element {
-    row()
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 10.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .children(left)
-        .child(spacer())
-        .children(right)
+    let mut el = split_wrapping_row(8.0);
+    el.style = el.style.padding(Edges::xy(22.0, 10.0)).shrink(0.0);
+    if left.is_empty() && !right.is_empty() {
+        el.style.justify_content = Justify::End;
+    }
+    if !left.is_empty() {
+        el = el.child(wrapping_row(8.0).children(left));
+    }
+    if !right.is_empty() {
+        el = el.child(wrapping_row(8.0).children(right));
+    }
+    el
 }
 
 pub(super) struct CardButton<'a> {
@@ -416,31 +416,28 @@ pub(super) fn checkout_progress_section(ctx: &RenderCtx<'_>, task: &OrchTask) ->
             ),
         };
 
-        let header = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .align(Align::Center)
-                    .gap(8.0)
-                    .shrink(0.0),
+        let mut header = split_wrapping_row(8.0)
+            .child(
+                Element::text(
+                    repo_name,
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 11.5,
+                        weight: FontWeight::Medium,
+                        line_height: 1.3,
+                        color: tokens.text_primary,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )
+                .ellipsis(),
             )
-            .child(Element::text(
-                repo_name,
-                TextStyle {
-                    font: FontKind::Mono,
-                    size: 11.5,
-                    weight: FontWeight::Medium,
-                    line_height: 1.3,
-                    color: tokens.text_primary,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            ))
-            .child(spacer())
             .child(
                 label(status_text.clone(), 11.5, FontWeight::Medium, status_color)
+                    .ellipsis()
                     .with_test_id(format!("checkout-status-{}", repo.repo_id)),
             );
+        header.style.flex_shrink = 0.0;
 
         let mut bar = Element::row(Role::Status)
             .with_test_id(format!("checkout-progress-{}", repo.repo_id))
@@ -488,6 +485,8 @@ pub(super) fn checkout_progress_section(ctx: &RenderCtx<'_>, task: &OrchTask) ->
                     .w_full()
                     .align(Align::Center)
                     .gap(8.0)
+                    .wrapping()
+                    .min_w(0.0)
                     .shrink(0.0),
             );
 

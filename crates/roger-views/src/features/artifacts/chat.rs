@@ -14,8 +14,8 @@ use roger_core::{
     RichText, Role, SpanChip, TextAlign, TextSpan, TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    badge, label, menu, mono_line, scroll_area, status_dot, stick_to_end, ButtonVariant, MenuItem,
-    Tone,
+    badge, label, menu, mono_line, scroll_area, split_wrapping_row, status_dot, stick_to_end,
+    wrapping_row, ButtonVariant, MenuItem, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{
@@ -577,23 +577,25 @@ fn resolved_footer(
     chat: &OrchArtifactSideChat,
 ) -> Element {
     let tokens = ctx.tokens;
-    Element::row(Role::Region)
-        .with_test_id("note-resolved-footer")
+    let status = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
-                .w_full()
-                .shrink(0.0)
-                .padding(Edges::xy(14.0, 10.0))
                 .gap(8.0)
-                .align(Align::Center),
+                .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
+                .shrink(1.0),
         )
         .child(status_dot(Tone::Success, 6.0, tokens))
-        .child(text_line(
-            "Resolved · Saved in history",
-            tokens.size_xs,
-            tokens.text_muted,
-        ))
-        .child(roger_kit::spacer())
+        .child(
+            text_line(
+                "Resolved · Saved in history",
+                tokens.size_xs,
+                tokens.text_muted,
+            )
+            .ellipsis(),
+        );
+    let buttons = wrapping_row(6.0)
         .child(small_button(
             ctx,
             "note-all-history",
@@ -612,7 +614,13 @@ fn resolved_footer(
                 artifact_id: artifact.id.clone(),
                 chat_id: chat.id.clone(),
             }),
-        ))
+        ));
+    let mut row = split_wrapping_row(6.0)
+        .with_test_id("note-resolved-footer")
+        .child(status)
+        .child(buttons);
+    row.style = row.style.shrink(0.0).padding(Edges::xy(14.0, 10.0));
+    row
 }
 
 pub fn history_pane(
@@ -1035,6 +1043,7 @@ fn tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, shown: &OrchArtifactSideCh
         let mut row = Element::row(Role::Region).with_style(
             LayoutStyle::row()
                 .grow(1.0)
+                .min_w(0.0)
                 .gap(6.0)
                 .px(2.0)
                 .align(Align::Center),
@@ -1073,7 +1082,8 @@ fn tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, shown: &OrchArtifactSideCh
                 LayoutStyle::column()
                     .h_full()
                     .max_w(156.0)
-                    .shrink(0.0)
+                    .min_w(0.0)
+                    .shrink(1.0)
                     .clip(),
             )
             .with_action(action(DocumentAction::SelectSideChat {
@@ -1088,22 +1098,21 @@ fn tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, shown: &OrchArtifactSideCh
             .child(underline);
         list = list.child(tab);
     }
-    list = list.child(
-        Element::row(Role::Region)
-            .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
-            .child(xs_icon_button(
-                ctx,
-                "artifact-chat-new",
-                "New side chat tab",
-                IconKind::Plus,
-                13.0,
-                action(DocumentAction::NewSideChat(artifact.id.clone())),
-            )),
-    );
+    let add_btn = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
+        .child(xs_icon_button(
+            ctx,
+            "artifact-chat-new",
+            "New side chat tab",
+            IconKind::Plus,
+            13.0,
+            action(DocumentAction::NewSideChat(artifact.id.clone())),
+        ));
     let mut bar = Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .w_full()
             .h(39.0)
+            .min_w(0.0)
             .shrink(0.0)
             .padding(Edges::new(0.0, 12.0, 0.0, 18.0))
             .gap(10.0)
@@ -1118,7 +1127,7 @@ fn tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, shown: &OrchArtifactSideCh
             action(DocumentAction::CloseSideChat(artifact.id.clone())),
         ));
     }
-    bar.child(list).child(icon_button(
+    bar.child(list).child(add_btn).child(icon_button(
         ctx,
         "artifact-chat-close",
         "Close side chat",
@@ -1207,6 +1216,8 @@ pub(crate) fn model_picker(
                 .h(24.0)
                 .px(7.0)
                 .gap(6.0)
+                .min_w(0.0)
+                .max_w_full()
                 .shrink(0.0)
                 .align(Align::Center),
         )
@@ -1229,7 +1240,7 @@ pub(crate) fn model_picker(
             CursorKind::Pointer
         });
     button = button.children(brand_logo(display.brand, 12.0, tokens));
-    button = button.child(label(model_label, tokens.size_xs, FontWeight::Medium, fg));
+    button = button.child(label(model_label, tokens.size_xs, FontWeight::Medium, fg).ellipsis());
     if let Some(tag) = display.tag {
         button = button.child(label(
             tag,
@@ -1242,9 +1253,8 @@ pub(crate) fn model_picker(
     if disabled {
         button = button.with_effects(0.5, 0.0, 0.0);
     }
-    let mut row = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().shrink(0.0).gap(6.0))
-        .child(button);
+    let mut row = wrapping_row(6.0).child(button);
+    row.style = row.style.w_full().shrink(0.0);
     if let Some(picker) = &effort_picker {
         let effort_button = format!("{prefix}-effort-button");
         let effort_menu = format!("{prefix}-effort-menu");
@@ -1427,6 +1437,7 @@ fn anchor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideC
         .with_style(
             LayoutStyle::column()
                 .w_full()
+                .min_w(0.0)
                 .shrink(0.0)
                 .padding(Edges::xy(18.0, 10.0))
                 .gap(6.0),
@@ -1443,11 +1454,9 @@ fn anchor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideC
         .flatten()
         .collect();
         if !meta.is_empty() {
-            block = block.child(text_line(
-                meta.join(" · "),
-                tokens.size_xs,
-                tokens.text_muted,
-            ));
+            block = block.child(
+                text_line(meta.join(" · "), tokens.size_xs, tokens.text_muted).ellipsis(),
+            );
         }
     }
     block
@@ -1622,13 +1631,12 @@ fn intro(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideCh
         ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.03),
     };
     let starters = starter_prompts_for_artifact_kind(&artifact.kind);
-    let mut list = Element::column(Role::Region).with_style(
-        LayoutStyle::column()
-            .shrink(0.0)
-            .margin(Edges::new(2.0, 0.0, 0.0, 0.0))
-            .gap(5.0)
-            .align(Align::Start),
-    );
+    let mut list = wrapping_row(6.0);
+    list.style = list
+        .style
+        .w_full()
+        .shrink(0.0)
+        .margin(Edges::new(2.0, 0.0, 0.0, 0.0));
     for (index, prompt) in starters.into_iter().enumerate() {
         let id = format!("artifact-chat-starter-{index}");
         let hovered = ctx.is_hovered(&id);
@@ -1640,6 +1648,8 @@ fn intro(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideCh
                 .with_style(
                     LayoutStyle::row()
                         .padding(Edges::xy(10.0, 5.0))
+                        .min_w(0.0)
+                        .max_w_full()
                         .shrink(0.0)
                         .align(Align::Center),
                 )
@@ -1666,16 +1676,19 @@ fn intro(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideCh
                 .with_focusable(true)
                 .with_focused(focused)
                 .with_cursor(CursorKind::Pointer)
-                .child(label(
-                    prompt,
-                    tokens.size_xs,
-                    FontWeight::Medium,
-                    if hovered {
-                        tokens.text_strong
-                    } else {
-                        tokens.text_primary
-                    },
-                )),
+                .child(
+                    label(
+                        prompt,
+                        tokens.size_xs,
+                        FontWeight::Medium,
+                        if hovered {
+                            tokens.text_strong
+                        } else {
+                            tokens.text_primary
+                        },
+                    )
+                    .ellipsis(),
+                ),
         );
     }
     intro.child(list)
@@ -1698,12 +1711,8 @@ fn said(
                 .align(Align::End),
         );
     if !quotes.is_empty() {
-        let mut chips = Element::row(Role::Region).with_style(
-            LayoutStyle::row()
-                .gap(4.0)
-                .justify(Justify::End)
-                .shrink(0.0),
-        );
+        let mut chips = wrapping_row(6.0);
+        chips.style = chips.style.w_full().justify(Justify::End).shrink(0.0);
         for quote in quotes {
             chips = chips.child(
                 badge(
@@ -2181,14 +2190,22 @@ fn footer(
     let status_el = if show_green_dot {
         Element::row(Role::Region)
             .with_test_id("artifact-chat-state")
-            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+            .with_style(
+                LayoutStyle::row()
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .min_w(0.0)
+                    .max_w_full()
+                    .shrink(1.0),
+            )
             .child(status_dot(Tone::Success, 6.0, tokens))
-            .child(text_line(status, tokens.size_xs, tokens.text_muted))
+            .child(text_line(status, tokens.size_xs, tokens.text_muted).ellipsis())
     } else {
-        text_line(status, tokens.size_xs, tokens.text_muted).with_test_id("artifact-chat-state")
+        text_line(status, tokens.size_xs, tokens.text_muted)
+            .with_test_id("artifact-chat-state")
+            .ellipsis()
     };
-    let mut actions = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0));
+    let mut actions = wrapping_row(6.0);
     if open && (edits > 0 || messages > 0) {
         let (artifact_id, chat_id) = ids();
         actions = actions.child(button(
@@ -2241,10 +2258,10 @@ fn footer(
             action(DocumentAction::CloseSideChat(artifact.id.clone())),
         ));
     }
-    let row = Element::row(Role::Region)
-        .with_style(side_chat_footer_style())
-        .child(status_el)
-        .child(roger_kit::spacer())
-        .child(actions);
+    let base_style = side_chat_footer_style();
+    let mut row = split_wrapping_row(8.0).child(status_el).child(actions);
+    row.style.padding = base_style.padding;
+    row.style.min_height = base_style.min_height;
+    row.style.flex_shrink = 0.0;
     Some(row)
 }

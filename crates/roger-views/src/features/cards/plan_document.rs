@@ -9,7 +9,7 @@ use roger_core::{
 use roger_kit::rich::{highlight_text, MarkdownView};
 use roger_kit::{
     button, chip_toggle, divider, label, mono_line, paragraph, scroll_area, scroll_axis,
-    scroll_scope, spacer, ButtonVariant,
+    scroll_scope, spacer, split_wrapping_row, wrapping_row, ButtonVariant,
 };
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchPlanChangeSummary, PlanChangeKind};
@@ -64,17 +64,9 @@ fn revision_bar(
     let tokens = ctx.tokens;
     let reading = ctx.state.plan_reading(decision_id);
     let summarising = reading.summary_open;
-    let mut bar = row()
-        .with_label("Plan revision comparison")
-        .child(label(
-            format!("v{previous} → v{}", view.version),
-            11.5,
-            FontWeight::SemiBold,
-            tokens.text_secondary,
-        ))
-        .child(spacer());
+    let mut toggles = wrapping_row(6.0);
     if view.changed() > 0 {
-        bar = bar.child(iconed_chip(
+        toggles = toggles.child(iconed_chip(
             ctx,
             "plan-ai-summary",
             "AI Summary",
@@ -88,22 +80,37 @@ fn revision_bar(
     } else {
         format!("Compare with v{previous}")
     };
-    bar.child(iconed_chip(
-        ctx,
-        "plan-show-changes",
-        "Show changes",
-        !summarising && ctx.state.plan_shows_changes_only(decision_id, view),
-        Some(IconKind::Filter),
-        CardsAction::TogglePlanChanges(decision_id.to_string()).into(),
-    ))
-    .child(iconed_chip(
-        ctx,
-        "plan-compare",
-        &compare,
-        reading.comparing && !summarising,
-        Some(IconKind::Columns2),
-        CardsAction::TogglePlanCompare(decision_id.to_string()).into(),
-    ))
+    toggles = toggles
+        .child(iconed_chip(
+            ctx,
+            "plan-show-changes",
+            "Show changes",
+            !summarising && ctx.state.plan_shows_changes_only(decision_id, view),
+            Some(IconKind::Filter),
+            CardsAction::TogglePlanChanges(decision_id.to_string()).into(),
+        ))
+        .child(iconed_chip(
+            ctx,
+            "plan-compare",
+            &compare,
+            reading.comparing && !summarising,
+            Some(IconKind::Columns2),
+            CardsAction::TogglePlanCompare(decision_id.to_string()).into(),
+        ));
+    let mut bar = split_wrapping_row(8.0)
+        .with_label("Plan revision comparison")
+        .child(
+            label(
+                format!("v{previous} → v{}", view.version),
+                11.5,
+                FontWeight::SemiBold,
+                tokens.text_secondary,
+            )
+            .ellipsis(),
+        )
+        .child(toggles);
+    bar.style.flex_shrink = 0.0;
+    bar
 }
 
 fn section_tabs(
@@ -646,6 +653,7 @@ fn heading(ctx: &RenderCtx<'_>, artifact_id: &str, section: &PlanDisplaySection)
         FontWeight::SemiBold,
         ctx.tokens.text_strong,
     )
+    .ellipsis()
     .with_letter_spacing_em(-0.012)
     .with_selectable(Selectable {
         key: format!("plan-heading:{artifact_id}:{}", section.id),
@@ -1374,8 +1382,8 @@ pub(super) fn render_inline_diff_blocks(
                             FontWeight::Regular,
                             tokens.text_muted,
                         )
-                        .ellipsis()
-                        .with_style(LayoutStyle::default().grow(1.0).min_w(0.0).shrink(1.0)),
+                        .with_style(LayoutStyle::default().grow(1.0).min_w(0.0).shrink(1.0))
+                        .ellipsis(),
                     )
                     .child(
                         Element::row(Role::Button)
@@ -1698,26 +1706,11 @@ pub(crate) fn plan_sections(
                 };
                 let links = decision_links(ctx, view, &section.id);
                 let has_links = !links.is_empty();
-                let mut sec_head = Element::row(Role::Region)
-                    .with_style(
-                        LayoutStyle::row()
-                            .w_full()
-                            .align(Align::Center)
-                            .gap(8.0)
-                            .shrink(0.0),
-                    )
+                let mut sec_head = split_wrapping_row(8.0)
                     .child(heading(ctx, &view.artifact_id, section));
+                sec_head.style.flex_shrink = 0.0;
                 if has_links {
-                    sec_head = sec_head.child(spacer()).child(
-                        Element::row(Role::Region)
-                            .with_style(
-                                LayoutStyle::row()
-                                    .align(Align::Center)
-                                    .gap(8.0)
-                                    .shrink(0.0),
-                            )
-                            .children(links),
-                    );
+                    sec_head = sec_head.child(wrapping_row(6.0).children(links));
                 }
                 let mut sec_col = if side_highlighted {
                     Element::column(Role::Region)

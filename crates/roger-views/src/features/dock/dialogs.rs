@@ -177,6 +177,7 @@ fn check_row(
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .px(6.0)
                 .py(4.0)
                 .gap(8.0)
@@ -223,9 +224,12 @@ fn check_row(
         .child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().grow(1.0).min_w(0.0).clip())
-                .child(label(title, 11.0, FontWeight::Regular, tokens.text_primary)),
+                .child(label(title, 11.0, FontWeight::Regular, tokens.text_primary).ellipsis()),
         )
-        .child(label(status, 10.0, FontWeight::Regular, tokens.text_muted))
+        .child(
+            label(status, 10.0, FontWeight::Regular, tokens.text_muted)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        )
 }
 
 fn block_picker(ctx: &RenderCtx<'_>) -> Option<Element> {
@@ -343,7 +347,15 @@ fn chip(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiAction) -
         .with_action(action)
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
-        .with_style(LayoutStyle::row().h(22.0).px(8.0).align(Align::Center))
+        .with_style(
+            LayoutStyle::row()
+                .h(22.0)
+                .px(8.0)
+                .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
+                .clip(),
+        )
         .with_background(fill)
         .with_border(Border::new(
             1.0,
@@ -354,14 +366,14 @@ fn chip(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiAction) -
             },
         ))
         .with_radius(999.0)
-        .child(label(name, 10.5, FontWeight::Regular, tokens.text_primary))
+        .child(label(name, 10.5, FontWeight::Regular, tokens.text_primary).ellipsis())
 }
 
 fn flag_card(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let card = Element::column(Role::Dialog)
         .with_label("Fix classification")
-        .with_style(LayoutStyle::column().w(472.0).p(18.0).gap(12.0))
+        .with_style(LayoutStyle::column().w(472.0).max_w_full().p(18.0).gap(12.0))
         .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(12.0);
@@ -381,8 +393,8 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
                 .w_full()
                 .gap(5.0)
                 .align(Align::Center)
-                .min_w(0.0)
-                .clip(),
+                .wrapping()
+                .min_w(0.0),
         )
         .child(
             label("Used:", 10.5, FontWeight::Regular, tokens.text_muted)
@@ -403,7 +415,7 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
                 FontWeight::Regular,
                 tokens.text_muted,
             )
-            .with_style(LayoutStyle::default().shrink(0.0)),
+            .ellipsis(),
         );
     }
     let esc_note = task_routing_escalation_note(task);
@@ -516,18 +528,21 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
         );
     let mut context_box = Element::column(Role::Region)
         .with_label("Thread context")
-        .with_style(LayoutStyle::column().w_full().p(10.0).gap(4.0))
+        .with_style(LayoutStyle::column().w_full().min_w(0.0).p(10.0).gap(4.0))
         .with_background(tokens.bg_surface_hover)
         .with_radius(tokens.radius_md)
-        .child(label(
-            task.title.clone(),
-            12.0,
-            FontWeight::Medium,
-            tokens.text_primary,
-        ))
+        .child(
+            label(
+                task.title.clone(),
+                12.0,
+                FontWeight::Medium,
+                tokens.text_primary,
+            )
+            .ellipsis(),
+        )
         .child(used_row);
     if let Some(esc) = esc_note {
-        context_box = context_box.child(label(esc, 10.0, FontWeight::Regular, tokens.text_muted));
+        context_box = context_box.child(paragraph(esc, 10.0, tokens.text_muted, 1.3));
     }
     context_box = context_box.child(paragraph(
         format!("“{prompt}”"),
@@ -557,11 +572,14 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
+                .max_w_full()
                 .h(28.0)
                 .px(8.0)
                 .gap(6.0)
                 .align(Align::Center)
-                .shrink(0.0),
+                .shrink(0.0)
+                .clip(),
         )
         .with_background(if wt_open || wt_hovered {
             tokens.bg_surface_hover
@@ -579,21 +597,22 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
         .with_radius(tokens.radius_sm);
     if let Some(slug) = selected_wt {
         let wt_slot = selected_wt_entry.as_ref().map(|e| e.slot);
-        wt_btn = wt_btn.child(mono_line(
-            slug,
-            11.0,
-            work_type_color(slug, wt_slot, tokens),
-        ));
+        wt_btn = wt_btn.child(
+            mono_line(slug, 11.0, work_type_color(slug, wt_slot, tokens)).ellipsis(),
+        );
         if let Some(slot) = wt_slot {
             wt_btn = wt_btn.child(slot_chip(slot, tokens, BadgeSize::Compact));
         }
     } else {
-        wt_btn = wt_btn.child(label(
-            "Select work type…",
-            11.0,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+        wt_btn = wt_btn.child(
+            label(
+                "Select work type…",
+                11.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .ellipsis(),
+        );
     }
     wt_btn = wt_btn
         .child(spacer())
@@ -634,14 +653,24 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
         .children(wt_popover.flatten())
         .child(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().align(Align::Center))
-                .child(label(
-                    "Which routing slot should Roger have used?",
-                    11.5,
-                    FontWeight::Medium,
-                    tokens.text_primary,
-                ))
-                .child(spacer())
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .justify(Justify::SpaceBetween)
+                        .wrapping(),
+                )
+                .child(
+                    label(
+                        "Which routing slot should Roger have used?",
+                        11.5,
+                        FontWeight::Medium,
+                        tokens.text_primary,
+                    )
+                    .ellipsis(),
+                )
                 .child(super::link_button(
                     ctx,
                     toggle_id,
@@ -706,8 +735,10 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
         }
     }
     let reason = ctx.state.field_text(DOCK_FLAG_REASON);
-    let mut presets = Element::row(Role::Region).with_style(LayoutStyle::row().gap(5.0));
-    let mut more_presets = Element::row(Role::Region).with_style(LayoutStyle::row().gap(5.0));
+    let mut presets = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(5.0).wrapping().min_w(0.0));
+    let mut more_presets = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(5.0).wrapping().min_w(0.0));
     for (index, preset) in ROUTING_REASON_PRESETS.iter().enumerate() {
         let tile = chip(
             ctx,
@@ -836,7 +867,7 @@ fn remove_dialog(ctx: &RenderCtx<'_>) -> Option<Element> {
             let task = id.and_then(|id| ctx.state.task_by_id(id));
             let card = Element::column(Role::Dialog)
                 .with_label("Remove thread")
-                .with_style(LayoutStyle::column().w(420.0).p(18.0).gap(12.0))
+                .with_style(LayoutStyle::column().w(420.0).max_w_full().p(18.0).gap(12.0))
                 .with_background(tokens.bg_surface)
                 .with_border(Border::new(1.0, tokens.border_medium))
                 .with_radius(12.0);
@@ -855,11 +886,17 @@ fn remove_dialog(ctx: &RenderCtx<'_>) -> Option<Element> {
                     tokens,
                 )
             };
-            card.child(label(
+            card.child(Element::text(
                 format!("Remove “{}”?", task.title),
-                15.0,
-                FontWeight::SemiBold,
-                tokens.text_strong,
+                roger_core::TextStyle {
+                    font: roger_core::FontKind::Sans,
+                    size: 15.0,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.35,
+                    color: tokens.text_strong,
+                    align: roger_core::TextAlign::Left,
+                    wrap: true,
+                },
             ))
             .child(paragraph(
                 "It may hold work that is not merged. Removing the thread deletes that work.",

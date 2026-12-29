@@ -5,7 +5,7 @@ use roger_core::{
     FontWeight, IconKind, ImageCompareAction, ImageCompareMode, ObjectFit, Role, Size, TextAlign,
     TextStyle, UiAction,
 };
-use roger_kit::{label, ButtonVariant};
+use roger_kit::{label, split_wrapping_row, wrapping_row, ButtonVariant};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{artifact_media_path, OrchArtifact};
 use roger_state::features::artifacts::image_compare::{ImageCompareState, IMAGE_COMPARE_SLIDER};
@@ -129,16 +129,7 @@ pub fn build(
         )
         .with_selected(selected)
     };
-    let bar = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .shrink(0.0)
-                .px(12.0)
-                .py(6.0)
-                .gap(6.0)
-                .align(Align::Center),
-        )
+    let mut bar = split_wrapping_row(8.0)
         .with_background(tokens.bg_surface)
         .child(
             text_line(
@@ -146,32 +137,36 @@ pub fn build(
                 tokens.size_sm,
                 tokens.text_primary,
             )
-            .with_test_id("compare-title"),
+            .with_test_id("compare-title")
+            .ellipsis(),
         )
-        .child(roger_kit::spacer())
-        .child(mode_btn(
-            "image-compare-side-by-side",
-            "Side by side",
-            ImageCompareMode::SideBySide,
-        ))
-        .child(mode_btn(
-            "image-compare-slider-mode",
-            "Slider",
-            ImageCompareMode::Slider,
-        ))
-        .child(mode_btn(
-            "image-compare-difference",
-            "Difference",
-            ImageCompareMode::Difference,
-        ))
-        .child(small_button(
-            ctx,
-            "compare-close",
-            "Close compare",
-            ButtonVariant::Secondary,
-            None,
-            action(ImageCompareAction::Close),
-        ));
+        .child(
+            wrapping_row(6.0)
+                .child(mode_btn(
+                    "image-compare-side-by-side",
+                    "Side by side",
+                    ImageCompareMode::SideBySide,
+                ))
+                .child(mode_btn(
+                    "image-compare-slider-mode",
+                    "Slider",
+                    ImageCompareMode::Slider,
+                ))
+                .child(mode_btn(
+                    "image-compare-difference",
+                    "Difference",
+                    ImageCompareMode::Difference,
+                ))
+                .child(small_button(
+                    ctx,
+                    "compare-close",
+                    "Close compare",
+                    ButtonVariant::Secondary,
+                    None,
+                    action(ImageCompareAction::Close),
+                )),
+        );
+    bar.style = bar.style.shrink(0.0).px(12.0).py(6.0);
 
     let (Some(before_src), Some(after_src)) = (image_source(before), image_source(after)) else {
         return Element::column(Role::Region)
@@ -421,22 +416,22 @@ fn slider_view(
             action(ImageCompareAction::SetSplit(value)),
         )
     };
-    let footer = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .gap(6.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .shrink(0.0),
+    let mut footer = split_wrapping_row(8.0)
+        .child(
+            text_line(
+                format!("Split {pct}% · drag handle or pick position"),
+                tokens.size_xs,
+                tokens.text_muted,
+            )
+            .ellipsis(),
         )
-        .child(text_line(
-            format!("Split {pct}% · drag handle or pick position"),
-            tokens.size_xs,
-            tokens.text_muted,
-        ))
-        .child(preset("image-split-25", "25%", 0.25))
-        .child(preset("image-split-50", "50%", 0.50))
-        .child(preset("image-split-75", "75%", 0.75));
+        .child(
+            wrapping_row(6.0)
+                .child(preset("image-split-25", "25%", 0.25))
+                .child(preset("image-split-50", "50%", 0.50))
+                .child(preset("image-split-75", "75%", 0.75)),
+        );
+    footer.style = footer.style.shrink(0.0);
 
     Element::column(Role::Region)
         .with_style(

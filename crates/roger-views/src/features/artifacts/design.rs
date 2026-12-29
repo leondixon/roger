@@ -8,7 +8,9 @@ use roger_core::{
     ThemeMode,
     UiAction, WebAuth, WebContent,
 };
-use roger_kit::{label, mono_line, text_field, ButtonVariant, FieldProps, Tone};
+use roger_kit::{
+    label, mono_line, split_wrapping_row, text_field, wrapping_row, ButtonVariant, FieldProps, Tone,
+};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchTask};
 use roger_state::features::artifacts::design::{design_surface, pin_draft, pin_field, DesignView};
@@ -80,11 +82,12 @@ fn row(label: &str) -> Element {
             LayoutStyle::row()
                 .w_full()
                 .min_h(39.0)
+                .min_w(0.0)
                 .shrink(0.0)
                 .gap(8.0)
                 .padding(Edges::xy(12.0, 5.0))
                 .align(Align::Center)
-                .clip(),
+                .wrapping(),
         )
 }
 
@@ -440,7 +443,14 @@ fn step_button(ctx: &RenderCtx<'_>, id: &str, text: &str, step: SandboxStep) -> 
 fn sandbox_strip(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> {
     let tokens = ctx.tokens;
     let state = sandbox(ctx, artifact)?;
-    let strip = row("Sandbox").with_test_id("sandbox-strip");
+    let mut strip = split_wrapping_row(6.0)
+        .with_label("Sandbox")
+        .with_test_id("sandbox-strip");
+    strip.style = strip
+        .style
+        .min_h(39.0)
+        .shrink(0.0)
+        .padding(Edges::xy(12.0, 5.0));
     match state.phase {
         SandboxPhase::Hidden => None,
         SandboxPhase::Starting => {
@@ -449,38 +459,52 @@ fn sandbox_strip(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element
             } else {
                 "Starting a sandbox with the pixel fruit shop…"
             };
-            let line = text_line(text, tokens.size_xs, tokens.text_secondary);
+            let line = text_line(text, tokens.size_xs, tokens.text_secondary).ellipsis();
             Some(
-                strip
-                    .child(Element::icon(IconKind::Loader2, tokens.text_secondary, 12.0))
-                    .child(line.with_test_id("sandbox-starting")),
+                strip.child(
+                    Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .gap(6.0)
+                                .align(Align::Center)
+                                .min_w(0.0)
+                                .max_w_full()
+                                .shrink(1.0),
+                        )
+                        .child(Element::icon(IconKind::Loader2, tokens.text_secondary, 12.0))
+                        .child(line.with_test_id("sandbox-starting")),
+                ),
             )
         }
         SandboxPhase::Ready => {
-            let mut strip = strip.child(text_line(
-                "Sandbox · pixel fruit shop · made-up data",
-                tokens.size_xs,
-                tokens.text_secondary,
-            ));
-            if !state.model_available {
-                strip = strip.child(text_line(
-                    "New prompts won't get replies: Claude isn't set up here.",
+            let mut status = wrapping_row(6.0).child(
+                text_line(
+                    "Sandbox · pixel fruit shop · made-up data",
                     tokens.size_xs,
-                    tokens.warning,
-                ));
-            }
-            Some(
-                strip
-                    .child(roger_kit::spacer())
-                    .child(
-                        step_button(ctx, "sandbox-reset", "Reset", SandboxStep::Reset)
-                            .with_tooltip("Start the shop over"),
+                    tokens.text_secondary,
+                )
+                .ellipsis(),
+            );
+            if !state.model_available {
+                status = status.child(
+                    text_line(
+                        "New prompts won't get replies: Claude isn't set up here.",
+                        tokens.size_xs,
+                        tokens.warning,
                     )
-                    .child(
-                        step_button(ctx, "sandbox-stop", "Stop", SandboxStep::Stop)
-                            .with_tooltip("Stop the sandbox"),
-                    ),
-            )
+                    .ellipsis(),
+                );
+            }
+            let buttons = wrapping_row(6.0)
+                .child(
+                    step_button(ctx, "sandbox-reset", "Reset", SandboxStep::Reset)
+                        .with_tooltip("Start the shop over"),
+                )
+                .child(
+                    step_button(ctx, "sandbox-stop", "Stop", SandboxStep::Stop)
+                        .with_tooltip("Stop the sandbox"),
+                );
+            Some(strip.child(status).child(buttons))
         }
         SandboxPhase::Failed => Some(banner(
             ctx,
@@ -697,39 +721,53 @@ fn pin_form(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: &DesignView) -> 
     } else {
         pin.selector.clone()
     };
-    let head = row("Pinned element")
-        .child(label(
-            &pin.element_label,
-            tokens.size_sm,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
-        .child(mono_line(&pin.selector, tokens.size_xs, tokens.text_muted))
-        .child(roger_kit::spacer())
+    let mut head = split_wrapping_row(6.0)
+        .with_label("Pinned element")
         .child(
-            small_button(
-                ctx,
-                "design-pin-side-chat",
-                "Quote in side chat",
-                ButtonVariant::Ghost,
-                Some(IconKind::MessageSquare),
-                ArtifactsAction::Document(DocumentAction::DiscussPassage {
-                    artifact_id: artifact.id.clone(),
-                    text: quote_text,
-                    heading: None,
-                })
-                .into(),
-            )
-            .with_tooltip("Quote this element in side chat"),
+            wrapping_row(6.0)
+                .child(
+                    label(
+                        &pin.element_label,
+                        tokens.size_sm,
+                        FontWeight::SemiBold,
+                        tokens.text_strong,
+                    )
+                    .ellipsis(),
+                )
+                .child(mono_line(&pin.selector, tokens.size_xs, tokens.text_muted).ellipsis()),
         )
-        .child(small_button(
-            ctx,
-            "design-pin-cancel",
-            "Cancel",
-            ButtonVariant::Ghost,
-            None,
-            ArtifactsAction::CancelPin.into(),
-        ));
+        .child(
+            wrapping_row(6.0)
+                .child(
+                    small_button(
+                        ctx,
+                        "design-pin-side-chat",
+                        "Quote in side chat",
+                        ButtonVariant::Ghost,
+                        Some(IconKind::MessageSquare),
+                        ArtifactsAction::Document(DocumentAction::DiscussPassage {
+                            artifact_id: artifact.id.clone(),
+                            text: quote_text,
+                            heading: None,
+                        })
+                        .into(),
+                    )
+                    .with_tooltip("Quote this element in side chat"),
+                )
+                .child(small_button(
+                    ctx,
+                    "design-pin-cancel",
+                    "Cancel",
+                    ButtonVariant::Ghost,
+                    None,
+                    ArtifactsAction::CancelPin.into(),
+                )),
+        );
+    head.style = head
+        .style
+        .min_h(39.0)
+        .shrink(0.0)
+        .padding(Edges::xy(12.0, 5.0));
     let input = composer(
         ctx,
         &Composer {

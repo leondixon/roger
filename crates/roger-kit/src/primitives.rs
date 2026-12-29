@@ -74,6 +74,29 @@ pub fn hstack(gap: f32) -> Element {
     Element::row(Role::Region).with_style(LayoutStyle::row().gap(gap).align(Align::Center))
 }
 
+pub fn wrapping_row(gap: f32) -> Element {
+    Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .gap(gap)
+            .align(Align::Center)
+            .wrapping()
+            .min_w(0.0)
+            .max_w_full(),
+    )
+}
+
+pub fn split_wrapping_row(gap: f32) -> Element {
+    Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .w_full()
+            .gap(gap)
+            .align(Align::Center)
+            .justify(Justify::SpaceBetween)
+            .wrapping()
+            .min_w(0.0),
+    )
+}
+
 pub fn spacer() -> Element {
     Element::container(Role::Region).with_style(LayoutStyle::default().grow(1.0).shrink(1.0))
 }
@@ -174,12 +197,14 @@ pub fn badge(text: impl Into<String>, tone: Tone, tokens: &ResolvedTokens) -> El
                 .py(2.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
-                .shrink(0.0),
+                .shrink(0.0)
+                .min_w(0.0)
+                .max_w_full(),
         )
         .with_background(bg)
         .with_border(Border::new(1.0, border))
         .with_radius(999.0)
-        .child(label(text, tokens.size_xs, FontWeight::Medium, fg))
+        .child(label(text, tokens.size_xs, FontWeight::Medium, fg).ellipsis())
 }
 
 pub fn kbd_chip(text: &str, on_primary: bool, tokens: &ResolvedTokens) -> Element {
@@ -230,19 +255,20 @@ pub fn perf_metric_chip(
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .gap(3.0)
                 .align(Align::Center),
         )
         .child(
-            label(name, 9.5, FontWeight::Medium, tokens.text_muted).with_letter_spacing_em(0.02),
+            label(name, 9.5, FontWeight::Medium, tokens.text_muted)
+                .with_letter_spacing_em(0.02)
+                .ellipsis(),
         )
         .child(spacer())
-        .child(label(
-            value_text,
-            10.5,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ));
+        .child(
+            label(value_text, 10.5, FontWeight::SemiBold, tokens.text_strong)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        );
 
     let mut track = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().h(3.0).shrink(0.0).clip())

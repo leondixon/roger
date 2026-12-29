@@ -1,10 +1,10 @@
-use super::widgets::{column, fill, row, View};
+use super::widgets::{column, fill, row, wrapping_row, View};
 use super::Section;
 use roger_core::{
     Edges, FontKind, FontWeight, IconKind, RichText, SettingsAction, TextAlign, TextSpan,
     TextStyle,
 };
-use roger_kit::{divider, label, spacer, ButtonVariant, Tone};
+use roger_kit::{divider, label, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_state::approvals::ApprovalRule;
 use roger_state::logic::threads::age::format_date;
@@ -154,6 +154,33 @@ fn group(view: &View<'_>, project: &Project<'_>) -> Element {
     let tokens = view.tokens;
     let count = project.rules.len();
     let noun = if count == 1 { "rule" } else { "rules" };
+    let left = row(8.0)
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .align(Align::Center),
+        )
+        .child(
+            label(
+                project.name,
+                13.0,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            )
+            .ellipsis(),
+        )
+        .child(
+            label(
+                format!("{count} {noun}"),
+                11.5,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     let header = row(8.0)
         .with_style(
             LayoutStyle::row()
@@ -161,21 +188,10 @@ fn group(view: &View<'_>, project: &Project<'_>) -> Element {
                 .padding(Edges::new(8.0, 10.0, 8.0, 14.0))
                 .gap(8.0)
                 .align(Align::Center)
+                .min_w(0.0)
                 .shrink(0.0),
         )
-        .child(label(
-            project.name,
-            13.0,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
-        .child(label(
-            format!("{count} {noun}"),
-            11.5,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ))
-        .child(spacer())
+        .child(left)
         .child(
             view.button(
                 &format!("approval-revoke-all-{}", project.id),
@@ -230,6 +246,7 @@ fn rule_row(view: &View<'_>, rule: &ApprovalRule, since: &str) -> Element {
                 .padding(Edges::new(9.0, 10.0, 9.0, 14.0))
                 .gap(12.0)
                 .align(Align::Center)
+                .min_w(0.0)
                 .shrink(0.0),
         )
         .child(
@@ -244,8 +261,7 @@ fn rule_row(view: &View<'_>, rule: &ApprovalRule, since: &str) -> Element {
                     .ellipsis(),
                 )
                 .child(
-                    row(6.0)
-                        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).clip())
+                    wrapping_row(6.0)
                         .child(view.pill_badge(kind, Tone::Neutral, true))
                         .child(
                             roger_kit::mono_line(&rule.tool_key, 11.0, tokens.text_secondary)
@@ -253,12 +269,15 @@ fn rule_row(view: &View<'_>, rule: &ApprovalRule, since: &str) -> Element {
                                 .ellipsis(),
                         )
                         .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
-                        .child(label(
-                            format!("{since} {date}"),
-                            11.0,
-                            FontWeight::Regular,
-                            tokens.text_muted,
-                        )),
+                        .child(
+                            label(
+                                format!("{since} {date}"),
+                                11.0,
+                                FontWeight::Regular,
+                                tokens.text_muted,
+                            )
+                            .ellipsis(),
+                        ),
                 ),
         )
         .child(revoke)

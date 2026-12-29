@@ -68,16 +68,21 @@ fn card(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
     let mut caption = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
+                .min_w(0.0)
+                .max_w_full()
                 .gap(10.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .child(label(
-            lightbox.current().original_name.clone(),
-            13.0,
-            FontWeight::Regular,
-            LABEL_INK,
-        ));
+        .child(
+            label(
+                lightbox.current().original_name.clone(),
+                13.0,
+                FontWeight::Regular,
+                LABEL_INK,
+            )
+            .ellipsis(),
+        );
     if count > 1 {
         caption = caption.child(
             Element::row(Role::Region)
@@ -101,6 +106,7 @@ fn card(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
     let content = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
+                .min_w(0.0)
                 .max_w(ctx.viewport.width * 0.86)
                 .max_h(ctx.viewport.height * 0.86)
                 .gap(12.0)

@@ -1,4 +1,4 @@
-use crate::primitives::{badge, hstack, label, paragraph, Tone};
+use crate::primitives::{badge, label, paragraph, Tone};
 use roger_core::{
     Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, Rect, ResolvedTokens, Role,
     TextAlign, TextStyle, ThemeMode, UiAction,
@@ -101,7 +101,9 @@ pub fn button(
                 .gap(6.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
-                .shrink(0.0),
+                .shrink(0.0)
+                .min_w(0.0)
+                .max_w_full(),
         )
         .with_background(bg)
         .with_border(border)
@@ -115,7 +117,7 @@ pub fn button(
         el = el.child(Element::icon(icon_kind, fg, 14.0));
     }
     if !text.is_empty() {
-        el = el.child(label(text, 12.5, FontWeight::Medium, fg));
+        el = el.child(label(text, 12.5, FontWeight::Medium, fg).ellipsis());
     }
     el
 }
@@ -166,7 +168,9 @@ pub fn chip_toggle(
                 .gap(5.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
-                .shrink(0.0),
+                .shrink(0.0)
+                .min_w(0.0)
+                .max_w_full(),
         )
         .with_background(bg)
         .with_border(Border::new(1.0, border_color))
@@ -181,7 +185,7 @@ pub fn chip_toggle(
         el = el.child(Element::icon(icon_kind, fg, 11.0));
     }
     if !text.is_empty() {
-        el = el.child(label(text, tokens.size_xs, FontWeight::Medium, fg));
+        el = el.child(label(text, tokens.size_xs, FontWeight::Medium, fg).ellipsis());
     }
     el
 }
@@ -234,7 +238,9 @@ pub fn tab_pill(
                 .gap(6.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
-                .shrink(0.0),
+                .shrink(0.0)
+                .min_w(0.0)
+                .max_w_full(),
         )
         .with_background(bg)
         .with_border(Border::new(1.0, border_color))
@@ -243,7 +249,7 @@ pub fn tab_pill(
         .with_focusable(true)
         .with_selected(selected)
         .with_cursor(CursorKind::Pointer)
-        .child(label(text, tokens.size_sm, weight, fg));
+        .child(label(text, tokens.size_sm, weight, fg).ellipsis());
 
     if let Some(count_text) = badge_text {
         let tone = if selected { Tone::Accent } else { Tone::Muted };
@@ -325,18 +331,35 @@ pub fn option_row(
         );
     }
 
-    let mut header = hstack(8.0).child(label(
+    let title_el = Element::text(
         title,
-        tokens.size_base,
-        FontWeight::SemiBold,
-        tokens.text_strong,
-    ));
+        TextStyle {
+            font: FontKind::Sans,
+            size: tokens.size_base,
+            weight: FontWeight::SemiBold,
+            line_height: 1.35,
+            color: tokens.text_strong,
+            align: TextAlign::Left,
+            wrap: true,
+        },
+    )
+    .with_style(LayoutStyle::default().min_w(0.0).max_w_full());
+    let mut header = crate::primitives::wrapping_row(8.0)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .align(Align::Center)
+                .wrapping(),
+        )
+        .child(title_el);
     if recommended {
         header = header.child(badge("Recommended", Tone::Accent, tokens));
     }
 
     let mut body = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().grow(1.0).gap(4.0))
+        .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(4.0))
         .child(header);
 
     if let Some(desc) = description {
@@ -569,7 +592,9 @@ pub fn button_with_kbd(
                 .gap(6.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
-                .shrink(0.0),
+                .shrink(0.0)
+                .min_w(0.0)
+                .max_w_full(),
         )
         .with_border(border)
         .with_radius(7.0)
@@ -590,7 +615,7 @@ pub fn button_with_kbd(
         el = el.child(Element::icon(icon_kind, fg, icon_size));
     }
     if !text.is_empty() {
-        el = el.child(label(text, 12.0, FontWeight::Medium, fg));
+        el = el.child(label(text, 12.0, FontWeight::Medium, fg).ellipsis());
     }
     if let Some(trailing) = trailing_icon {
         el = el.child(Element::icon(trailing, fg, icon_size));
@@ -856,7 +881,9 @@ pub fn deck_tab_pill(
                 .gap(6.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
-                .shrink(0.0),
+                .shrink(0.0)
+                .min_w(0.0)
+                .max_w_full(),
         )
         .with_radius(6.0)
         .with_action(action)
@@ -864,7 +891,7 @@ pub fn deck_tab_pill(
         .with_selected(selected)
         .with_cursor(CursorKind::Pointer)
         .child(dot)
-        .child(label(text, 11.0, FontWeight::Medium, fg));
+        .child(label(text, 11.0, FontWeight::Medium, fg).ellipsis());
 
     if bg.a > 0.0 {
         el = el.with_background(bg);

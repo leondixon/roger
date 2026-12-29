@@ -7,7 +7,10 @@ use roger_core::{
     Role, TextAlign, TextStyle,
 };
 use roger_kit::editor::{text_field, FieldProps};
-use roger_kit::{divider, label, scroll_area, scroll_scope, spacer, ButtonVariant, Tone};
+use roger_kit::{
+    divider, label, scroll_area, scroll_scope, split_wrapping_row, wrapping_row, ButtonVariant,
+    Tone,
+};
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
 use roger_protocol::OrchArtifact;
 use roger_state::fields::artifact_field;
@@ -231,15 +234,7 @@ fn bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, preview: bool) -> Element {
     } else {
         title.clone()
     };
-    Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .shrink(0.0)
-                .padding(Edges::xy(10.0, 7.0))
-                .gap(6.0)
-                .align(Align::Center),
-        )
+    let mut row = split_wrapping_row(8.0)
         .with_background(ctx.tokens.bg_surface)
         .child(
             Element::text(
@@ -254,32 +249,37 @@ fn bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, preview: bool) -> Element {
                     wrap: false,
                 },
             )
+            .ellipsis()
             .with_test_id("artifact-edit-state")
             .with_label(state_label),
         )
-        .child(spacer())
         .child(
-            small_button(
-                ctx,
-                "plan-edit-preview-toggle",
-                preview_text,
-                if preview {
-                    ButtonVariant::Secondary
-                } else {
-                    ButtonVariant::Ghost
-                },
-                Some(IconKind::Columns2),
-                CardsAction::TogglePlanPreview.into(),
-            )
-            .with_selected(preview),
-        )
-        .child(small_button(
-            ctx,
-            "plan-edit-cancel",
-            "Cancel",
-            ButtonVariant::Ghost,
-            Some(IconKind::X),
-            CardsAction::CancelPlanEdit.into(),
-        ))
-        .child(save_btn)
+            wrapping_row(6.0)
+                .child(
+                    small_button(
+                        ctx,
+                        "plan-edit-preview-toggle",
+                        preview_text,
+                        if preview {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        },
+                        Some(IconKind::Columns2),
+                        CardsAction::TogglePlanPreview.into(),
+                    )
+                    .with_selected(preview),
+                )
+                .child(small_button(
+                    ctx,
+                    "plan-edit-cancel",
+                    "Cancel",
+                    ButtonVariant::Ghost,
+                    Some(IconKind::X),
+                    CardsAction::CancelPlanEdit.into(),
+                ))
+                .child(save_btn),
+        );
+    row.style = row.style.padding(Edges::xy(10.0, 7.0)).shrink(0.0);
+    row
 }

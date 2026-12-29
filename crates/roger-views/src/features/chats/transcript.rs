@@ -551,7 +551,9 @@ fn attachments(ctx: &RenderCtx<'_>, all: &[Attachment]) -> Element {
                 LayoutStyle::row()
                     .gap(6.0)
                     .align(Align::Center)
-                    .padding(Edges::xy(10.0, 6.0)),
+                    .padding(Edges::xy(10.0, 6.0))
+                    .min_w(0.0)
+                    .max_w_full(),
             )
             .with_background(tokens.bg_surface_active)
             .with_radius(8.0)
@@ -561,12 +563,15 @@ fn attachments(ctx: &RenderCtx<'_>, all: &[Attachment]) -> Element {
                 filename: Some(attachment.original_name.clone()),
             }))
             .child(Element::icon(IconKind::Paperclip, tokens.text_primary, 13.0))
-            .child(label(
-                attachment.original_name.clone(),
-                tokens.size_xs,
-                FontWeight::Regular,
-                tokens.text_primary,
-            ))
+            .child(
+                label(
+                    attachment.original_name.clone(),
+                    tokens.size_xs,
+                    FontWeight::Regular,
+                    tokens.text_primary,
+                )
+                .ellipsis(),
+            )
             .child(label(
                 size,
                 tokens.size_2xs,
@@ -575,7 +580,7 @@ fn attachments(ctx: &RenderCtx<'_>, all: &[Attachment]) -> Element {
             ))
             .child(Element::icon(IconKind::Download, tokens.text_muted, 12.0))
     });
-    let mut style = LayoutStyle::row().gap(6.0);
+    let mut style = LayoutStyle::row().gap(6.0).min_w(0.0).max_w_full();
     style.grid_columns = if all.len() > 1 { 2 } else { 0 };
     Element::row(Role::Region)
         .with_style(style)

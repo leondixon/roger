@@ -121,7 +121,10 @@ pub(crate) fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .pos_absolute(AbsoluteInset::bl(bottom, 16.0))
+                .max_w((ctx.viewport.width - 32.0).max(0.0))
                 .align(Align::Center)
+                .wrapping()
+                .min_w(0.0)
                 .gap(6.0),
         )
         .with_motion("bottom-left:bottom", target_bottom, target_bottom, 180, Ease::Out)
@@ -281,17 +284,27 @@ fn build_dev_backend_pill(
         )
         .with_effects(opacity, 0.0, 0.0)
         .child(Element::icon(lead_icon, lead_color, 13.0))
-        .child(label(&display.label, 11.5, FontWeight::Medium, label_color));
+        .child(
+            label(&display.label, 11.5, FontWeight::Medium, label_color)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        );
 
     if let Some(error) = &display.error {
         // why: beside the other buttons, a pill this long would cover the composer.
-        pill.style = pill.style.pos_absolute(AbsoluteInset::bl(72.0, 0.0));
-        pill = pill.child(label(
-            truncate_chars(error, MAX_DEV_ERROR_CHARS),
-            11.5,
-            FontWeight::Regular,
-            tokens.text_secondary,
-        ));
+        pill.style = pill
+            .style
+            .pos_absolute(AbsoluteInset::bl(72.0, 0.0))
+            .max_w((ctx.viewport.width - 32.0).max(160.0))
+            .min_w(0.0);
+        pill = pill.child(
+            label(
+                truncate_chars(error, MAX_DEV_ERROR_CHARS),
+                11.5,
+                FontWeight::Regular,
+                tokens.text_secondary,
+            )
+            .ellipsis(),
+        );
     }
 
     if let Some(tail) = tail_icon {

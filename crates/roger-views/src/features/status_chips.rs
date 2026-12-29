@@ -7,7 +7,7 @@ use roger_core::{
 };
 use std::sync::Arc;
 use roger_kit::rich::{apply_status_mark, hovered_reference, reference_hover, StatusMark};
-use roger_kit::{divider, focus_ringed, hstack, label};
+use roger_kit::{divider, focus_ringed, label, wrapping_row};
 use roger_layout::{Align, Element, ElementKind, LayoutStyle};
 use roger_protocol::{OrchTask, StatusRefTone};
 use roger_state::features::status_chips::ReferenceChip;
@@ -85,7 +85,9 @@ pub(crate) fn status_chip(
                     .gap(5.0)
                     .align(Align::Center)
                     .min_w(0.0)
-                    .shrink(1.0),
+                    .max_w_full()
+                    .shrink(1.0)
+                    .clip(),
             )
             .with_border(if chip.gone {
                 Border::dashed(1.0, tokens.border_medium)
@@ -105,7 +107,9 @@ pub(crate) fn status_chip(
             LayoutStyle::row()
                 .align(Align::Center)
                 .min_w(0.0)
-                .shrink(1.0),
+                .max_w_full()
+                .shrink(1.0)
+                .clip(),
         );
     }
     if action.is_none() {
@@ -139,7 +143,10 @@ pub(crate) fn status_chip(
         .ellipsis(),
     );
     if let Some(status) = &chip.status {
-        element = element.child(label(status.as_str(), 11.5, FontWeight::Regular, ink));
+        element = element.child(
+            label(status.as_str(), 11.5, FontWeight::Regular, ink)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     }
     element = element.children(preview);
     match action {
@@ -160,7 +167,10 @@ fn group(ctx: &RenderCtx<'_>, name: &str, issues: &[BlockingIssue<'_>]) -> Optio
         return None;
     }
     let muted = ctx.tokens.text_muted;
-    let mut row = hstack(6.0).child(label(name, 11.0, FontWeight::SemiBold, muted));
+    let mut row = wrapping_row(6.0).child(
+        label(name, 11.0, FontWeight::SemiBold, muted)
+            .with_style(LayoutStyle::default().shrink(0.0)),
+    );
     for issue in issues.iter().take(SHOWN_PER_GROUP) {
         let mut chip = status_chip(ctx, "relation", issue.identifier, issue.identifier);
         if !issue.is_open {
@@ -170,12 +180,10 @@ fn group(ctx: &RenderCtx<'_>, name: &str, issues: &[BlockingIssue<'_>]) -> Optio
     }
     let hidden = issues.len().saturating_sub(SHOWN_PER_GROUP);
     if hidden > 0 {
-        row = row.child(label(
-            format!("+{hidden}"),
-            11.0,
-            FontWeight::Regular,
-            muted,
-        ));
+        row = row.child(
+            label(format!("+{hidden}"), 11.0, FontWeight::Regular, muted)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     }
     Some(row)
 }
@@ -206,8 +214,9 @@ pub(crate) fn relations_strip(
                 .padding(padding)
                 .gap(12.0)
                 .align(Align::Center)
-                .shrink(0.0)
-                .clip(),
+                .wrapping()
+                .min_w(0.0)
+                .shrink(0.0),
         );
     if compact {
         row = row.with_background(tokens.bg_sidebar);

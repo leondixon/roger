@@ -65,6 +65,8 @@ pub(super) fn checks_strip(
                 .w_full()
                 .gap(6.0)
                 .align(Align::Center)
+                .wrapping()
+                .min_w(0.0)
                 .shrink(0.0)
                 .clip(),
         )
@@ -161,6 +163,8 @@ fn test_results_chip(
                 .padding(Edges::xy(8.0, 3.0))
                 .gap(5.0)
                 .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
                 .shrink(0.0),
         )
         .with_background(bg)
@@ -173,32 +177,38 @@ fn test_results_chip(
             None => artifact.title.clone(),
         };
         chip = chip
-            .child(label(
-                short_title,
-                11.5,
-                FontWeight::Medium,
-                if hovered {
-                    tokens.text_strong
-                } else if matches!(tone, Some(Tone::Danger)) {
-                    detail_color
-                } else {
-                    tokens.text_primary
-                },
-            ))
+            .child(
+                label(
+                    short_title,
+                    11.5,
+                    FontWeight::Medium,
+                    if hovered {
+                        tokens.text_strong
+                    } else if matches!(tone, Some(Tone::Danger)) {
+                        detail_color
+                    } else {
+                        tokens.text_primary
+                    },
+                )
+                .ellipsis(),
+            )
             .child(label("·", 11.0, FontWeight::Regular, detail_color.with_alpha(0.65)));
     }
-    chip.child(Element::text(
-        summary,
-        TextStyle {
-            font: FontKind::Mono,
-            size: 11.0,
-            weight: FontWeight::Medium,
-            line_height: 1.3,
-            color: detail_color,
-            align: TextAlign::Left,
-            wrap: false,
-        },
-    ))
+    chip.child(
+        Element::text(
+            summary,
+            TextStyle {
+                font: FontKind::Mono,
+                size: 11.0,
+                weight: FontWeight::Medium,
+                line_height: 1.3,
+                color: detail_color,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        )
+        .ellipsis(),
+    )
 }
 
 fn check_chip(
@@ -281,35 +291,43 @@ fn check_chip(
                 .padding(Edges::xy(8.0, 3.0))
                 .gap(5.0)
                 .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
                 .shrink(0.0),
         )
         .with_background(bg)
         .with_border(Border::new(1.0, border))
         .with_radius(10.0)
         .child(Element::icon(icon, icon_color, 11.0))
-        .child(label(
-            item.label.clone(),
-            11.5,
-            FontWeight::Medium,
-            if hovered {
-                tokens.text_strong
-            } else {
-                tokens.text_primary
-            },
-        ));
+        .child(
+            label(
+                item.label.clone(),
+                11.5,
+                FontWeight::Medium,
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_primary
+                },
+            )
+            .ellipsis(),
+        );
     if !item.detail.is_empty() {
-        chip = chip.child(Element::text(
-            item.detail.clone(),
-            TextStyle {
-                font: FontKind::Mono,
-                size: 11.0,
-                weight: FontWeight::Regular,
-                line_height: 1.3,
-                color: detail_color,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-        ));
+        chip = chip.child(
+            Element::text(
+                item.detail.clone(),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.3,
+                    color: detail_color,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        );
     }
     chip
 }

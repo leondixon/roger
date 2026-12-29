@@ -1,10 +1,12 @@
 use super::super::hold_buttons;
-use super::{disabled, line, lines, Card, PAD_X};
+use super::{disabled, line, Card, PAD_X};
 use roger_core::{
     Border, Color, Edges, FontKind, FontWeight, IconKind, InspectorTab, MergeChoice, ReviewAction,
     Role, TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{button_with_kbd, divider, hstack, label, paragraph, spacer, ButtonVariant};
+use roger_kit::{
+    button_with_kbd, divider, label, paragraph, split_wrapping_row, wrapping_row, ButtonVariant,
+};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{MergeCheck, OrchTaskStatus};
 use roger_state::features::review::{ReviewBusy, CLOSE_CANCEL_ID, MERGE_ANYWAY_CANCEL_ID};
@@ -304,35 +306,43 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
                         .padding(Edges::xy(7.0, 2.0))
                         .gap(5.0)
                         .align(Align::Center)
+                        .min_w(0.0)
+                        .max_w_full()
                         .shrink(0.0),
                 )
                 .with_background(tokens.bg_surface)
                 .with_border(Border::new(1.0, tokens.border_subtle))
                 .with_radius(6.0)
-                .child(Element::text(
-                    file.status.clone(),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 10.0,
-                        weight: FontWeight::SemiBold,
-                        line_height: 1.35,
-                        color: status_color,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
-                ))
-                .child(Element::text(
-                    file.path.clone(),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 10.0,
-                        weight: FontWeight::Regular,
-                        line_height: 1.35,
-                        color: tokens.text_primary,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
-                ));
+                .child(
+                    Element::text(
+                        file.status.clone(),
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 10.0,
+                            weight: FontWeight::SemiBold,
+                            line_height: 1.35,
+                            color: status_color,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )
+                    .with_style(LayoutStyle::default().shrink(0.0)),
+                )
+                .child(
+                    Element::text(
+                        file.path.clone(),
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 10.0,
+                            weight: FontWeight::Regular,
+                            line_height: 1.35,
+                            color: tokens.text_primary,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )
+                    .ellipsis(),
+                );
             files.push(chip);
         }
         let extra = view.total_files.saturating_sub(shown);
@@ -348,24 +358,11 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
                 label(more, 10.0, FontWeight::Regular, tokens.text_muted)
             });
         }
-        let room = (super::super::deck::deck_card_inner_width(card.ctx, false, false) - 22.0).max(200.0);
-        let mut rows = Element::column(Role::Region)
+        let mut rows = wrapping_row(6.0)
             .with_label("Affected files")
-            .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
-        let mut current = line();
-        let mut used = 0.0;
-        for (index, chip) in files.into_iter().enumerate() {
-            let width = view.files.get(index).map_or(80.0, |file| {
-                (file.status.chars().count() + file.path.chars().count()) as f32 * 6.2 + 27.0
-            });
-            if used > 0.0 && used + width > room {
-                rows = rows.child(std::mem::replace(&mut current, line()));
-                used = 0.0;
-            }
-            used += width;
-            current = current.child(chip);
-        }
-        body_items.push(indented(rows.child(current)));
+            .children(files);
+        rows.style = rows.style.w_full().shrink(0.0);
+        body_items.push(indented(rows));
     }
 
     if let Some(check) = blocker.checks.as_ref().filter(|_| view.can_fix_checks) {
@@ -377,34 +374,46 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
         let base = blocker.base_branch.as_deref().filter(|base| !base.is_empty());
         let base = base.unwrap_or(&card.facts.base_branch);
         let cmd = format!("git rebase {base}");
-        let steps_row = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
+        let mut steps_row = wrapping_row(6.0)
             .child(label("Run", 11.5, FontWeight::Regular, tokens.text_secondary))
             .child(
                 Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().padding(Edges::xy(5.0, 1.0)).shrink(0.0))
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(Edges::xy(5.0, 1.0))
+                            .min_w(0.0)
+                            .max_w_full()
+                            .shrink(0.0),
+                    )
                     .with_background(tokens.bg_surface)
                     .with_border(Border::new(1.0, tokens.border_subtle))
                     .with_radius(4.0)
-                    .child(Element::text(
-                        cmd,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 10.5,
-                            weight: FontWeight::Regular,
-                            line_height: 1.35,
-                            color: tokens.text_primary,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
-                    )),
+                    .child(
+                        Element::text(
+                            cmd,
+                            TextStyle {
+                                font: FontKind::Mono,
+                                size: 10.5,
+                                weight: FontWeight::Regular,
+                                line_height: 1.35,
+                                color: tokens.text_primary,
+                                align: TextAlign::Left,
+                                wrap: false,
+                            },
+                        )
+                        .ellipsis(),
+                    ),
             )
-            .child(label(
-                "in this worktree, fix the conflicts and commit.",
-                11.5,
-                FontWeight::Regular,
-                tokens.text_secondary,
-            ));
+            .child(
+                paragraph(
+                    "in this worktree, fix the conflicts and commit.",
+                    11.5,
+                    tokens.text_secondary,
+                    1.35,
+                )
+                .with_style(LayoutStyle::default().min_w(0.0).max_w_full()),
+            );
+        steps_row.style = steps_row.style.w_full().shrink(0.0);
         body_items.push(indented(
             Element::column(Role::Region)
                 .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
@@ -561,7 +570,9 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
         let cancel = ReviewAction::DismissBlocker(id);
         actions.push(card.act(Act::new("review-cancel-blocker", "Cancel", cancel)));
     }
-    body_items.push(indented(lines(actions, 5)));
+    let mut action_row = wrapping_row(8.0).children(actions);
+    action_row.style = action_row.style.w_full().shrink(0.0);
+    body_items.push(indented(action_row));
     if let Some(hint) = view.hint.filter(|_| !fixing) {
         body_items.push(indented(paragraph(hint, 10.0, tokens.text_muted, 1.4)));
     }
@@ -697,11 +708,11 @@ pub(super) fn close_confirm(card: &Card) -> Option<Element> {
         keep,
         ReviewAction::CloseUnmerged(card.id()),
     );
-    let buttons = line()
-        .child(spacer())
+    let mut buttons = wrapping_row(8.0)
         .child(card.act(cancel.secondary()))
         .child(card.act(delete.secondary()))
         .child(card.act(keep.primary()));
+    buttons.style = buttons.style.w_full().justify(Justify::End).shrink(0.0);
     Some(
         Element::column(Role::Dialog)
             .with_test_id("review-close-confirm")
@@ -729,21 +740,16 @@ pub(super) fn close_confirm(card: &Card) -> Option<Element> {
 }
 
 pub(super) fn footer(card: &Card) -> Element {
-    let buttons = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(PAD_X, 11.0))
-                .align(Align::Center)
-                .gap(12.0)
-                .shrink(0.0),
-        )
+    let mut buttons = split_wrapping_row(8.0)
         .child(leading(card))
-        .child(spacer())
         .child(
             hold_buttons(card.ctx, card.deck, ReviewAction::Submit(card.id()).into())
-                .map_or_else(|| trailing(card), |buttons| hstack(6.0).children(buttons)),
+                .map_or_else(|| trailing(card), |buttons| wrapping_row(8.0).children(buttons)),
         );
+    buttons.style = buttons
+        .style
+        .padding(Edges::xy(PAD_X, 11.0))
+        .shrink(0.0);
     Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().shrink(0.0))
         .child(divider(card.ctx.tokens))
@@ -753,7 +759,7 @@ pub(super) fn footer(card: &Card) -> Element {
 fn leading(card: &Card) -> Element {
     let facts = &card.facts;
     let id = card.id();
-    let mut left = hstack(6.0);
+    let mut left = wrapping_row(8.0);
     if facts.push_failed {
         left = left.child(card.act(card.dismiss_push("deck-dismiss")));
     } else if facts.read_only {
@@ -792,7 +798,7 @@ fn leading(card: &Card) -> Element {
 }
 
 fn trailing(card: &Card) -> Element {
-    let right = hstack(6.0);
+    let right = wrapping_row(8.0);
     let facts = &card.facts;
     let id = card.id();
     if facts.push_failed {

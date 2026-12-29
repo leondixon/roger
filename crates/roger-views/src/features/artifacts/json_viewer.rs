@@ -93,6 +93,7 @@ fn bar() -> Element {
     Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .w_full()
+            .min_w(0.0)
             .shrink(0.0)
             .padding(Edges::new(12.0, 16.0, 12.0, 20.0))
             .gap(12.0)
@@ -154,7 +155,8 @@ fn build(ctx: &RenderCtx<'_>, json: &JsonView, target: &JsonTarget<'_>) -> Eleme
             .child(
                 text_line(error, tokens.size_xs, tokens.danger)
                     .with_test_id(format!("{}-error", target.prefix))
-                    .with_tooltip(error),
+                    .with_tooltip(error)
+                    .ellipsis(),
             );
     }
     controls = controls.child(roger_kit::spacer());
@@ -239,7 +241,7 @@ fn record_row(
     let number = record.line;
     let mut head = bar().child(badge(format!("Line {number}"), Tone::Muted, tokens));
     if let Some(error) = &record.error {
-        head = head.child(text_line(error, tokens.size_xs, tokens.danger));
+        head = head.child(text_line(error, tokens.size_xs, tokens.danger).ellipsis());
     }
     let key = (target.copy_record_key)(number);
     head = head.child(roger_kit::spacer()).child(copy_button(

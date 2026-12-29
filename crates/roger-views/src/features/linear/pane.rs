@@ -511,7 +511,7 @@ impl Pane<'_, '_> {
                     line_height: 1.45,
                     color: tokens.text_primary,
                     align: roger_core::TextAlign::Left,
-                    wrap: false,
+                    wrap: true,
                 },
             ));
         if let Some(detail) = detail {
@@ -799,6 +799,7 @@ impl Pane<'_, '_> {
             .with_style(
                 LayoutStyle::row()
                     .w_full()
+                    .min_w(0.0)
                     .h(21.0)
                     .px(7.0)
                     .gap(5.0)
@@ -822,19 +823,25 @@ impl Pane<'_, '_> {
                 status_color(group.status, tokens),
                 12.0,
             ))
-            .child(label(
-                &group.label,
-                11.0,
-                FontWeight::Medium,
-                status_color(group.status, tokens),
-            ))
+            .child(
+                label(
+                    &group.label,
+                    11.0,
+                    FontWeight::Medium,
+                    status_color(group.status, tokens),
+                )
+                .ellipsis(),
+            )
             .child(spacer())
-            .child(label(
-                count.to_string(),
-                10.0,
-                FontWeight::SemiBold,
-                heading_muted,
-            ))
+            .child(
+                label(
+                    count.to_string(),
+                    10.0,
+                    FontWeight::SemiBold,
+                    heading_muted,
+                )
+                .with_style(LayoutStyle::default().shrink(0.0)),
+            )
     }
 
     fn row(&self, group: &LinearPaneGroup<'_>, issue: &LinearAssignedIssue) -> Element {
@@ -863,7 +870,7 @@ impl Pane<'_, '_> {
         let (meta_line, overflow_line) = self.meta_lines(issue, links);
         let meta = match overflow_line {
             Some(extra) => Element::column(Role::Region)
-                .with_style(LayoutStyle::column().w_full().gap(3.0).shrink(0.0))
+                .with_style(LayoutStyle::column().w_full().min_w(0.0).gap(3.0).shrink(0.0))
                 .child(meta_line)
                 .child(extra),
             None => meta_line,
@@ -1043,7 +1050,14 @@ impl Pane<'_, '_> {
             )
         };
         let mut line1 = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).clip())
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .wrapping(),
+            )
             .child(meta_text(
                 issue.identifier.clone(),
                 roger_core::FontKind::Mono,
@@ -1128,14 +1142,21 @@ impl Pane<'_, '_> {
                 };
                 target.push(
                     Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
+                        .with_style(
+                            LayoutStyle::row()
+                                .gap(4.0)
+                                .align(Align::Center)
+                                .shrink(0.0)
+                                .min_w(0.0)
+                                .max_w_full(),
+                        )
                         .child(
                             Element::container(Role::Region)
                                 .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
                                 .with_background(ink)
                                 .with_radius(3.0),
                         )
-                        .child(meta_text(text, roger_core::FontKind::Sans, ink)),
+                        .child(meta_text(text, roger_core::FontKind::Sans, ink).ellipsis()),
                 );
             }
         };
@@ -1149,7 +1170,14 @@ impl Pane<'_, '_> {
         }
         let line2 = (!overflow.is_empty()).then(|| {
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).clip())
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(5.0)
+                        .align(Align::Center)
+                        .wrapping(),
+                )
                 .children(overflow)
         });
         (line1, line2)

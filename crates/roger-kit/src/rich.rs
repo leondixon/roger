@@ -776,7 +776,7 @@ impl Builder<'_, '_> {
             }
         }
         let mut column = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w_full().gap(6.0).align(Align::Start));
+            .with_style(LayoutStyle::column().w_full().min_w(0.0).gap(6.0).align(Align::Start));
         let mut copy = Some(copy);
         for (i, piece) in pieces.into_iter().enumerate() {
             column = column.child(match piece {
@@ -805,6 +805,7 @@ impl Builder<'_, '_> {
             })
         });
         let image = Element::image(src, shown, ObjectFit::Contain)
+            .with_style(LayoutStyle::default().max_w_full())
             .with_label(alt)
             .with_background(self.overlay(0.03, 0.03))
             .with_radius(8.0);

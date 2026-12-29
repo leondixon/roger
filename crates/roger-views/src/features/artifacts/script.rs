@@ -97,12 +97,14 @@ fn row(height: f32) -> Element {
     Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .w_full()
-            .h(height)
+            .min_h(height)
+            .min_w(0.0)
             .shrink(0.0)
             .px(12.0)
+            .py(5.0)
             .gap(8.0)
             .align(Align::Center)
-            .clip(),
+            .wrapping(),
     )
 }
 
@@ -311,11 +313,12 @@ fn source(
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .shrink(0.0)
                 .padding(Edges::xy(18.0, 8.0))
                 .gap(8.0)
                 .align(Align::Center)
-                .clip(),
+                .wrapping(),
         )
         .with_background(tokens.bg_chat)
         .child(lang_tag)
@@ -337,7 +340,8 @@ fn source(
                 tokens.size_2xs,
                 tokens.text_muted,
             )
-            .with_test_id("script-safety"),
+            .with_test_id("script-safety")
+            .ellipsis(),
         );
     }
     if let Some(command) = state.script_command(artifact) {

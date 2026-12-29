@@ -404,7 +404,7 @@ fn row(ctx: &RenderCtx<'_>, search: &Search, hit: &SearchHit, index: usize) -> E
         IconKind::Command
     };
     let line = |text: &str, size: f32, weight, color| {
-        highlighted(ctx, text, &search.query, size, weight, color, false)
+        highlighted(ctx, text, &search.query, size, weight, color, false).ellipsis()
     };
     let text = Element::column(Role::Region)
         .with_style(
@@ -651,18 +651,21 @@ fn thread_preview(
                 .with_radius(3.5),
         );
     }
-    project_val = project_val.child(Element::text(
-        project,
-        TextStyle {
-            font: FontKind::Sans,
-            size: 12.5,
-            weight: FontWeight::Regular,
-            line_height: 1.45,
-            color: tokens.text_secondary,
-            align: TextAlign::Left,
-            wrap: false,
-        },
-    ));
+    project_val = project_val.child(
+        Element::text(
+            project,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 12.5,
+                weight: FontWeight::Regular,
+                line_height: 1.45,
+                color: tokens.text_secondary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        )
+        .ellipsis(),
+    );
 
     let mut meta = Element::column(Role::Region)
         .with_style(
@@ -776,18 +779,21 @@ fn meta_text(ctx: &RenderCtx<'_>, icon: IconKind, name: &str, value: &str) -> El
                     .min_w(0.0)
                     .clip(),
             )
-            .child(Element::text(
-                value,
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 12.5,
-                    weight: FontWeight::Regular,
-                    line_height: 1.45,
-                    color: tokens.text_secondary,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            )),
+            .child(
+                Element::text(
+                    value,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 12.5,
+                        weight: FontWeight::Regular,
+                        line_height: 1.45,
+                        color: tokens.text_secondary,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )
+                .ellipsis(),
+            ),
     )
 }
 

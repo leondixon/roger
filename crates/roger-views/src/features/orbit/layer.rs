@@ -9,7 +9,12 @@ use roger_core::{
 use roger_kit::label;
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 
-fn shadowed_orbit_text(text: String, style: TextStyle, shadow_color: Color) -> Element {
+fn shadowed_orbit_text(
+    text: String,
+    style: TextStyle,
+    shadow_color: Color,
+    truncate: bool,
+) -> Element {
     let mut cmds = Vec::with_capacity(9);
     let passes: [(f32, f32, f32); 9] = [
         (-2.0, 0.0, 0.34),
@@ -31,13 +36,28 @@ fn shadowed_orbit_text(text: String, style: TextStyle, shadow_color: Color) -> E
             style: s,
         });
     }
+    let row_style = if truncate {
+        LayoutStyle::row()
+            .align(Align::Center)
+            .min_w(0.0)
+            .max_w_full()
+            .shrink(1.0)
+            .clip()
+    } else {
+        LayoutStyle::row().align(Align::Center).shrink(0.0)
+    };
+    let text_el = if truncate {
+        Element::text(text, style).ellipsis()
+    } else {
+        Element::text(text, style)
+    };
     Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
+        .with_style(row_style)
         .child(
             Element::drawing(cmds)
                 .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill())),
         )
-        .child(Element::text(text, style))
+        .child(text_el)
 }
 
 fn orbit_planet_label_row(
@@ -76,8 +96,8 @@ fn orbit_planet_label_row(
         align: TextAlign::Left,
         wrap: false,
     };
-    let name_el = shadowed_orbit_text(name.to_string(), name_style, tokens.bg_chat);
-    let count_el = shadowed_orbit_text(format!("{count}"), count_style, tokens.bg_chat);
+    let name_el = shadowed_orbit_text(name.to_string(), name_style, tokens.bg_chat, true);
+    let count_el = shadowed_orbit_text(format!("{count}"), count_style, tokens.bg_chat, false);
     let content = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -85,7 +105,9 @@ fn orbit_planet_label_row(
                 .py(2.0)
                 .align(Align::Center)
                 .gap(5.0)
-                .shrink(0.0),
+                .min_w(0.0)
+                .max_w(label_w)
+                .clip(),
         )
         .child(name_el)
         .child(count_el);
@@ -273,12 +295,15 @@ pub(super) fn build_orbit_interactive_layer(
                         wrap: true,
                     },
                 ))
-                .child(label(
-                    subtitle,
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_secondary,
-                ));
+                .child(
+                    label(
+                        subtitle,
+                        11.0,
+                        FontWeight::Regular,
+                        tokens.text_secondary,
+                    )
+                    .ellipsis(),
+                );
             hovered_tooltip = Some(tip);
         }
     }

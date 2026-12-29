@@ -357,7 +357,7 @@ impl FontEngine {
             return Vec::new();
         }
         let wrap_limit = if style.wrap {
-            max_width.filter(|&w| w > 0.0)
+            max_width.map(|w| w.max(0.0))
         } else {
             None
         };
@@ -779,7 +779,7 @@ impl TextMeasurer for FontEngine {
         }
 
         let effective_max_width = if style.wrap {
-            max_width.filter(|&w| w > 0.0)
+            max_width.map(|w| w.max(0.0))
         } else {
             None
         };
@@ -791,7 +791,7 @@ impl TextMeasurer for FontEngine {
             size_bits: f32_bits(size),
             line_height_bits: f32_bits(style.line_height),
             wrap: style.wrap,
-            max_width_bits: effective_max_width.map_or(0, f32_bits),
+            max_width_bits: effective_max_width.map_or(f32_bits(-1.0), f32_bits),
         };
 
         if let Some((cached_text, metrics)) = self.measure_cache.read().get(&key) {

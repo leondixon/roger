@@ -6,8 +6,8 @@ use roger_core::{
     TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    divider, label, paragraph, popover, scroll_area, spacer, text_field, ButtonVariant, FieldProps,
-    Interaction, MenuItem, Tone,
+    divider, label, paragraph, popover, scroll_area, split_wrapping_row, text_field, ButtonVariant,
+    FieldProps, Interaction, MenuItem, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
 use roger_state::AppState;
@@ -131,13 +131,7 @@ pub(crate) fn row(gap: f32) -> Element {
 }
 
 pub(crate) fn wrapping_row(gap: f32) -> Element {
-    Element::row(Role::Region).with_style(
-        LayoutStyle::row()
-            .gap(gap)
-            .align(Align::Center)
-            .wrapping()
-            .min_w(0.0),
-    )
+    roger_kit::wrapping_row(gap)
 }
 
 pub(crate) fn fill(gap: f32) -> Element {
@@ -402,11 +396,13 @@ impl View<'_> {
                     .px(5.0)
                     .align(Align::Center)
                     .justify(Justify::Center)
-                    .shrink(0.0),
+                    .shrink(0.0)
+                    .min_w(0.0)
+                    .max_w_full(),
             )
             .with_background(bg)
             .with_radius(999.0)
-            .child(Element::text(text, style))
+            .child(Element::text(text, style).ellipsis())
     }
 
     pub fn status_badge(&self, tone: Tone, text: impl Into<String>) -> Element {
@@ -430,12 +426,14 @@ impl View<'_> {
                     .gap(4.0)
                     .align(Align::Center)
                     .justify(Justify::Center)
-                    .shrink(0.0),
+                    .shrink(0.0)
+                    .min_w(0.0)
+                    .max_w_full(),
             )
             .with_background(bg)
             .with_radius(999.0)
             .child(lead)
-            .child(label(text, 11.0, FontWeight::Medium, fg))
+            .child(label(text, 11.0, FontWeight::Medium, fg).ellipsis())
     }
 
     pub fn banner_simple(&self, tone: Tone, text: &str, action: Option<Element>) -> Element {
@@ -459,6 +457,7 @@ impl View<'_> {
                     .padding(Edges::xy(8.0, 6.0))
                     .gap(8.0)
                     .align(Align::Center)
+                    .min_w(0.0)
                     .shrink(0.0),
             )
             .with_background(tone_soft_bg(tone, self.tokens))
@@ -595,7 +594,9 @@ impl View<'_> {
                     .gap(gap)
                     .align(Align::Center)
                     .justify(Justify::Center)
-                    .shrink(0.0),
+                    .shrink(0.0)
+                    .min_w(0.0)
+                    .max_w_full(),
             )
             .with_radius(radius)
             .with_border(border)
@@ -610,7 +611,7 @@ impl View<'_> {
             el = el.child(Element::icon(icon, fg, icon_size));
         }
         if !text.is_empty() {
-            el = el.child(label(text, font, FontWeight::Medium, fg));
+            el = el.child(label(text, font, FontWeight::Medium, fg).ellipsis());
         }
         el
     }
@@ -963,7 +964,9 @@ impl View<'_> {
                     .gap(8.0)
                     .min_h(19.0)
                     .align(Align::Center)
-                    .shrink(0.0),
+                    .shrink(0.0)
+                    .min_w(0.0)
+                    .max_w_full(),
             )
             .with_radius(4.0)
             .with_action(action.into())
@@ -971,18 +974,21 @@ impl View<'_> {
             .with_checked(Some(checked))
             .with_cursor(CursorKind::Pointer)
             .child(tick)
-            .child(Element::text(
-                name,
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 12.5,
-                    weight: FontWeight::Regular,
-                    line_height: 1.45,
-                    color: self.tokens.text_secondary,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            ));
+            .child(
+                Element::text(
+                    name,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 12.5,
+                        weight: FontWeight::Regular,
+                        line_height: 1.45,
+                        color: self.tokens.text_secondary,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
+                )
+                .with_style(LayoutStyle::default().min_w(0.0).shrink(1.0)),
+            );
         self.ringed(element, id)
     }
 
@@ -1034,7 +1040,15 @@ impl View<'_> {
             .with_label(name)
             .with_background(tokens.bg_surface)
             .with_radius(track_r)
-            .with_style(LayoutStyle::row().gap(2.0).p(2.0).shrink(0.0))
+            .with_style(
+                LayoutStyle::row()
+                    .gap(2.0)
+                    .p(2.0)
+                    .wrapping()
+                    .min_w(0.0)
+                    .max_w_full()
+                    .shrink(0.0),
+            )
             .arrow_navigation(true);
         for seg in options {
             let short = seg.label.split(',').next().unwrap_or(&seg.label);
@@ -1058,7 +1072,9 @@ impl View<'_> {
                         .h(seg_h)
                         .px(seg_px)
                         .gap(seg_gap)
-                        .align(Align::Center),
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .max_w_full(),
                 )
                 .with_radius(seg_r)
                 .with_action(seg.action)
@@ -1086,7 +1102,7 @@ impl View<'_> {
                         .with_radius(3.5),
                 );
             }
-            choice = choice.child(label(seg.label, font, FontWeight::Medium, ink));
+            choice = choice.child(label(seg.label, font, FontWeight::Medium, ink).ellipsis());
             if on {
                 choice = choice.with_background(if light {
                     Color::WHITE
@@ -1153,6 +1169,7 @@ impl View<'_> {
             .with_style(
                 LayoutStyle::row()
                     .w(width)
+                    .max_w_full()
                     .h(30.0)
                     .padding(Edges::new(0.0, 8.0, 0.0, 10.0))
                     .gap(8.0)
@@ -1261,7 +1278,15 @@ impl View<'_> {
                 },
             )
         });
-        column(0.0).child(trigger).children(panel)
+        column(0.0)
+            .with_style(
+                LayoutStyle::column()
+                    .min_w(0.0)
+                    .max_w_full()
+                    .shrink(0.0),
+            )
+            .child(trigger)
+            .children(panel)
     }
 
     pub fn field(&self, field: Field<'_>) -> Element {
@@ -1322,18 +1347,69 @@ impl View<'_> {
     }
 
     pub fn form_row(&self, name: &str, control: Element) -> Element {
-        row(12.0)
-            .child(
-                column(0.0)
-                    .with_style(LayoutStyle::column().w(140.0).shrink(0.0))
-                    .child(label(
+        if self.ctx.is_compact() {
+            return column(4.0)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .gap(4.0)
+                        .min_w(0.0)
+                        .shrink(0.0),
+                )
+                .child(
+                    label(
                         name,
                         12.5,
                         FontWeight::Regular,
                         self.tokens.text_secondary,
-                    )),
+                    )
+                    .ellipsis(),
+                )
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .min_w(0.0)
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .child(control),
+                );
+        }
+        row(12.0)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(12.0)
+                    .align(Align::Center)
+                    .min_w(0.0)
+                    .shrink(0.0),
             )
-            .child(control)
+            .child(
+                column(0.0)
+                    .with_style(LayoutStyle::column().w(140.0).shrink(0.0))
+                    .child(
+                        label(
+                            name,
+                            12.5,
+                            FontWeight::Regular,
+                            self.tokens.text_secondary,
+                        )
+                        .ellipsis(),
+                    ),
+            )
+            .child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .grow(1.0)
+                            .shrink(1.0)
+                            .min_w(0.0)
+                            .align(Align::Center),
+                    )
+                    .child(control),
+            )
     }
 
     pub fn setting(&self, entry: &str, control: Element) -> Element {
@@ -1367,21 +1443,60 @@ impl View<'_> {
                         .gap(8.0)
                         .py(pad)
                         .align(Align::Start)
+                        .min_w(0.0)
                         .shrink(0.0),
                 )
-                .child(fill(2.0).child(self.title(title)).child(description))
-                .child(control);
+                .child(
+                    column(2.0)
+                        .with_style(
+                            LayoutStyle::column()
+                                .w_full()
+                                .gap(2.0)
+                                .min_w(0.0)
+                                .shrink(0.0),
+                        )
+                        .child(self.title(title))
+                        .child(description),
+                )
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .min_w(0.0)
+                                .max_w_full()
+                                .align(Align::Center)
+                                .wrapping()
+                                .shrink(0.0),
+                        )
+                        .child(control),
+                );
         }
         row(16.0)
             .with_style(
                 LayoutStyle::row()
                     .w_full()
-                    .gap(16.0)
+                    .gap(12.0)
                     .py(pad)
                     .align(Align::Center)
+                    .justify(Justify::SpaceBetween)
+                    .wrapping()
+                    .min_w(0.0)
                     .shrink(0.0),
             )
-            .child(fill(2.0).child(self.title(title)).child(description))
+            .child(
+                column(2.0)
+                    .with_style(
+                        LayoutStyle::column()
+                            .gap(2.0)
+                            .grow(1.0)
+                            .shrink(1.0)
+                            .min_w(160.0)
+                            .max_w_full(),
+                    )
+                    .child(self.title(title))
+                    .child(description),
+            )
             .child(control)
     }
 
@@ -1419,7 +1534,8 @@ impl View<'_> {
                 FontWeight::SemiBold,
                 1.45,
                 self.tokens.text_strong,
-            ),
+            )
+            .ellipsis(),
             Vec::new(),
             actions,
         )
@@ -1433,9 +1549,6 @@ impl View<'_> {
         actions: Vec<Element>,
     ) -> Element {
         let icon_el = Element::icon(icon, self.tokens.text_strong, 14.0);
-        let text_col = fill(2.0)
-            .child(self.title(title))
-            .child(self.detail(description));
         let title_block = if description.len() > 82 {
             column(7.0)
                 .with_style(
@@ -1443,17 +1556,33 @@ impl View<'_> {
                         .w_full()
                         .gap(7.0)
                         .align(Align::Start)
+                        .min_w(0.0)
                         .shrink(0.0),
                 )
                 .child(icon_el)
-                .child(text_col)
+                .child(
+                    column(2.0)
+                        .with_style(
+                            LayoutStyle::column()
+                                .w_full()
+                                .gap(2.0)
+                                .min_w(0.0)
+                                .shrink(0.0),
+                        )
+                        .child(self.title(title))
+                        .child(self.detail(description)),
+                )
         } else {
+            let text_col = fill(2.0)
+                .child(self.title(title))
+                .child(self.detail(description));
             row(7.0)
                 .with_style(
                     LayoutStyle::row()
                         .grow(1.0)
                         .shrink(1.0)
                         .min_w(0.0)
+                        .max_w_full()
                         .gap(7.0)
                         .align(Align::Center),
                 )
@@ -1462,24 +1591,31 @@ impl View<'_> {
         };
         if !actions.is_empty() && description.len() > 45 {
             return column(8.0)
-                .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .gap(8.0)
+                        .min_w(0.0)
+                        .shrink(0.0),
+                )
                 .child(title_block)
-                .child(
-                    row(8.0)
-                        .with_style(LayoutStyle::row().gap(8.0).align(Align::Center).shrink(0.0))
-                        .children(actions),
-                );
+                .child(wrapping_row(8.0).children(actions));
         }
-        row(8.0)
+        let mut outer = row(8.0)
             .with_style(
                 LayoutStyle::row()
                     .w_full()
                     .gap(8.0)
                     .align(Align::Center)
+                    .wrapping()
+                    .min_w(0.0)
                     .shrink(0.0),
             )
-            .child(title_block)
-            .children(actions)
+            .child(title_block);
+        if !actions.is_empty() {
+            outer = outer.child(wrapping_row(8.0).children(actions));
+        }
+        outer
     }
 
     pub fn card_header_titled(
@@ -1489,19 +1625,27 @@ impl View<'_> {
         badges: Vec<Element>,
         actions: Vec<Element>,
     ) -> Element {
-        row(7.0)
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .gap(7.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
+        let left = wrapping_row(7.0)
+            .child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .gap(7.0)
+                            .align(Align::Center)
+                            .min_w(0.0)
+                            .max_w_full(),
+                    )
+                    .child(Element::icon(icon, self.tokens.text_strong, 15.0))
+                    .child(title),
             )
-            .child(Element::icon(icon, self.tokens.text_strong, 15.0))
-            .child(title)
-            .children(badges)
-            .child(spacer())
-            .children(actions)
+            .children(badges);
+        let mut header = split_wrapping_row(7.0);
+        header.style.flex_shrink = 0.0;
+        header = header.child(left);
+        if !actions.is_empty() {
+            header = header.child(wrapping_row(6.0).children(actions));
+        }
+        header
     }
 
     pub fn empty_with_icon(
@@ -1590,6 +1734,7 @@ impl View<'_> {
                     .gap(8.0)
                     .padding(Edges::new(5.0, 6.0, 5.0, 8.0))
                     .align(Align::Center)
+                    .min_w(0.0)
                     .shrink(0.0),
             )
             .with_background(tone_soft_bg(Tone::Danger, self.tokens))

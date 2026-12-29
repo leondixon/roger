@@ -44,19 +44,23 @@ pub fn under_parent(ctx: &RenderCtx<'_>, card: &DeckCard, shown: Element) -> Ele
                 .px(2.0)
                 .gap(8.0)
                 .align(Align::Center)
+                .min_w(0.0)
                 .shrink(0.0),
         )
         .child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().shrink(1.0).min_w(0.0).clip())
-                .child(label(
-                    parent.title.as_str(),
-                    11.0,
-                    FontWeight::SemiBold,
-                    tokens.text_primary,
-                )),
+                .child(
+                    label(
+                        parent.title.as_str(),
+                        11.0,
+                        FontWeight::SemiBold,
+                        tokens.text_primary,
+                    )
+                    .ellipsis(),
+                ),
         )
-        .child(label(asks, 11.0, FontWeight::Regular, tokens.text_muted));
+        .child(label(asks, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis());
     Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()

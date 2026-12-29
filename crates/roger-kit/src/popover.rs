@@ -219,6 +219,8 @@ fn menu_row(ui: &Interaction, item: MenuItem, tokens: &ResolvedTokens) -> Elemen
         .with_radius(tokens.radius_sm)
         .with_style(
             LayoutStyle::row()
+                .min_w(0.0)
+                .max_w_full()
                 .padding(Edges::xy(8.0, 6.0))
                 .gap(8.0)
                 .align(Align::Center)
@@ -258,10 +260,12 @@ fn menu_row(ui: &Interaction, item: MenuItem, tokens: &ResolvedTokens) -> Elemen
         let mut span = TextSpan::new(item.label, &style);
         span.strike = true;
         Element::rich_text(RichText::new(&style, vec![span]))
-            .with_style(LayoutStyle::default().grow(1.0))
+            .ellipsis()
+            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
     } else {
         label(item.label, 12.0, FontWeight::Regular, ink)
-            .with_style(LayoutStyle::default().grow(1.0))
+            .ellipsis()
+            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
     };
     row = row.child(text_el);
     if let Some(badge_text) = item.badge {
@@ -284,7 +288,10 @@ fn menu_row(ui: &Interaction, item: MenuItem, tokens: &ResolvedTokens) -> Elemen
     }
     if let Some(hint) = item.hint {
         if item.plain_hint {
-            row = row.child(crate::mono_line(hint, 10.0, tokens.text_muted));
+            row = row.child(
+                crate::mono_line(hint, 10.0, tokens.text_muted)
+                    .with_style(LayoutStyle::default().shrink(0.0)),
+            );
         } else {
             row = row.child(kbd_chip(&hint, false, tokens));
         }

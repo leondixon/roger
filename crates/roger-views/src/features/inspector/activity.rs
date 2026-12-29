@@ -6,7 +6,10 @@ use roger_core::{
     InspectorAction, MdEvent, ResolvedTokens, RichText, Role, Selectable, SetupStep, TextAlign,
     TextSpan, TextStyle, UiAction, Wave,
 };
-use roger_kit::{label, mono_line, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
+use roger_kit::{
+    label, mono_line, rich::MarkdownView, split_wrapping_row, virtual_list, wrapping_row,
+    ButtonVariant, Tone,
+};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     AutofixLinkState, LoopMode, LoopPhase, LoopStopReason, MergeCheckState, OrchActivityStep, OrchActivitySummary,
@@ -88,23 +91,17 @@ fn autofix_link_row(
         ),
     };
     let written = ctx.state.format_source_thread_ref(&link.task_id);
-    Element::row(Role::Region)
+    let mut row = wrapping_row(6.0)
         .with_test_id(test_id)
         .with_label(format!("{status_text} · {hint_text}"))
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(12.0, 8.0))
-                .gap(8.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
         .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_md)
-        .child(label(status_text, 12.0, FontWeight::SemiBold, status_color))
+        .child(label(status_text, 12.0, FontWeight::SemiBold, status_color).ellipsis())
         .child(status_chip(ctx, chip_prefix, &link.task_id, &written))
-        .child(label(hint_text, 11.5, FontWeight::Regular, tokens.text_muted))
+        .child(label(hint_text, 11.5, FontWeight::Regular, tokens.text_muted).ellipsis());
+    row.style = row.style.w_full().padding(Edges::xy(12.0, 8.0)).shrink(0.0);
+    row
 }
 
 enum Row<'a> {
@@ -409,6 +406,7 @@ fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
                     tokens.size_sm,
                     tokens.text_secondary,
                 )
+                .ellipsis()
             },
         )),
         Row::Autonomy => {
@@ -542,14 +540,27 @@ fn parent_line(ctx: &RenderCtx<'_>, parent: &OrchTask) -> Element {
     let link = Element::row(Role::Button)
         .with_test_id(id)
         .with_label(parent.title.clone())
-        .with_style(LayoutStyle::row().shrink(0.0).align(Align::Center))
+        .with_style(
+            LayoutStyle::row()
+                .min_w(0.0)
+                .max_w_full()
+                .shrink(1.0)
+                .align(Align::Center),
+        )
         .with_action(UiAction::OpenThreadCard(parent.id.clone()))
         .with_focusable(true)
         .with_focused(ctx.is_focused(id))
         .with_cursor(CursorKind::Pointer)
-        .child(Element::rich_text(RichText::new(&link_style, vec![span])));
+        .child(Element::rich_text(RichText::new(&link_style, vec![span])).ellipsis());
     Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(4.0).align(Align::Center))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(4.0)
+                .align(Align::Center)
+                .wrapping()
+                .min_w(0.0),
+        )
         .child(text_line("Sub-thread of", tokens.size_xs, tokens.text_muted))
         .child(link)
 }
@@ -1014,14 +1025,23 @@ fn live_card(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .with_radius(tokens.radius_md)
         .child(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .align(Align::Center),
+                )
                 .child(Element::icon(IconKind::Loader2, tokens.text_primary, 12.0))
-                .child(label(
-                    activity,
-                    tokens.size_xs,
-                    FontWeight::SemiBold,
-                    tokens.text_primary,
-                )),
+                .child(
+                    label(
+                        activity,
+                        tokens.size_xs,
+                        FontWeight::SemiBold,
+                        tokens.text_primary,
+                    )
+                    .ellipsis(),
+                ),
         )
         .children(live_tools(ctx, task).iter().map(|c| tool_row(ctx, c)));
     if let Some(preview) = state.features.inspector.previews.get(&task.id) {
@@ -1066,8 +1086,8 @@ fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) 
             .filter(|a| a.is_image || a.mime.starts_with("image/"))
             .cloned()
             .collect();
-        let mut att_row = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center));
+        let mut att_row = wrapping_row(6.0);
+        att_row.style = att_row.style.w_full();
         for attachment in &message.attachments {
             let att_id = format!("inspector-msg-{}-att-{}", message.id, attachment.id);
             if let Some(index) = images.iter().position(|img| img.id == attachment.id) {
@@ -1099,18 +1119,23 @@ fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) 
                                 .gap(5.0)
                                 .px(7.0)
                                 .py(3.0)
-                                .shrink(0.0)
+                                .min_w(0.0)
+                                .max_w_full()
+                                .shrink(1.0)
                                 .align(Align::Center),
                         )
                         .with_background(tokens.bg_chat)
                         .with_border(Border::new(1.0, tokens.border_subtle))
                         .with_radius(tokens.radius_sm)
                         .child(Element::icon(IconKind::Paperclip, tokens.text_muted, 11.0))
-                        .child(text_line(
-                            attachment.original_name.clone(),
-                            tokens.size_2xs,
-                            tokens.text_secondary,
-                        )),
+                        .child(
+                            text_line(
+                                attachment.original_name.clone(),
+                                tokens.size_2xs,
+                                tokens.text_secondary,
+                            )
+                            .ellipsis(),
+                        ),
                 );
             }
         }
@@ -1222,8 +1247,8 @@ fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             tokens.warning,
         ),
     };
-    let mut meta_row = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(5.0).align(Align::Center));
+    let mut meta_row = wrapping_row(5.0);
+    meta_row.style = meta_row.style.w_full();
     if let Some(detail) = detail.filter(|d| !d.is_empty()) {
         meta_row = meta_row.child(text_line(
             format!("{kind}:"),
@@ -1236,11 +1261,14 @@ fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                     .with_style(
                         LayoutStyle::row()
                             .padding(Edges::xy(5.0, 1.0))
-                            .align(Align::Center),
+                            .align(Align::Center)
+                            .min_w(0.0)
+                            .max_w_full()
+                            .shrink(1.0),
                     )
                     .with_background(tokens.bg_elevated)
                     .with_radius(tokens.radius_sm)
-                    .child(mono_line(detail, tokens.size_2xs, tokens.text_primary)),
+                    .child(mono_line(detail, tokens.size_2xs, tokens.text_primary).ellipsis()),
             );
         } else {
             meta_row = meta_row.child(flexible(wrapped(
@@ -1279,8 +1307,7 @@ fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             stop(false),
         ));
     }
-    let head = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(12.0).align(Align::Start))
+    let mut head = split_wrapping_row(8.0)
         .child(
             Element::row(Role::Region)
                 .with_style(
@@ -1309,20 +1336,20 @@ fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                                 .min_w(0.0)
                                 .gap(2.0),
                         )
-                        .child(label(
-                            heading.clone(),
-                            tokens.size_xs,
-                            FontWeight::SemiBold,
-                            tokens.text_strong,
-                        ))
+                        .child(
+                            label(
+                                heading.clone(),
+                                tokens.size_xs,
+                                FontWeight::SemiBold,
+                                tokens.text_strong,
+                            )
+                            .ellipsis(),
+                        )
                         .child(meta_row),
                 ),
         )
-        .children((!actions.is_empty()).then(|| {
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
-                .children(actions)
-        }));
+        .children((!actions.is_empty()).then(|| wrapping_row(6.0).children(actions)));
+    head.style = head.style.align(Align::Start);
     let mut column = Element::column(Role::Region)
         .with_test_id("inspector-loop")
         .with_label(heading)
@@ -1351,24 +1378,20 @@ fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         }
     };
     let open = ctx.state.features.inspector.loop_output_open;
-    let mut line = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .gap(8.0)
-                .padding(Edges::new(6.0, 0.0, 0.0, 0.0))
-                .align(Align::Center),
-        )
-        .child(mono_line(
-            format!(
-                "Last check (iter {}): {outcome} · {}",
-                check.iteration,
-                check_duration(check.duration_ms)
-            ),
-            tokens.size_2xs,
-            tokens.text_secondary,
-        ))
-        .child(roger_kit::spacer());
+    let mut line = split_wrapping_row(8.0)
+        .child(
+            mono_line(
+                format!(
+                    "Last check (iter {}): {outcome} · {}",
+                    check.iteration,
+                    check_duration(check.duration_ms)
+                ),
+                tokens.size_2xs,
+                tokens.text_secondary,
+            )
+            .ellipsis(),
+        );
+    line.style = line.style.padding(Edges::new(6.0, 0.0, 0.0, 0.0));
     if !check.output_tail.is_empty() {
         let tid = "inspector-loop-output-toggle";
         let hovered = ctx.is_hovered(tid);

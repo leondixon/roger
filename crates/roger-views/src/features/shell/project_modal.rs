@@ -7,7 +7,7 @@ use roger_core::{
 };
 use roger_kit::{
     discard_bar, divider, guard_close, hstack, label, paragraph, scroll_area, spacer, text_field,
-    ButtonVariant, FieldProps,
+    wrapping_row, ButtonVariant, FieldProps,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
@@ -141,9 +141,10 @@ fn card(ctx: &RenderCtx<'_>, busy: bool) -> Element {
     } else {
         "Add workspace"
     };
+    let width = WIDTH.min((ctx.viewport.width - 32.0).max(240.0));
     let mut style = LayoutStyle::column()
-        .w(WIDTH)
-        .max_w(WIDTH)
+        .w(width)
+        .max_w_full()
         .min_h(0.0)
         .clip();
     style.max_height = Dim::Percent(100.0);
@@ -609,11 +610,10 @@ fn origin_sync_section(ctx: &RenderCtx<'_>) -> Vec<Element> {
                 (format!("Fetch failed: {error}"), tokens.danger)
             }
         };
-        label(text, 11.5, FontWeight::Medium, color)
+        label(text, 11.5, FontWeight::Medium, color).ellipsis()
     });
 
-    let title_row = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+    let mut title_row = wrapping_row(6.0)
         .child(Element::icon(IconKind::GitBranch, tokens.text_primary, 13.0))
         .child(label(
             "Origin sync",
@@ -622,6 +622,7 @@ fn origin_sync_section(ctx: &RenderCtx<'_>) -> Vec<Element> {
             tokens.text_primary,
         ))
         .children(status_badge);
+    title_row.style = title_row.style.w_full().shrink(0.0);
 
     let url_line = match origin_url {
         Some(url) => Element::text(
