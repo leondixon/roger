@@ -10,7 +10,8 @@ Builds the Roger PWA into target/web (served by the backend at /m/).
 Pipeline: cargo build -p roger-web --target wasm32-unknown-unknown --profile web (the
 size-tuned profile in the root Cargo.toml; --debug uses dev),
 then wasm-bindgen --target web (version must match Cargo.lock), then wasm-opt -Oz
-when it is on PATH. The crates/roger-web/www shell is copied next to the glue and
+when it is on PATH, then .gz (and .br when brotli is on PATH) copies that the
+backend serves to browsers that accept them. The crates/roger-web/www shell is copied next to the glue and
 the build id (git short sha + content hash of the wasm) is written into sw.js so a
 new build makes installed clients reload once.
 
@@ -51,7 +52,7 @@ fi
 
 rm -rf "$out"
 mkdir -p "$out"
-wasm-bindgen --target web --no-typescript --out-dir "$out" --out-name roger_web "$wasm_in"
+wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$out" --out-name roger_web "$wasm_in"
 
 if [ "$profile" = web ] && command -v wasm-opt >/dev/null 2>&1; then
   wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
@@ -67,7 +68,15 @@ build_id="$sha-$hash"
 sed "s/__BUILD_ID__/$build_id/" crates/roger-web/www/sw.js > "$out/sw.js"
 echo "$build_id" > "$out/build-id.txt"
 
+for file in "$out/roger_web_bg.wasm" "$out/roger_web.js"; do
+  gzip -9 -k -f "$file"
+  if command -v brotli >/dev/null 2>&1; then
+    brotli -q 11 -k -f "$file"
+  fi
+done
+
 size="$(wc -c < "$out/roger_web_bg.wasm" | tr -d ' ')"
+gz="$(wc -c < "$out/roger_web_bg.wasm.gz" | tr -d ' ')"
 echo "build id: $build_id"
-echo "wasm: $size bytes ($((size / 1024)) KiB)"
+echo "wasm: $size bytes ($((size / 1024)) KiB), gzip $((gz / 1024)) KiB"
 echo "output: $out"

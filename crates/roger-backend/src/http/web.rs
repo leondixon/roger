@@ -75,13 +75,20 @@ async fn serve_web(State(state): State<AppState>, req: Request) -> Response {
         async move {
             let uri: axum::http::Uri = path.parse().expect("static path is a valid URI");
             let mut builder = Request::builder().uri(uri).method("GET");
-            for name in [header::IF_NONE_MATCH, header::IF_MODIFIED_SINCE, header::RANGE] {
+            for name in [
+                header::IF_NONE_MATCH,
+                header::IF_MODIFIED_SINCE,
+                header::RANGE,
+                header::ACCEPT_ENCODING,
+            ] {
                 if let Some(value) = headers.get(&name) {
                     builder = builder.header(name, value);
                 }
             }
             let sub = builder.body(axum::body::Body::empty()).expect("valid request");
             ServeDir::new(dir)
+                .precompressed_br()
+                .precompressed_gzip()
                 .append_index_html_on_directories(true)
                 .oneshot(sub)
                 .await
