@@ -74,6 +74,17 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_orch_task_messages_task_created
             ON orch_task_messages(task_id, created_at);
 
+        CREATE TABLE IF NOT EXISTS orch_remote_runs (
+            task_id TEXT NOT NULL REFERENCES orch_tasks(id) ON DELETE CASCADE,
+            run_id TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            base_sha TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT 'waiting',
+            partial_message_ids_json TEXT NOT NULL DEFAULT '[]',
+            started_at TEXT NOT NULL,
+            PRIMARY KEY (task_id, run_id)
+        );
+
         CREATE TABLE IF NOT EXISTS orch_queued_messages (
             id TEXT PRIMARY KEY,
             task_id TEXT NOT NULL REFERENCES orch_tasks(id) ON DELETE CASCADE,

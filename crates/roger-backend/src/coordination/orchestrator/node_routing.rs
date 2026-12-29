@@ -1035,6 +1035,7 @@ pub async fn handle_node_routing_decision_resolved(
                 .or_else(|| candidates.values().next().cloned())
                 .unwrap_or_else(|| "local".to_string());
 
+            store::abandon_remote_runs(&state.db, &decision.task_id)?;
             if let Some(updated_task) = store::update_task(
                 &state.db,
                 &decision.task_id,
