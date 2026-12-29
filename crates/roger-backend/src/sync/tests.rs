@@ -22,6 +22,8 @@ use uuid::Uuid;
 
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
+#[path = "start_tests.rs"]
+mod start_tests;
 
 const HUB_TOKEN: &str = "hub-token-for-tests";
 

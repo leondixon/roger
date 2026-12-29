@@ -1,0 +1,117 @@
+use super::hub_side::welcome;
+use super::link::{Link, StartError};
+use super::wire::StartAsk;
+use super::{caller, files, refuse, SyncService};
+use crate::app::{AppState, AuthContext};
+use crate::coordination::orchestrator::spawn::{
+    spawn_orchestrator_task, SpawnTaskError, SpawnTaskOutcome, SpawnTaskRequest,
+};
+use crate::coordination::orchestrator::store;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use std::collections::BTreeSet;
+use std::time::Duration;
+use uuid::Uuid;
+
+const ARRIVES_WITHIN: Duration = Duration::from_secs(10);
+
+impl SyncService {
+    /// why: a thread stays on the Mac it starts on, so one made on the hub outlives this Mac sleeping.
+    /// `None` means the hub made nothing and the thread should start here.
+    pub(crate) async fn start_on_hub(
+        &self,
+        state: &AppState,
+        thread: SpawnTaskRequest,
+    ) -> Result<Option<SpawnTaskOutcome>, SpawnTaskError> {
+        if state.hub_identity.hub || !self.is_reachable() {
+            return Ok(None);
+        }
+        let (Some(link), Ok(journal)) = (self.link(), self.journal()) else {
+            return Ok(None);
+        };
+        let caller = caller(state, &journal).map_err(SpawnTaskError::Internal)?;
+        let mut names = BTreeSet::new();
+        let text = serde_json::to_string(&thread).map_err(|e| SpawnTaskError::Internal(e.to_string()))?;
+        files::named_in(&text, &mut names);
+        if let Err(e) = files::send(state, &link, names).await {
+            eprintln!("[sync] starting here, the hub did not take the files: {}", e.text());
+            return Ok(None);
+        }
+        let ask = StartAsk {
+            caller,
+            id: format!("sstart_{}", Uuid::new_v4()),
+            thread,
+        };
+        let Some(mut outcome) = ask_hub(&link, &ask).await? else {
+            return Ok(None);
+        };
+        if let Some(task) = self.arrived_from_hub(state, &outcome.task.id).await? {
+            outcome.task = task;
+        }
+        Ok(Some(outcome))
+    }
+
+    async fn arrived_from_hub(
+        &self,
+        state: &AppState,
+        task_id: &str,
+    ) -> Result<Option<crate::coordination::orchestrator::types::OrchTask>, SpawnTaskError> {
+        self.nudge();
+        let until = tokio::time::Instant::now() + ARRIVES_WITHIN;
+        loop {
+            let task = store::get_task(&state.db, task_id).map_err(SpawnTaskError::Internal)?;
+            if task.is_some() || tokio::time::Instant::now() >= until {
+                return Ok(task);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+async fn ask_hub(link: &Link, ask: &StartAsk) -> Result<Option<SpawnTaskOutcome>, SpawnTaskError> {
+    let first = match link.start(ask).await {
+        Ok(outcome) => return Ok(Some(outcome)),
+        Err(StartError::NotStarted(why)) => {
+            eprintln!("[sync] starting here, the hub did not start the thread: {why}");
+            return Ok(None);
+        }
+        Err(StartError::Unknown(why)) => why,
+    };
+    link.start(ask).await.map(Some).map_err(|_| {
+        SpawnTaskError::Conflict(format!(
+            "The hub may have started this thread ({first}). Look for it before trying again."
+        ))
+    })
+}
+
+/// why: finished even if the caller goes away, so a repeated ask finds the thread.
+pub(super) async fn take(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(ask): Json<StartAsk>,
+) -> Response {
+    if let Err(refused) = welcome(&state, &auth, &ask.caller) {
+        return refused;
+    }
+    let work = tokio::spawn(async move {
+        let mut started = state.sync.started.lock().await;
+        if let Some(outcome) = started.get(&ask.id) {
+            return Ok(outcome.clone());
+        }
+        let thread = SpawnTaskRequest {
+            consume_pending_launcher_node: false,
+            ..ask.thread
+        };
+        let outcome = spawn_orchestrator_task(&state, thread).await?;
+        started.insert(ask.id, outcome.clone());
+        state.sync.nudge();
+        Ok::<_, SpawnTaskError>(outcome)
+    });
+    match work.await {
+        Ok(Ok(outcome)) => Json(outcome).into_response(),
+        Ok(Err(e)) => refuse(e.status_code(), e.into_message()),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("it stopped: {e}")),
+    }
+}

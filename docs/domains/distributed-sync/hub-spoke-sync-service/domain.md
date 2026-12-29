@@ -4,7 +4,7 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 ## Owning Paths
 
-`crates/roger-backend/src/sync/{mod,catalog,wire,link,member,hub_side,arrivals,files}.rs`
+`crates/roger-backend/src/sync/{mod,catalog,wire,link,member,hub_side,arrivals,files,start}.rs`
 
 ## Core Types
 
@@ -25,6 +25,7 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 | Event | Transport | Producer -> Consumer | Payload Summary |
 |---|---|---|---|
 | `POST /api/sync/{pull,push,run,repo-updated}`, `GET/PUT /api/sync/files/{name}` | Member HTTP -> Hub Axum | `sync/link.rs` -> `sync/hub_side.rs` (`AuthContext::UiClient` + schema fingerprint check) | `PullAsk`/`PushAsk`/`RunAsk`/`RepoUpdatedAsk` / raw attachment bytes |
+| `POST /api/sync/start` | Member HTTP -> Hub Axum | `orchestrator/spawn.rs` -> `sync/start.rs` | `StartAsk { caller, id, thread }` -> `SpawnTaskOutcome`; a repeated `id` returns the first thread. Sent for new top-level threads left on Auto while the hub is reachable |
 | `PUT/DELETE /api/sync/hub`, `GET /api/sync/status`, `GET /api/hub` | UI HTTP -> Local Axum | `roger-state` (`client/hub.rs`) -> `sync/mod.rs`, `hub/mod.rs` | `{ address, token }`, `SyncStatus`, `HubIdentity` |
 
 ### Internal & Wire Channels

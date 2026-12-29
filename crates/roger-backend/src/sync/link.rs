@@ -1,7 +1,9 @@
 use super::wire::{
     Caller, Marks, Outcome, PullAsk, PullReply, PushAsk, PushReply, RepoUpdatedAsk, Request,
-    RunAsk, FILES_ROUTE, PULL_ROUTE, PUSH_ROUTE, REPO_UPDATED_ROUTE, RUN_ROUTE,
+    RunAsk, StartAsk, FILES_ROUTE, PULL_ROUTE, PUSH_ROUTE, REPO_UPDATED_ROUTE, RUN_ROUTE,
+    START_ROUTE,
 };
+use crate::coordination::orchestrator::spawn::SpawnTaskOutcome;
 use roger_sync::Change;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -11,6 +13,7 @@ use std::time::Duration;
 
 pub const LONG_POLL: Duration = Duration::from_secs(25);
 const ANSWER: Duration = Duration::from_secs(30);
+const START_ANSWER: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkError {
@@ -25,6 +28,13 @@ impl LinkError {
             Self::Unreachable(text) | Self::Refused(text) | Self::NeedsUpdate(text) => text,
         }
     }
+}
+
+/// why: only a thread the hub certainly did not make may be started here instead.
+#[derive(Debug)]
+pub enum StartError {
+    NotStarted(String),
+    Unknown(String),
 }
 
 #[derive(Clone)]
@@ -122,6 +132,36 @@ impl Link {
     pub async fn run(&self, caller: Caller, request: Request) -> Result<Outcome, LinkError> {
         self.post(RUN_ROUTE, &RunAsk { caller, request }, ANSWER)
             .await
+    }
+
+    pub async fn start(&self, ask: &StartAsk) -> Result<SpawnTaskOutcome, StartError> {
+        let response = self
+            .request(reqwest::Method::POST, START_ROUTE)
+            .timeout(START_ANSWER)
+            .json(ask)
+            .send()
+            .await
+            .map_err(|e| match e.is_connect() {
+                true => StartError::NotStarted("It can't be reached.".to_string()),
+                false => StartError::Unknown(unreachable(e).text().to_string()),
+            })?;
+        let status = response.status().as_u16();
+        if response.status().is_success() {
+            return response
+                .json()
+                .await
+                .map_err(|e| StartError::Unknown(e.to_string()));
+        }
+        let said = response
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|body| body["error"].as_str().map(str::to_string))
+            .unwrap_or_else(|| format!("The hub answered {status}."));
+        Err(match status {
+            502..=504 => StartError::Unknown(said),
+            _ => StartError::NotStarted(said),
+        })
     }
 
     pub async fn notify_repo_updated(

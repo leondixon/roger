@@ -7,6 +7,7 @@ mod hub_side;
 mod link;
 mod member;
 mod requests;
+mod start;
 pub mod wire;
 
 #[cfg(test)]
@@ -16,6 +17,7 @@ pub use away::{away_middleware, away_tool};
 
 use crate::app::{AppState, AuthContext};
 use crate::coordination::orchestrator::blockers;
+use crate::coordination::orchestrator::spawn::SpawnTaskOutcome;
 use crate::events::ServerEvent;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -28,7 +30,7 @@ use link::{Link, LinkError};
 use roger_sync::{Applied, Journal};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::sync::Notify;
@@ -55,6 +57,8 @@ pub struct SyncService {
     repo_updates: Mutex<RepoUpdateLog>,
     repo_updates_seen: AtomicU64,
     repo_update_notify: Notify,
+    /// why: kept so that a repeated ask gets the same thread.
+    started: tokio::sync::Mutex<HashMap<String, SpawnTaskOutcome>>,
     routes: OnceLock<Router>,
     nudged: Notify,
     closing: AtomicBool,
@@ -91,6 +95,7 @@ impl SyncService {
             repo_updates: Mutex::default(),
             repo_updates_seen: AtomicU64::new(0),
             repo_update_notify: Notify::new(),
+            started: tokio::sync::Mutex::default(),
             routes: OnceLock::new(),
             nudged: Notify::new(),
             closing: AtomicBool::new(false),
