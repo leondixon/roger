@@ -45,6 +45,23 @@ Then enter its address and token in Settings, Workers, Hub.
 
 To pair by hand, make a code (`POST /api/devices/pairings` with the hub token), opening `https://<name>/m/` on the phone and entering it. A code works once, for five minutes, and is burned after five wrong tries. The phone then holds a per-device cookie that can be revoked with `DELETE /api/devices/{id}`. Paired phones cannot use `/mcp/*`, the vault, project secrets, workers, sync, device management or integration-token routes, and they never see API keys in settings.
 
+### A hub on Linux, such as a Raspberry Pi
+
+The hub runs as a systemd user service. It keeps retrying every 5 seconds, because after a reboot its Tailscale address may not exist yet. Run these once on that machine:
+
+```bash
+sudo tailscale set --operator=$USER   # lets the hub publish itself over HTTPS
+loginctl enable-linger $USER          # starts the hub at boot, before anyone logs in
+```
+
+A service installed by an older Roger does not have the retry. Run `roger-backend hub install --config <config.json>` again to get it. `systemctl --user cat roger-hub` shows which config it uses. Never run `hub init` on a hub that already exists.
+
+Do not build the phone app there. Build it on a Mac connected to the hub, and send it:
+
+1. Update the hub and that Mac to the same commit.
+2. On the Mac, run `scripts/build-web.sh`, or use `Roger.app`, which includes it.
+3. Press **Pair a phone**. This replaces the hub's copy, and paired phones stay paired. Ignore the code if you have no phone to add.
+
 ## Transferring the hub to another machine
 
 In Settings, Workers, Hub, press **Transfer hub to <worker>**. It moves this Roger to the machine of that paired worker (a Mac, or Linux with systemd such as a Raspberry Pi), which becomes the hub, and this Mac becomes a member. It is for a Mac that is not yet connected to a hub.
