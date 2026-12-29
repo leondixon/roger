@@ -1317,6 +1317,7 @@ impl WorkerNodeManager {
         frame: WorkerToHubFrame,
     ) {
         match frame {
+            WorkerToHubFrame::ReturnReport(_) | WorkerToHubFrame::TurnRecovered(_) => {}
             WorkerToHubFrame::WorkerHeartbeat(hb) => {
                 self.handle_heartbeat(state, node_id, *hb).await;
             }

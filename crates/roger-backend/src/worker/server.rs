@@ -1863,6 +1863,7 @@ async fn handle_hub_frame(
     frame: HubToWorkerFrame,
 ) {
     match frame {
+        HubToWorkerFrame::CatchUp(_) => {}
         HubToWorkerFrame::TaskStartTurn { dispatch, .. } => {
             tokio::spawn(run_remote_turn(state, tx, dispatch));
         }
