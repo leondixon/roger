@@ -70,22 +70,33 @@ pub(super) fn thread_details(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Elemen
     if let Some(branch) = task.branch.as_deref().filter(|b| !b.is_empty()) {
         details.push(
             hstack(4.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .gap(4.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .max_w_full()
+                        .shrink(1.0),
+                )
                 .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                .child(Element::text(
-                    branch,
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 11.0,
-                        weight: FontWeight::Regular,
-                        line_height: 1.3,
-                        color: tokens.text_muted,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
-                )),
+                .child(
+                    Element::text(
+                        branch,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 11.0,
+                            weight: FontWeight::Regular,
+                            line_height: 1.3,
+                            color: tokens.text_muted,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )
+                    .ellipsis(),
+                ),
         );
     } else if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-        details.push(label(project, 11.0, FontWeight::Regular, tokens.text_muted));
+        details.push(label(project, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis());
     }
     if let Some(flag) = model_flag(ctx, task) {
         details.push(flag);
@@ -225,7 +236,7 @@ pub fn build_thread_card(
         );
     }
 
-    let actions = footer(
+    let mut actions = footer(
         vec![
             CardButton::new(
                 "thread-dismiss",
@@ -249,15 +260,8 @@ pub fn build_thread_card(
             .build(ctx),
         ],
         right_actions,
-    )
-    .with_style(
-        LayoutStyle::row()
-            .w_full()
-            .padding(Edges::new(12.0, 22.0, 14.0, 22.0))
-            .align(Align::Center)
-            .gap(8.0)
-            .shrink(0.0),
     );
+    actions.style.padding = Edges::new(12.0, 22.0, 14.0, 22.0);
 
     base.with_test_id("thread-card")
         .child(head(ctx, status.label, ink, details, (index, total)))

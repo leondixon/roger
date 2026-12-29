@@ -199,12 +199,10 @@ pub(crate) fn build_card_strip(ctx: &RenderCtx<'_>, cards: &[DeckCard], quiet: b
                             wrap: true,
                         },
                     ))
-                    .child(label(
-                        names.meta,
-                        11.0,
-                        FontWeight::Regular,
-                        tokens.text_secondary,
-                    )),
+                    .child(
+                        label(names.meta, 11.0, FontWeight::Regular, tokens.text_secondary)
+                            .ellipsis(),
+                    ),
             );
         }
         strip = strip.child(item);

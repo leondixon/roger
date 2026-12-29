@@ -441,13 +441,14 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element
         Color::TRANSPARENT
     };
     let excluded = explicit_req.is_some_and(|id| is_node_excluded(ctx, id));
-    let width = 15.0
+    let width = (15.0
         + measure_head_text(&display, FontKind::Sans.normal(), 11.0, FontWeight::Regular)
         + if excluded {
             4.0 + measure_head_text("Excluded", FontKind::Sans.normal(), 11.0, FontWeight::Regular)
         } else {
             0.0
-        };
+        })
+        .min(220.0);
     let mut chip = Element::row(Role::Button)
         .with_test_id(CARD_NODE_CHIP)
         .with_label(format!("Execution machine: {display}"))
@@ -465,7 +466,9 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element
                 .margin(Edges::xy(-6.0, -1.0))
                 .gap(4.0)
                 .align(Align::Center)
-                .shrink(0.0),
+                .min_w(0.0)
+                .max_w(220.0)
+                .shrink(1.0),
         )
         .with_background(if lit {
             tokens.bg_surface_hover
@@ -475,15 +478,21 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element
         .with_border(Border::new(1.0, border))
         .with_radius(5.0)
         .child(Element::icon(IconKind::Server, icon_color, 11.0))
-        .child(Element::text(
-            display,
-            head_text_style(FontKind::Sans, FontWeight::Regular, fg),
-        ));
+        .child(
+            Element::text(
+                display,
+                head_text_style(FontKind::Sans, FontWeight::Regular, fg),
+            )
+            .ellipsis(),
+        );
     if excluded {
-        chip = chip.child(Element::text(
-            "Excluded",
-            head_text_style(FontKind::Sans, FontWeight::Regular, tokens.warning),
-        ));
+        chip = chip.child(
+            Element::text(
+                "Excluded",
+                head_text_style(FontKind::Sans, FontWeight::Regular, tokens.warning),
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     }
     Some((chip, width))
 }
@@ -549,7 +558,6 @@ pub(super) fn request_head(
                 )
                 .ellipsis();
                 title.style.max_width = Dim::Px(262.0);
-                title.style.flex_shrink = 0.0;
                 let width = measure_head_text(
                     &task.title,
                     FontKind::Sans.normal(),
@@ -596,21 +604,28 @@ pub(super) fn request_head(
                     11.0,
                     FontWeight::Regular,
                 );
-                items.push(HeadItem::new(
-                    meta(ctx, project).with_style(LayoutStyle::default().shrink(0.0)),
-                    width,
-                ));
+                items.push(HeadItem::new(meta(ctx, project).ellipsis(), width));
             }
             if let Some(branch) = task.branch.as_deref().filter(|branch| !branch.is_empty()) {
                 let width = 15.0
                     + measure_head_text(branch, FontKind::Mono.normal(), 11.0, FontWeight::Regular);
                 let name = hstack(4.0)
-                    .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
+                    .with_style(
+                        LayoutStyle::row()
+                            .gap(4.0)
+                            .align(Align::Center)
+                            .min_w(0.0)
+                            .max_w_full()
+                            .shrink(1.0),
+                    )
                     .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                    .child(Element::text(
-                        branch,
-                        head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted),
-                    ));
+                    .child(
+                        Element::text(
+                            branch,
+                            head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted),
+                        )
+                        .ellipsis(),
+                    );
                 items.push(HeadItem::new(name, width));
             }
             if let Some((badge, model_text, parts)) =
@@ -851,22 +866,27 @@ pub(super) fn request_mono_pill(tokens: &ResolvedTokens, text: impl Into<String>
             LayoutStyle::row()
                 .padding(Edges::xy(6.0, 1.0))
                 .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
                 .shrink(0.0),
         )
         .with_background(tokens.bg_surface_hover)
         .with_radius(999.0)
-        .child(Element::text(
-            text,
-            TextStyle {
-                font: FontKind::Mono,
-                size: 10.5,
-                weight: FontWeight::Regular,
-                line_height: 1.45,
-                color: tokens.text_secondary,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-        ))
+        .child(
+            Element::text(
+                text,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 10.5,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        )
 }
 
 pub(super) fn artifacts_footer(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {

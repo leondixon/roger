@@ -171,9 +171,11 @@ fn repo_section(ctx: &RenderCtx<'_>, card: &WorkspaceRepoCard) -> Element {
     let tokens = ctx.tokens;
     let mut line = row().child(
         mono_line(&card.repo, 12.5, tokens.text_primary)
+            .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0))
             .with_test_id("workspace-repo-repo")
             .with_label(card.repo.clone()),
     );
+    line.style.min_width = roger_layout::Dim::Px(0.0);
     if let Some(private) = card.private {
         let visibility = if private {
             "private, verified"
@@ -246,6 +248,7 @@ fn workspace_section(ctx: &RenderCtx<'_>, card: &WorkspaceRepoCard, locked: bool
                 .padding(Edges::xy(10.0, 7.0))
                 .gap(8.0)
                 .align(Align::Center)
+                .min_w(0.0)
                 .shrink(0.0),
         )
         .with_background(if !locked && ctx.is_hovered(trigger_id) {
@@ -262,7 +265,7 @@ fn workspace_section(ctx: &RenderCtx<'_>, card: &WorkspaceRepoCard, locked: bool
             },
         ))
         .with_radius(tokens.radius_sm)
-        .child(label(text, 12.5, FontWeight::Regular, tokens.text_primary))
+        .child(label(text, 12.5, FontWeight::Regular, tokens.text_primary).ellipsis())
         .child(spacer())
         .child(Element::icon(
             IconKind::ChevronDown,

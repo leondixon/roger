@@ -150,7 +150,7 @@ pub fn build_blocked_card(
         task_id: id.to_string(),
         body: UnblockTaskBody::default(),
     });
-    let actions = footer(
+    let mut actions = footer(
         vec![CardButton::new(
             "blocked-open-activity",
             "Open activity",
@@ -182,15 +182,8 @@ pub fn build_blocked_card(
             .build(ctx),
         ],
     )
-    .with_style(
-        LayoutStyle::row()
-            .w_full()
-            .padding(Edges::new(12.0, 22.0, 14.0, 22.0))
-            .align(Align::Center)
-            .gap(8.0)
-            .shrink(0.0),
-    )
     .with_background(tokens.bg_chat);
+    actions.style.padding = Edges::new(12.0, 22.0, 14.0, 22.0);
 
     base.child(head_with_controls(
         ctx,
@@ -239,16 +232,19 @@ fn blocker_row(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
         None if linear => "Must be completed or canceled in Linear.".to_string(),
         None => "Must be merged, closed, cancelled or discarded.".to_string(),
     };
-    row().child(blocker_chip(ctx, blocker)).child(prose(
-        need,
-        11.5,
-        FontWeight::Regular,
-        if blocker.is_stuck() {
-            tokens.warning
-        } else {
-            tokens.text_muted
-        },
-    ))
+    row().child(blocker_chip(ctx, blocker)).child(
+        prose(
+            need,
+            11.5,
+            FontWeight::Regular,
+            if blocker.is_stuck() {
+                tokens.warning
+            } else {
+                tokens.text_muted
+            },
+        )
+        .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+    )
 }
 
 pub(crate) fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {

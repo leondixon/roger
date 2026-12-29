@@ -5,7 +5,10 @@ use roger_core::{
     Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, IconKind, Role, Secrecy,
     TextAlign, TextStyle, UiAction, WorkerPairCardAction,
 };
-use roger_kit::{badge, divider, hstack, label, text_field, ButtonVariant, FieldProps, Tone};
+use roger_kit::{
+    badge, divider, hstack, label, split_wrapping_row, text_field, wrapping_row, ButtonVariant,
+    FieldProps, Tone,
+};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
     WorkerCommand, WorkerMismatchKind, WorkerPairCard, WorkerPairCardStatus,
@@ -59,12 +62,9 @@ pub fn build_worker_pair_card(
     } else {
         display_name
     };
-    let mut details = vec![label(
-        head_name,
-        11.0,
-        FontWeight::Medium,
-        tokens.text_primary,
-    )];
+    let mut details = vec![
+        label(head_name, 11.0, FontWeight::Medium, tokens.text_primary).ellipsis(),
+    ];
     if let Some(source) = pair_card
         .source_title
         .as_deref()
@@ -304,7 +304,7 @@ impl Card<'_, '_> {
             .or_else(|| self.card.node_id.as_deref().filter(|s| !s.is_empty()))?;
         let matches = probe_preview.and_then(|p| p.node_id_matches);
 
-        let mut line = row().child(self.subtitle("Node ID")).child(
+        let mut line = wrapping_row(6.0).child(self.subtitle("Node ID")).child(
             Element::text(
                 node_id,
                 TextStyle {
@@ -317,8 +317,9 @@ impl Card<'_, '_> {
                     wrap: false,
                 },
             )
-            .with_style(LayoutStyle::default().shrink(0.0)),
+            .ellipsis(),
         );
+        line.style = line.style.w_full().shrink(0.0);
 
         match matches {
             Some(true) => {
@@ -354,23 +355,12 @@ impl Card<'_, '_> {
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("••••••••");
-            let preview_box = Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .px(10.0)
-                        .py(7.0)
-                        .align(Align::Center)
-                        .justify(Justify::SpaceBetween)
-                        .gap(8.0)
-                        .shrink(0.0),
-                )
+            let mut preview_box = split_wrapping_row(8.0)
                 .with_background(tokens.bg_elevated)
                 .with_border(Border::new(1.0, tokens.border_subtle))
                 .with_radius(tokens.radius_sm)
                 .child(
-                    hstack(8.0)
-                        .with_style(LayoutStyle::row().gap(8.0).align(Align::Center).shrink(0.0))
+                    wrapping_row(8.0)
                         .child(
                             Element::text(
                                 preview,
@@ -384,7 +374,7 @@ impl Card<'_, '_> {
                                     wrap: false,
                                 },
                             )
-                            .with_style(LayoutStyle::default().shrink(0.0)),
+                            .ellipsis(),
                         )
                         .child(badge("Pre-filled", Tone::Success, tokens)),
                 )
@@ -398,6 +388,7 @@ impl Card<'_, '_> {
                     .enabled(!self.locked)
                     .build(ctx),
                 );
+            preview_box.style = preview_box.style.px(10.0).py(7.0).shrink(0.0);
             return Element::column(Role::Region)
                 .with_style(LayoutStyle::column().w_full().gap(5.0).shrink(0.0))
                 .child(self.subtitle("Pairing token"))
@@ -480,6 +471,7 @@ impl Card<'_, '_> {
                     .align(Align::Center)
                     .px(12.0)
                     .py(10.0)
+                    .min_w(0.0)
                     .shrink(0.0),
             )
             .with_radius(tokens.radius_md)
@@ -493,7 +485,7 @@ impl Card<'_, '_> {
             ))
             .with_background(bg)
             .child(mark)
-            .child(label(title, 12.5, FontWeight::Medium, tokens.text_primary));
+            .child(label(title, 12.5, FontWeight::Medium, tokens.text_primary).ellipsis());
         if live {
             option.with_action(self.action(WorkerPairCardAction::ToggleAutoSync))
         } else {
@@ -537,6 +529,28 @@ impl Card<'_, '_> {
             header_parts.push(ver);
         }
 
+        let mut header = wrapping_row(6.0)
+            .child(Element::icon(IconKind::Check, tokens.success, 13.0))
+            .child(label(
+                "Reachable",
+                12.0,
+                FontWeight::SemiBold,
+                tokens.success,
+            ))
+            .child(
+                label(
+                    if header_parts.is_empty() {
+                        String::new()
+                    } else {
+                        format!("· {}", header_parts.join(" · "))
+                    },
+                    12.0,
+                    FontWeight::Regular,
+                    tokens.text_secondary,
+                )
+                .ellipsis(),
+            );
+        header.style = header.style.w_full().shrink(0.0);
         let mut box_col = Element::column(Role::Region)
             .with_test_id("worker-pair-probe-preview")
             .with_style(
@@ -549,26 +563,7 @@ impl Card<'_, '_> {
             .with_background(tokens.bg_elevated)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(tokens.radius_md)
-            .child(
-                row()
-                    .child(Element::icon(IconKind::Check, tokens.success, 13.0))
-                    .child(label(
-                        "Reachable",
-                        12.0,
-                        FontWeight::SemiBold,
-                        tokens.success,
-                    ))
-                    .child(label(
-                        if header_parts.is_empty() {
-                            String::new()
-                        } else {
-                            format!("· {}", header_parts.join(" · "))
-                        },
-                        12.0,
-                        FontWeight::Regular,
-                        tokens.text_secondary,
-                    )),
-            );
+            .child(header);
 
         let mut hw_parts = Vec::new();
         if let Some(cpu) = caps.cpu_model.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -607,13 +602,8 @@ impl Card<'_, '_> {
             .map(|a| a.id.as_str())
             .collect();
         if !agents.is_empty() {
-            let mut pills = Element::row(Role::Region).with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .align(Align::Center)
-                    .gap(6.0)
-                    .shrink(0.0),
-            );
+            let mut pills = wrapping_row(6.0);
+            pills.style = pills.style.w_full().shrink(0.0);
             pills = pills.child(label("Agents:", 11.0, FontWeight::Medium, tokens.text_muted));
             for agent in agents {
                 pills = pills.child(badge(agent, Tone::Accent, tokens));

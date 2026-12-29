@@ -9,7 +9,7 @@ use roger_core::{
     BlockBreak, Border, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab, Role,
     Selectable, SetupStep, TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{badge, divider, hstack, label, mono_line, ButtonVariant, Tone};
+use roger_kit::{badge, divider, hstack, label, mono_line, wrapping_row, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{AutofixLinkState, OrchAutofixLink, TaskCommand};
 use roger_state::logic::integrations::engine_setup::needs_setup;
@@ -76,22 +76,33 @@ pub fn build_failed_card(
     if let Some(branch) = task.branch.as_deref().filter(|b| !b.is_empty()) {
         details.push(
             hstack(4.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .gap(4.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .max_w_full()
+                        .shrink(1.0),
+                )
                 .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                .child(Element::text(
-                    branch,
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 11.0,
-                        weight: FontWeight::Regular,
-                        line_height: 1.3,
-                        color: tokens.text_muted,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
-                )),
+                .child(
+                    Element::text(
+                        branch,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 11.0,
+                            weight: FontWeight::Regular,
+                            line_height: 1.3,
+                            color: tokens.text_muted,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )
+                    .ellipsis(),
+                ),
         );
     } else if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-        details.push(label(project, 11.0, FontWeight::Regular, tokens.text_muted));
+        details.push(label(project, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis());
     }
     if let Some(flag) = model_flag(ctx, task) {
         details.push(flag);
@@ -182,7 +193,7 @@ pub fn build_failed_card(
         task_id: id.to_string(),
         prompt: None,
     });
-    let actions = footer(
+    let mut actions = footer(
         vec![
             CardButton::new(
                 "failed-dismiss",
@@ -215,15 +226,8 @@ pub fn build_failed_card(
         .kbd("⌘1")
         .enabled(!retrying)
         .build(ctx)],
-    )
-    .with_style(
-        LayoutStyle::row()
-            .w_full()
-            .padding(Edges::new(12.0, 22.0, 14.0, 22.0))
-            .align(Align::Center)
-            .gap(8.0)
-            .shrink(0.0),
     );
+    actions.style.padding = Edges::new(12.0, 22.0, 14.0, 22.0);
 
     base.with_test_id("failed-card")
         .child(head(ctx, "Failed", tokens.danger, details, (index, total)))
@@ -254,21 +258,15 @@ fn autofix_link_row(
         ),
     };
     let written = ctx.state.format_source_thread_ref(&link.task_id);
-    Element::row(Role::Region)
+    let mut row = wrapping_row(6.0)
         .with_test_id(test_id)
         .with_label(format!("{status_text} · {hint_text}"))
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(12.0, 8.0))
-                .gap(8.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
         .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_md)
-        .child(label(status_text, 12.0, FontWeight::SemiBold, status_color))
+        .child(label(status_text, 12.0, FontWeight::SemiBold, status_color).ellipsis())
         .child(status_chip(ctx, chip_prefix, &link.task_id, &written))
-        .child(label(hint_text, 11.5, FontWeight::Regular, tokens.text_muted))
+        .child(label(hint_text, 11.5, FontWeight::Regular, tokens.text_muted).ellipsis());
+    row.style = row.style.w_full().padding(Edges::xy(12.0, 8.0)).shrink(0.0);
+    row
 }

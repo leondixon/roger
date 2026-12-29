@@ -3,8 +3,8 @@ use super::thread::{status_ink, thread_details};
 use crate::features::composer::{composer, Composer};
 use crate::main_view::RenderCtx;
 use roger_core::{DockAction, Edges, FontWeight, IconKind, Role};
-use roger_kit::{divider, hstack, label, modal, spacer, ButtonVariant};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_kit::{divider, label, modal, split_wrapping_row, wrapping_row, ButtonVariant};
+use roger_layout::{Element, LayoutStyle};
 use roger_protocol::TaskCommand;
 use roger_state::features::composer::composer_field;
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
@@ -25,25 +25,21 @@ pub(crate) fn build_paused_card(ctx: &RenderCtx<'_>) -> Option<Element> {
         true,
         Some(DockAction::ClosePaused.into()),
         || {
-            let mut head = hstack(8.0)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .gap(8.0)
-                        .align(Align::Center)
-                        .padding(Edges::new(11.0, 14.0, 11.0, 22.0))
-                        .shrink(0.0),
-                )
+            let mut left = wrapping_row(8.0)
                 .child(label(status.label, 12.0, FontWeight::SemiBold, ink));
             for detail in thread_details(ctx, task) {
-                head = head.child(detail);
+                left = left.child(detail);
             }
-            head = head.child(spacer()).child(
+            let mut head = split_wrapping_row(8.0).child(left).child(
                 CardButton::new("paused-close", "Close", DockAction::ClosePaused)
                     .variant(ButtonVariant::Ghost)
                     .icon(IconKind::X)
                     .build(ctx),
             );
+            head.style = head
+                .style
+                .padding(Edges::new(11.0, 14.0, 11.0, 22.0))
+                .shrink(0.0);
 
             let summary = Some(task.latest_summary.trim())
                 .filter(|text| !text.is_empty())

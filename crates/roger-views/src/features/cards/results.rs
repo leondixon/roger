@@ -2,7 +2,7 @@ use super::artifacts::{
     artifact_display_icon, test_results_badge_style, test_results_failing_preview,
 };
 use super::note::box_composer;
-use super::shell::{body, markdown, prose, row, CardButton};
+use super::shell::{body, markdown, prose, CardButton};
 use super::deck::deck_card_inner_width;
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
@@ -12,8 +12,8 @@ use roger_core::{
     UiCommand,
 };
 use roger_kit::{
-    badge, divider, hstack, label, popover, scroll_area, scroll_scope, spacer, ButtonVariant,
-    Tone,
+    badge, divider, hstack, label, popover, scroll_area, scroll_scope, spacer, split_wrapping_row,
+    wrapping_row, ButtonVariant, Tone,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchArtifact, OrchDecision, OrchTask};
@@ -77,9 +77,9 @@ impl<'a> Results<'a> {
             return None;
         }
         let mut list = if inline {
-            Element::row(Role::List)
-                .with_label(heading)
-                .with_style(LayoutStyle::row().w_full().gap(6.0).shrink(0.0).clip())
+            let mut row = wrapping_row(6.0).with_role(Role::List).with_label(heading);
+            row.style = row.style.grow(1.0).shrink(1.0).min_w(0.0);
+            row
         } else {
             Element::column(Role::List)
                 .with_label(heading)
@@ -134,6 +134,17 @@ impl<'a> Results<'a> {
                         fg,
                     ),
                 };
+                let mut item_style = LayoutStyle::row()
+                    .padding(Edges::xy(6.0, 4.0))
+                    .gap(7.0)
+                    .align(Align::Center)
+                    .min_w(0.0)
+                    .clip();
+                item_style = if inline {
+                    item_style.max_w_full().shrink(1.0)
+                } else {
+                    item_style.w_full().shrink(0.0)
+                };
                 let mut item = Element::row(Role::Button)
                     .with_test_id(&id)
                     .with_label(format!("{}: {summary}", artifact.title))
@@ -144,16 +155,7 @@ impl<'a> Results<'a> {
                     .with_cursor(CursorKind::Pointer)
                     .with_radius(6.0)
                     .with_background(bg)
-                    .with_style(
-                        LayoutStyle::row()
-                            .w_full()
-                            .padding(Edges::xy(6.0, 4.0))
-                            .gap(7.0)
-                            .align(Align::Center)
-                            .min_w(0.0)
-                            .shrink(if inline { 1.0 } else { 0.0 })
-                            .clip(),
-                    )
+                    .with_style(item_style)
                     .child(Element::icon(icon, icon_color, 12.0))
                     .child(
                         Element::text(
@@ -187,6 +189,17 @@ impl<'a> Results<'a> {
                 }
                 continue;
             }
+            let mut item_style = LayoutStyle::row()
+                .padding(Edges::xy(6.0, 4.0))
+                .gap(7.0)
+                .align(Align::Center)
+                .min_w(0.0)
+                .clip();
+            item_style = if inline {
+                item_style.max_w_full().shrink(1.0)
+            } else {
+                item_style.w_full().shrink(0.0)
+            };
             let mut item = Element::row(Role::Button)
                 .with_test_id(&id)
                 .with_label(artifact.title.as_str())
@@ -196,16 +209,7 @@ impl<'a> Results<'a> {
                 .with_focused(focused)
                 .with_cursor(CursorKind::Pointer)
                 .with_radius(6.0)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .padding(Edges::xy(6.0, 4.0))
-                        .gap(7.0)
-                        .align(Align::Center)
-                        .min_w(0.0)
-                        .shrink(if inline { 1.0 } else { 0.0 })
-                        .clip(),
-                )
+                .with_style(item_style)
                 .child(Element::icon(artifact_display_icon(artifact), fg, 12.0))
                 .child(label(artifact.title.as_str(), 11.0, FontWeight::Regular, fg).ellipsis());
             if hovered {
@@ -223,7 +227,13 @@ impl<'a> Results<'a> {
             } else {
                 Some(
                     Element::column(Role::Region)
-                        .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
+                        .with_style(
+                            LayoutStyle::column()
+                                .grow(1.0)
+                                .shrink(1.0)
+                                .min_w(0.0)
+                                .gap(4.0),
+                        )
                         .child(list)
                         .children(inline_failures),
                 )
@@ -441,12 +451,13 @@ impl<'a> Results<'a> {
                 .w_full()
                 .align(Align::Center)
                 .gap(7.0)
+                .min_w(0.0)
                 .shrink(0.0),
         );
         if ready {
             title = title.child(self.checkbox(checked));
         }
-        title = title.child(label(name, 12.0, FontWeight::SemiBold, tokens.text_strong));
+        title = title.child(label(name, 12.0, FontWeight::SemiBold, tokens.text_strong).ellipsis());
         let mut text = Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
@@ -730,14 +741,16 @@ impl<'a> Results<'a> {
         Element::row(Role::Status)
             .with_test_id("results-working")
             .with_label(activity)
-            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .min_w(0.0)
+                    .shrink(0.0),
+            )
             .child(Element::icon(IconKind::Loader2, tokens.text_secondary, 11.0))
-            .child(label(
-                activity,
-                11.0,
-                FontWeight::Regular,
-                tokens.text_secondary,
-            ))
+            .child(label(activity, 11.0, FontWeight::Regular, tokens.text_secondary).ellipsis())
     }
 
     fn note(&self) -> Element {
@@ -797,8 +810,8 @@ impl<'a> Results<'a> {
                 FontWeight::Regular,
                 tokens.text_secondary,
             ))
-            .child(
-                row()
+            .child({
+                let mut actions = split_wrapping_row(8.0)
                     .child(
                         CardButton::new(
                             "results-delete",
@@ -811,32 +824,36 @@ impl<'a> Results<'a> {
                         .enabled(!self.busy)
                         .build(ctx),
                     )
-                    .child(spacer())
                     .child(
-                        CardButton::new(
-                            "results-cancel-close",
-                            "Cancel",
-                            action(ResultsAction::ConfirmClose {
-                                decision_id: decision_id(),
-                                confirming: false,
-                            }),
-                        )
-                        .variant(ButtonVariant::Ghost)
-                        .build(ctx),
-                    )
-                    .child(
-                        CardButton::new(
-                            "results-close-keep",
-                            "Close, keep results",
-                            action(ResultsAction::CloseKeep {
-                                decision_id: decision_id(),
-                            }),
-                        )
-                        .variant(ButtonVariant::Primary)
-                        .enabled(!self.busy)
-                        .build(ctx),
-                    ),
-            )
+                        wrapping_row(8.0)
+                            .child(
+                                CardButton::new(
+                                    "results-cancel-close",
+                                    "Cancel",
+                                    action(ResultsAction::ConfirmClose {
+                                        decision_id: decision_id(),
+                                        confirming: false,
+                                    }),
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .build(ctx),
+                            )
+                            .child(
+                                CardButton::new(
+                                    "results-close-keep",
+                                    "Close, keep results",
+                                    action(ResultsAction::CloseKeep {
+                                        decision_id: decision_id(),
+                                    }),
+                                )
+                                .variant(ButtonVariant::Primary)
+                                .enabled(!self.busy)
+                                .build(ctx),
+                            ),
+                    );
+                actions.style.flex_shrink = 0.0;
+                actions
+            })
             .on_escape(action(ResultsAction::ConfirmClose {
                 decision_id: decision_id(),
                 confirming: false,
@@ -1194,14 +1211,18 @@ pub fn build_results_card(
                                 .w_full()
                                 .align(Align::Center)
                                 .gap(10.0)
+                                .min_w(0.0)
                                 .shrink(0.0),
                         )
-                        .child(label(
-                            "From this thread",
-                            11.0,
-                            FontWeight::SemiBold,
-                            tokens.text_muted,
-                        ))
+                        .child(
+                            label(
+                                "From this thread",
+                                11.0,
+                                FontWeight::SemiBold,
+                                tokens.text_muted,
+                            )
+                            .with_style(LayoutStyle::default().shrink(0.0)),
+                        )
                         .child(files),
                 );
             }
