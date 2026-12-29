@@ -1910,11 +1910,17 @@ impl WorkerNodeManager {
         match store::get_task(&state.db, task_id) {
             Ok(None) => true,
             Ok(Some(task)) => {
-                matches!(
-                    task.status,
-                    OrchTaskStatus::Cancelled | OrchTaskStatus::Completed
-                ) || task.merged_at.is_some()
-                    || task.node_id.as_deref() != Some(node_id)
+                let has_project = task
+                    .project_id
+                    .as_deref()
+                    .is_some_and(|id| !id.trim().is_empty());
+                // why: without a project, the worker's folder is the only copy of the thread's files.
+                task.status == OrchTaskStatus::Cancelled
+                    || task.node_id.is_none()
+                    || (has_project
+                        && (task.status == OrchTaskStatus::Completed
+                            || task.merged_at.is_some()
+                            || task.node_id.as_deref() != Some(node_id)))
             }
             Err(_) => false,
         }
