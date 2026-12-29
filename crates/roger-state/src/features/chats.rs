@@ -1,9 +1,11 @@
 mod proposals;
 mod quoting;
+mod side_panel;
 mod standalone;
 mod terminal_tab;
 
 pub use proposals::ThreadProposalEditDraft;
+pub use side_panel::{ChatRow, ThreadBadge};
 pub use standalone::ARCHIVED_CHATS_POPOVER;
 pub use terminal_tab::{TerminalMachine, TerminalSessionRow};
 
@@ -78,6 +80,8 @@ pub struct ChatsState {
     pub active_artifact_side_chat: HashMap<String, String>,
     pub standalone_open: bool,
     pub chat_pane: ChatPane,
+    pub archived_open: bool,
+    pub rail_open: bool,
     pub selected_terminal: Option<String>,
     pub renaming_terminal: Option<String>,
     pub(crate) opening_reply: Option<String>,
@@ -230,6 +234,8 @@ impl AppState {
             ChatsAction::SetStandaloneOpen(true) => self.show_chat_card(),
             ChatsAction::SetStandaloneOpen(false) => self.close_chat_card(),
             ChatsAction::NewStandaloneTab => return self.new_standalone_chat(),
+            ChatsAction::ToggleArchivedChats => chats.archived_open = !chats.archived_open,
+            ChatsAction::ToggleChatRail => chats.rail_open = !chats.rail_open,
             ChatsAction::SendStandalone { chat_id, starter } => {
                 return self.send_standalone(chat_id, starter);
             }
