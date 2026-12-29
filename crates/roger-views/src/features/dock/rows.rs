@@ -326,11 +326,13 @@ fn tag(text: &str, color: Color, tooltip: Option<&str>) -> Element {
                 .h(16.0)
                 .px(5.0)
                 .align(Align::Center)
-                .shrink(0.0),
+                .min_w(0.0)
+                .shrink(0.0)
+                .clip(),
         )
         .with_background(color.with_alpha(0.14))
         .with_radius(4.0)
-        .child(label(text, 10.0, FontWeight::Medium, color));
+        .child(label(text, 10.0, FontWeight::Medium, color).ellipsis());
     if let Some(tooltip) = tooltip {
         tag = tag.with_tooltip(tooltip);
     }
@@ -413,11 +415,13 @@ fn badges(dock: &Dock<'_, '_>, task: &OrchTask, open_row: bool) -> Vec<Element> 
         }
     }
     if let Some(node) = task.node_name.as_deref().filter(|name| !name.is_empty()) {
-        badges.push(tag(
+        let mut node_tag = tag(
             node,
             tokens.text_secondary,
             Some(&format!("Runs on {node}")),
-        ));
+        );
+        node_tag.style = node_tag.style.max_w(100.0).min_w(0.0).clip();
+        badges.push(node_tag);
     }
     badges
 }
@@ -434,7 +438,6 @@ fn meta(
         return Some(DetailSpec::Plain(
             state.blocked_row_detail(task),
             detail_color,
-            true,
             false,
         ));
     }
@@ -443,7 +446,6 @@ fn meta(
             return Some(DetailSpec::Plain(
                 reason.to_string(),
                 detail_color,
-                true,
                 false,
             ));
         }
@@ -451,7 +453,6 @@ fn meta(
             return Some(DetailSpec::Plain(
                 "Paused for compute — will resume automatically".to_string(),
                 detail_color,
-                true,
                 false,
             ));
         }
@@ -460,7 +461,6 @@ fn meta(
         return Some(DetailSpec::Plain(
             describe_group_progress(task, open_subs),
             detail_color,
-            false,
             true,
         ));
     }
@@ -865,7 +865,7 @@ fn row_is_crew_highlighted(dock: &Dock<'_, '_>, task_id: &str) -> Option<CrewIde
 }
 
 enum DetailSpec {
-    Plain(String, Color, bool, bool),
+    Plain(String, Color, bool),
     Split {
         prefix: String,
         prefix_color: Color,
@@ -913,6 +913,7 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .h(16.0)
                 .gap(4.0)
                 .align(Align::Center)
@@ -961,11 +962,12 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
     if let Some(detail) = line.detail {
         let flagged = matches!(
             detail,
-            DetailSpec::Plain(_, _, _, true) | DetailSpec::Classification { .. }
+            DetailSpec::Plain(_, _, true) | DetailSpec::Classification { .. }
         ) && ctx.state.is_model_flagged(&line.task.id);
         let mut detail_row = Element::row(Role::Region).with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .gap(if flagged { 3.0 } else { 0.0 })
                 .align(Align::Center)
                 .clip(),
@@ -977,7 +979,7 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
             );
         }
         match detail {
-            DetailSpec::Plain(body, color, ellipsis, is_model) => {
+            DetailSpec::Plain(body, color, is_model) => {
                 let ink = if flagged { tokens.spark } else { color };
                 let weight = if is_model {
                     FontWeight::Medium
@@ -988,11 +990,7 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                 if is_model {
                     line_el = line_el.with_letter_spacing_em(0.01);
                 }
-                detail_row = detail_row.child(if ellipsis {
-                    line_el.ellipsis()
-                } else {
-                    line_el
-                });
+                detail_row = detail_row.child(line_el.ellipsis());
             }
             DetailSpec::Split {
                 prefix,
@@ -1505,6 +1503,7 @@ fn sub_row(dock: &Dock<'_, '_>, task: &OrchTask, name: &str) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .min_h(22.0)
                 .padding(Edges::new(2.0, 7.0, 2.0, 28.0))
                 .gap(7.0)
@@ -1533,14 +1532,17 @@ fn sub_row(dock: &Dock<'_, '_>, task: &OrchTask, name: &str) -> Element {
         )
         .child(spacer())
         .children(ctx.state.runs_on(task).map(|machine| {
-            label(machine, 9.5, FontWeight::Regular, tokens.text_secondary)
+            label(machine, 9.5, FontWeight::Regular, tokens.text_secondary).ellipsis()
         }))
-        .child(label(
-            subthread_state_label(task, has_card),
-            10.0,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ))
+        .child(
+            label(
+                subthread_state_label(task, has_card),
+                10.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        )
 }
 
 pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
@@ -1574,7 +1576,6 @@ pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
             } else {
                 tokens.text_muted
             },
-            true,
             false,
         )
     } else {

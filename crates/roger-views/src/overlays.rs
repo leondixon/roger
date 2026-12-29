@@ -97,11 +97,13 @@ pub fn build_action_in_repo_popover(
             .with_style(
                 LayoutStyle::row()
                     .w_full()
+                    .min_w(0.0)
                     .h(28.0)
                     .px(9.0)
                     .align(Align::Center)
                     .gap(8.0)
-                    .shrink(0.0),
+                    .shrink(0.0)
+                    .clip(),
             )
             .with_radius(6.0)
             .with_action(UiAction::ActionTaskInRepo {
@@ -111,7 +113,7 @@ pub fn build_action_in_repo_popover(
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer)
             .child(dot(dot_color, 7.0))
-            .child(label(name, 11.5, FontWeight::Regular, tokens.text_primary));
+            .child(label(name, 11.5, FontWeight::Regular, tokens.text_primary).ellipsis());
         if hovered {
             row = row.with_background(tokens.bg_selected);
         }
@@ -139,16 +141,20 @@ pub fn build_indexed_repos_popover(ctx: &RenderCtx<'_>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .min_h(24.0)
                 .gap(8.0)
                 .align(Align::Center),
         )
-        .child(label(
-            "Internal Repo Context",
-            12.0,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
+        .child(
+            label(
+                "Internal Repo Context",
+                12.0,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            )
+            .ellipsis(),
+        )
         .child(spacer());
     if !state.repo_indexes.is_empty() {
         let indexing = state.is_loading(ProjectCommand::ReindexAll {})
@@ -363,29 +369,41 @@ fn repo_row(ctx: &RenderCtx<'_>, at: usize, repo: &ListedRepo<'_>) -> Element {
     );
 
     let mut heading = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-        .child(label(
-            repo.name.as_str(),
-            11.5,
-            if active {
-                FontWeight::SemiBold
-            } else {
-                FontWeight::Medium
-            },
-            if active {
-                tokens.accent_text
-            } else {
-                tokens.text_primary
-            },
-        ));
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .align(Align::Center),
+        )
+        .child(
+            label(
+                repo.name.as_str(),
+                11.5,
+                if active {
+                    FontWeight::SemiBold
+                } else {
+                    FontWeight::Medium
+                },
+                if active {
+                    tokens.accent_text
+                } else {
+                    tokens.text_primary
+                },
+            )
+            .ellipsis(),
+        );
     if let Some(index) = repo.index {
         if !index.structural_hash.is_empty() {
-            heading = heading.child(label(
-                format!("#{}", index.structural_hash),
-                9.5,
-                FontWeight::Regular,
-                tokens.text_muted,
-            ));
+            heading = heading.child(
+                label(
+                    format!("#{}", index.structural_hash),
+                    9.5,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                )
+                .with_style(LayoutStyle::default().shrink(0.0)),
+            );
         }
         let source = match index.source.as_str() {
             "config" => Some(".roger"),
@@ -405,12 +423,15 @@ fn repo_row(ctx: &RenderCtx<'_>, at: usize, repo: &ListedRepo<'_>) -> Element {
                 .gap(2.0),
         )
         .child(heading)
-        .child(label(
-            detail.clone(),
-            10.0,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+        .child(
+            label(
+                detail.clone(),
+                10.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .ellipsis(),
+        );
 
     let role = if planet.is_some() { Role::Button } else { Role::Region };
     let mut focus = Element::row(role)

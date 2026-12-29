@@ -7,8 +7,8 @@ use roger_core::{
     CursorKind, Edges, FontWeight, IconKind, NativeAction, Role, SettingsSection, SetupAction,
     SetupStep, Shadow, UiAction,
 };
-use roger_kit::{divider, label, paragraph, scroll_area, ButtonVariant, Tone};
-use roger_layout::{Align, Dim, Element, LayoutStyle};
+use roger_kit::{divider, label, paragraph, scroll_area, wrapping_row, ButtonVariant, Tone};
+use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     SettingsCommand, SetupEngine, SetupEngineState, SetupInstallAction, SetupStatus, SetupTool,
     TierChoices,
@@ -327,13 +327,10 @@ fn item(
         .status_badge(tone, badge)
         .with_test_id(format!("{id}-status"))
         .with_label(badge);
-    let title = row(8.0)
-        .child(label(
-            name,
-            13.0,
-            FontWeight::SemiBold,
-            view.tokens.text_primary,
-        ))
+    let title = wrapping_row(8.0)
+        .child(
+            label(name, 13.0, FontWeight::SemiBold, view.tokens.text_primary).ellipsis(),
+        )
         .child(badge);
     let mut row_el = row(16.0)
         .with_test_id(id)
@@ -342,13 +339,16 @@ fn item(
             LayoutStyle::row()
                 .w_full()
                 .py(12.0)
-                .gap(16.0)
+                .gap(12.0)
                 .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .wrapping()
+                .min_w(0.0)
                 .shrink(0.0),
         )
         .child(fill(2.0).child(title).children(notes));
     if !actions.is_empty() {
-        row_el = row_el.child(row(6.0).children(actions));
+        row_el = row_el.child(wrapping_row(6.0).children(actions));
     }
     row_el
 }
@@ -495,6 +495,9 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
                 .padding(Edges::xy(12.0, 10.0))
                 .gap(12.0)
                 .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .wrapping()
+                .min_w(0.0)
                 .shrink(0.0),
         )
         .with_background(view.tokens.bg_surface_hover)
@@ -522,8 +525,11 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
                 LayoutStyle::row()
                     .w_full()
                     .py(12.0)
-                    .gap(16.0)
+                    .gap(12.0)
                     .align(Align::Center)
+                    .justify(Justify::SpaceBetween)
+                    .wrapping()
+                    .min_w(0.0)
                     .shrink(0.0),
             )
             .child(fill(2.0).child(title).child(view.detail(description)))
@@ -532,7 +538,7 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
     let all = state.model_presets();
     let apply = |id| SetupAction::ApplyPreset(id).into();
     let mut model_rows = vec![line(
-        label("Preset", 13.0, FontWeight::SemiBold, view.tokens.text_primary),
+        label("Preset", 13.0, FontWeight::SemiBold, view.tokens.text_primary).ellipsis(),
         "Switch all model slots at once, or save your own.",
         presets::picker_w(view, "setup-preset", 288.0, choices, &all, &apply),
     )];
@@ -547,12 +553,8 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
     };
     for tier in TierId::ALL {
         let (name, description) = tier_copy(tier);
-        let mut title = row(8.0).child(label(
-            name,
-            13.0,
-            FontWeight::SemiBold,
-            view.tokens.text_primary,
-        ));
+        let mut title = wrapping_row(8.0)
+            .child(label(name, 13.0, FontWeight::SemiBold, view.tokens.text_primary).ellipsis());
         if selections.get(tier).changed {
             title = title.child(changed_badge(view));
         }
@@ -576,6 +578,15 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
     };
     blocks.push(
         row(8.0)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(8.0)
+                    .align(Align::Center)
+                    .justify(Justify::SpaceBetween)
+                    .wrapping()
+                    .min_w(0.0),
+            )
             .child(fill(0.0).child(view.muted(
                 "Fallback models for when a provider hits its limit are in Settings.",
             )))
@@ -593,6 +604,9 @@ fn footer(view: &View<'_>, status: Option<&SetupStatus>, choosing: bool) -> Elem
             .py(12.0)
             .gap(8.0)
             .align(Align::Center)
+            .justify(Justify::SpaceBetween)
+            .wrapping()
+            .min_w(0.0)
             .shrink(0.0),
     );
     if choosing {
@@ -627,14 +641,16 @@ fn footer(view: &View<'_>, status: Option<&SetupStatus>, choosing: bool) -> Elem
                 ButtonVariant::Ghost,
                 SetupAction::ShowEngines,
             ))
-            .child(fill(0.0))
-            .child(action_btn(
-                "setup-recommended",
-                "Use recommended",
-                ButtonVariant::Secondary,
-                SetupAction::UseRecommended,
-            ))
-            .child(save_btn);
+            .child(
+                wrapping_row(8.0)
+                    .child(action_btn(
+                        "setup-recommended",
+                        "Use recommended",
+                        ButtonVariant::Secondary,
+                        SetupAction::UseRecommended,
+                    ))
+                    .child(save_btn),
+            );
     }
     let command = SettingsCommand::SetupStatus { refresh: true };
     let recheck = if state.connection.is_demo() || state.is_loading(command) {
@@ -667,7 +683,5 @@ fn footer(view: &View<'_>, status: Option<&SetupStatus>, choosing: bool) -> Elem
             None,
             UiAction::CloseSetup,
         ))
-        .child(fill(0.0))
-        .child(recheck)
-        .child(choose)
+        .child(wrapping_row(8.0).child(recheck).child(choose))
 }

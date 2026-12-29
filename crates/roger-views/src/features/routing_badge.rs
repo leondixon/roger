@@ -109,7 +109,7 @@ pub fn work_type_text(
             wrap: false,
         },
     )
-    .with_style(LayoutStyle::default().shrink(0.0))
+    .ellipsis()
 }
 
 pub fn classification_badge(
@@ -227,11 +227,13 @@ pub fn work_type_menu_popover(
                 .with_style(
                     LayoutStyle::row()
                         .w_full()
+                        .min_w(0.0)
                         .px(8.0)
                         .py(5.0)
                         .gap(6.0)
                         .align(Align::Center)
-                        .shrink(0.0),
+                        .shrink(0.0)
+                        .clip(),
                 )
                 .with_radius(tokens.radius_sm);
             if active {

@@ -11,7 +11,7 @@ use roger_core::{
     PaintCommand, Point, ResolvedTokens, Role, Shadow, Stroke, ThemeMode, ThreadsDockView,
     UiAction, VectorPath, Wave,
 };
-use roger_kit::{divider, label, quiet_scroll_area, quiet_virtual_list, spacer};
+use roger_kit::{divider, label, quiet_scroll_area, quiet_virtual_list, wrapping_row};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{ChatCommand, OrchTaskStatus};
 use roger_state::features::dock::DockThreads;
@@ -155,10 +155,12 @@ fn link_button(ctx: &RenderCtx<'_>, id: &str, text: String, action: UiAction) ->
                 .padding(Edges::xy(6.0, 2.0))
                 .gap(5.0)
                 .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
                 .shrink(0.0),
         )
         .with_radius(tokens.radius_sm)
-        .child(label(text, 10.0, FontWeight::Medium, ink));
+        .child(label(text, 10.0, FontWeight::Medium, ink).ellipsis());
     if hovered {
         btn = btn.with_background(sidebar_row_hover(tokens));
     }
@@ -190,7 +192,14 @@ fn heading(
     };
     let mut row = Element::row(Role::Heading)
         .with_label(title)
-        .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(1.0))
+        .with_style(
+            LayoutStyle::row()
+                .gap(5.0)
+                .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
+                .shrink(1.0),
+        )
         .child(
             Element::text(
                 title,
@@ -204,33 +213,40 @@ fn heading(
                     wrap: false,
                 },
             )
-            .with_letter_spacing_em(0.01),
+            .with_letter_spacing_em(0.01)
+            .ellipsis(),
         )
-        .child(Element::text(
-            count.to_string(),
-            roger_core::TextStyle {
-                font: roger_core::FontKind::Sans,
-                size: 10.0,
-                weight: FontWeight::Medium,
-                line_height: 1.45,
-                color: tokens.text_muted.with_alpha(0.68),
-                align: roger_core::TextAlign::Left,
-                wrap: false,
-            },
-        ));
+        .child(
+            Element::text(
+                count.to_string(),
+                roger_core::TextStyle {
+                    font: roger_core::FontKind::Sans,
+                    size: 10.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.45,
+                    color: tokens.text_muted.with_alpha(0.68),
+                    align: roger_core::TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     if let Some(note) = note {
-        row = row.child(Element::text(
-            note,
-            roger_core::TextStyle {
-                font: roger_core::FontKind::Sans,
-                size: 10.0,
-                weight: FontWeight::Regular,
-                line_height: 1.45,
-                color: tokens.text_muted.with_alpha(0.68),
-                align: roger_core::TextAlign::Left,
-                wrap: false,
-            },
-        ));
+        row = row.child(
+            Element::text(
+                note,
+                roger_core::TextStyle {
+                    font: roger_core::FontKind::Sans,
+                    size: 10.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: tokens.text_muted.with_alpha(0.68),
+                    align: roger_core::TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        );
     }
     row
 }
@@ -272,7 +288,13 @@ fn queued_filter(dock: &Dock<'_, '_>) -> Element {
     };
     Element::row(Role::TabList)
         .with_label("Filter threads")
-        .with_style(LayoutStyle::row().p(1.0).gap(2.0).align(Align::Center))
+        .with_style(
+            LayoutStyle::row()
+                .p(1.0)
+                .gap(2.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
         .with_background(tokens.bg_surface.with_alpha(0.72))
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(999.0)
@@ -323,20 +345,19 @@ fn header(dock: &Dock<'_, '_>) -> Element {
     } else {
         Edges::new(4.0, 4.0, 4.0, 7.0)
     };
-    let mut row = Element::row(Role::Region)
+    let row = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
                 .padding(pad)
-                .gap(8.0)
+                .gap(6.0)
                 .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .wrapping()
+                .min_w(0.0)
                 .shrink(0.0),
         )
-        .child(title)
-        .child(spacer());
-    if queued_filter_applies(ctx) {
-        row = row.child(queued_filter(dock));
-    }
+        .child(title);
     let resetting = ctx.state.is_loading(ChatCommand::ResetOrchestrator {});
     let target_opacity = if dock.active { 1.0 } else { 0.0 };
     let actions_opacity = ctx.ui.motion.value("dock:head-actions", target_opacity);
@@ -373,7 +394,11 @@ fn header(dock: &Dock<'_, '_>) -> Element {
             )
             .with_tooltip("Collapse threads (⌘\\)"),
         );
-    row.child(actions)
+    let mut right = wrapping_row(6.0);
+    if queued_filter_applies(ctx) {
+        right = right.child(queued_filter(dock));
+    }
+    row.child(right.child(actions))
 }
 
 fn empty_line(ctx: &RenderCtx<'_>, text: &str) -> Element {
@@ -613,16 +638,8 @@ fn footer(dock: &Dock<'_, '_>) -> Option<Element> {
     } else {
         Edges::new(4.0, 2.0, 0.0, 2.0)
     };
-    let mut row = Element::row(Role::Region).with_style(
-        LayoutStyle::row()
-            .w_full()
-            .padding(pad)
-            .align(Align::Center)
-            .justify(Justify::SpaceBetween)
-            .shrink(0.0),
-    );
-    if view == ThreadsDockView::Failed {
-        row = row.child(back());
+    let left = if view == ThreadsDockView::Failed {
+        Some(back())
     } else if !ended.is_empty() {
         let mut failed = link_button(
             ctx,
@@ -636,11 +653,12 @@ fn footer(dock: &Dock<'_, '_>) -> Option<Element> {
         {
             failed.children.insert(0, dot(ctx.tokens.danger));
         }
-        row = row.child(failed);
-    }
-    row = row.child(spacer());
-    if view == ThreadsDockView::History {
-        row = row.child(back());
+        Some(failed)
+    } else {
+        None
+    };
+    let right = if view == ThreadsDockView::History {
+        Some(back())
     } else if hidden > 0 || closed_subthreads {
         let hovered = ctx.is_hovered("dock-view-history") || ctx.is_focused("dock-view-history");
         let ink = if hovered {
@@ -662,7 +680,31 @@ fn footer(dock: &Dock<'_, '_>) -> Option<Element> {
         history_btn
             .children
             .insert(0, Element::icon(IconKind::History, ink, 11.0));
-        row = row.child(history_btn);
+        Some(history_btn)
+    } else {
+        None
+    };
+    let justify = match (&left, &right) {
+        (Some(_), Some(_)) => Justify::SpaceBetween,
+        (None, Some(_)) => Justify::End,
+        _ => Justify::Start,
+    };
+    let mut row = Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .w_full()
+            .padding(pad)
+            .gap(6.0)
+            .align(Align::Center)
+            .justify(justify)
+            .wrapping()
+            .min_w(0.0)
+            .shrink(0.0),
+    );
+    if let Some(left) = left {
+        row = row.child(left);
+    }
+    if let Some(right) = right {
+        row = row.child(right);
     }
     Some(row)
 }
@@ -946,7 +988,10 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
                 .px(9.0)
                 .gap(7.0)
                 .align(Align::Center)
-                .shrink(0.0),
+                .min_w(0.0)
+                .max_w_full()
+                .shrink(0.0)
+                .clip(),
         )
         .with_radius(999.0);
     if let Some(identity) = hovered_crew {
@@ -1015,6 +1060,7 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         .with_style(
             LayoutStyle::column()
                 .pos_absolute(inset)
+                .max_w((ctx.viewport.width - EDGE * 2.0).max(0.0))
                 .justify(Justify::End)
                 .align(Align::End)
                 .gap(8.0),
