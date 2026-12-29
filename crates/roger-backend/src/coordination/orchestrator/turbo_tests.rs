@@ -5,6 +5,8 @@ use super::runner::ensure_task_worktree;
 use super::store::{self, UpdateOrchTaskParams};
 use super::ticket_manager::{release_next_cap_queued, release_next_compute_queued, start_new_thread};
 use super::types::{AutonomyMode, OrchTask, OrchTaskStatus};
+use crate::app::AuthContext;
+use crate::runtime::acp_manager::SessionTokenInfo;
 use crate::integrations::approval_gate::ApprovalOutcome;
 use crate::worker::protocol::{WorkerNodeStatus, WorkerPairReq};
 use crate::worker::server::spawn_worker_server_for_test;
@@ -665,6 +667,41 @@ async fn remote_parent_writers_get_isolated_branches_and_bring_back_cleanly() {
                 msgs.iter().any(|m| m.content.contains(branch)),
                 "expected resumed parent prompt to reference writer branch {branch}, msgs: {msgs:#?}"
             );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn agents_nobody_watches_or_on_a_worker_get_no_pairing_code() {
+    within_deadline(async {
+        let f = fixture().await;
+        let lead = turbo_lead(&f, 1).await;
+        let (remote, _) = f.thread("Remote", None).await;
+        store::update_task(
+            &f.state.db,
+            &remote.id,
+            UpdateOrchTaskParams {
+                node_id: Some(Some("node_box".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (ordinary, _) = f.thread("Ordinary", None).await;
+
+        for (task, expected) in [
+            (&lead, "Turbo"),
+            (&remote, "on a worker"),
+            (&ordinary, "needs a hub"),
+        ] {
+            let auth = AuthContext::AgentSession(SessionTokenInfo {
+                token: "clks_test".into(),
+                chat_id: task.id.clone(),
+                provider_id: "claude".into(),
+                workspace_dir: "/tmp".into(),
+            });
+            let said = f.state.phone_app.open_tool(&f.state, &auth).await;
+            assert!(format!("{said:?}").contains(expected), "{said:?}");
         }
     })
     .await;

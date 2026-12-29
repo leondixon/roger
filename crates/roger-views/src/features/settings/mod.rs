@@ -4,6 +4,7 @@ mod general;
 mod integrations;
 mod mcp;
 pub(crate) mod presets;
+mod phone;
 mod providers;
 mod search;
 mod shortcuts;

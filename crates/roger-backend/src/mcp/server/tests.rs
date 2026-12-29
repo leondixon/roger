@@ -872,6 +872,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "mcp_setup_open",
             "worker_pair_open",
             "terminal_open",
+            "phone_app_open",
             "vault_request_secret",
             "vault_prepare_drop",
             "vault_capture_drop",
@@ -917,6 +918,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "task_send_subthread",
             "worker_pair_open",
             "terminal_open",
+            "phone_app_open",
             "vault_request_secret",
             "vault_prepare_drop",
             "vault_capture_drop"

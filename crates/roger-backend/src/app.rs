@@ -71,6 +71,7 @@ pub struct AppState {
     pub devices: crate::auth::devices::DeviceService,
     pub web_dir: Option<PathBuf>,
     pub hub_transfer: Arc<crate::hub::transfer::run::TransferService>,
+    pub phone_app: Arc<crate::hub::phone_app::PhoneAppService>,
 }
 
 impl AppState {
@@ -151,6 +152,7 @@ impl AppState {
             devices: crate::auth::devices::DeviceService::new(None),
             web_dir: None,
             hub_transfer: Arc::default(),
+            phone_app: Arc::default(),
         }
     }
 }

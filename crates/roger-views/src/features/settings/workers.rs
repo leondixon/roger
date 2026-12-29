@@ -1093,6 +1093,7 @@ fn hub(view: &View<'_>) -> Element {
             local_no_project_work_switch,
             true,
         ))
+        .children(super::phone::section(view))
         .children(super::transfer::section(view))
 }
 
@@ -2497,6 +2498,31 @@ mod tests {
                 .any(|n| n.label.contains("Syncing is not available yet"));
             assert!(!has_old_text, "old placeholder text still rendered");
         }
+
+        let render = |state: &AppState| {
+            let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+            render_view(state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 0, &engine)
+        };
+        assert!(render(&state).ui_tree.find_by_test_id("hub-pair-phone").is_some());
+        state.apply_action(roger_core::UiAction::Custom("hub:pair-phone".into()));
+        state.apply_response(
+            &roger_protocol::HubCommand::OpenPhoneApp {}.into(),
+            roger_protocol::ApiResponse::Hub(roger_protocol::HubReply::OpenPhoneApp(Box::new(
+                roger_protocol::PhoneApp {
+                    hub_name: "mini".into(),
+                    url: "https://mini.ts.net:8443/m/".into(),
+                    code: "ABCD-EFGH".into(),
+                    expires_at: state.now_ms / 1_000 + 300,
+                },
+            ))),
+        );
+        let code = |state: &AppState| {
+            let frame = render(state);
+            frame.ui_tree.find_by_test_id("hub-phone-code").map(|n| n.label.clone())
+        };
+        assert_eq!(code(&state).as_deref(), Some("Pairing code ABCD-EFGH"));
+        state.now_ms += 301_000;
+        assert_eq!(code(&state), None);
 
         state.apply_hub_event(HubEvent::SyncUnsupported);
         let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
