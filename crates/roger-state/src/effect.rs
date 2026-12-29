@@ -15,6 +15,16 @@ pub enum HubEffect {
     },
     Disconnect,
     ClearToken,
+    TransferCheck {
+        node_id: String,
+    },
+    TransferStart {
+        node_id: String,
+    },
+    TransferFinish {
+        target: String,
+    },
+    TransferAcknowledge,
 }
 
 impl fmt::Debug for HubEffect {
@@ -32,6 +42,19 @@ impl fmt::Debug for HubEffect {
                 .finish(),
             Self::Disconnect => f.write_str("Disconnect"),
             Self::ClearToken => f.write_str("ClearToken"),
+            Self::TransferCheck { node_id } => f
+                .debug_struct("TransferCheck")
+                .field("node_id", node_id)
+                .finish(),
+            Self::TransferStart { node_id } => f
+                .debug_struct("TransferStart")
+                .field("node_id", node_id)
+                .finish(),
+            Self::TransferFinish { target } => f
+                .debug_struct("TransferFinish")
+                .field("target", target)
+                .finish(),
+            Self::TransferAcknowledge => f.write_str("TransferAcknowledge"),
         }
     }
 }

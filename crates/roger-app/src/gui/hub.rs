@@ -1,4 +1,4 @@
-use roger_protocol::{SyncHubConfig, SyncState, SyncStatus};
+use roger_protocol::{SyncHubConfig, SyncState, SyncStatus, TransferState, TransferStatus};
 use roger_shell::keychain::{SecretStore, HUB_KEYCHAIN_SERVICE};
 use roger_state::client::hub::SyncApiOutcome;
 use roger_state::clock::now_ms;
@@ -24,6 +24,7 @@ pub(super) enum HubEventKind {
     Connect,
     Poll,
     Sync,
+    Transfer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,8 @@ pub(super) struct HubManager {
     sync_config_task: Option<AbortHandle>,
     sync_poll_task: Option<AbortHandle>,
     sync_op_lock: Arc<tokio::sync::Mutex<()>>,
+    transfer_task: Option<AbortHandle>,
+    finishing_transfer: bool,
     connected_address: Option<String>,
     hub_visible: bool,
     backend_link: BackendLinkState,
@@ -98,6 +101,8 @@ impl HubManager {
             sync_config_task: None,
             sync_poll_task: None,
             sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            transfer_task: None,
+            finishing_transfer: false,
             connected_address: None,
             hub_visible: false,
             backend_link: BackendLinkState::Initial,
@@ -130,6 +135,8 @@ impl HubManager {
             sync_config_task: None,
             sync_poll_task: None,
             sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            transfer_task: None,
+            finishing_transfer: false,
             connected_address: None,
             hub_visible: false,
             backend_link: BackendLinkState::Initial,
@@ -163,6 +170,8 @@ impl HubManager {
             sync_config_task: None,
             sync_poll_task: None,
             sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            transfer_task: None,
+            finishing_transfer: false,
             connected_address: None,
             hub_visible: false,
             backend_link: BackendLinkState::Initial,
@@ -178,6 +187,7 @@ impl HubManager {
 
     pub(super) fn accept(&self, message: &HubMessage) -> bool {
         match message.kind {
+            HubEventKind::Transfer => true,
             HubEventKind::Test => message.generation == self.test_generation,
             HubEventKind::TokenStatus
             | HubEventKind::Connect
@@ -418,7 +428,102 @@ impl HubManager {
                 self.test_generation += 1;
                 self.delete_saved_token(runtime);
             }
+            HubEffect::TransferCheck { node_id } => {
+                let Some(client) = self.local_client.clone() else {
+                    return;
+                };
+                self.run_transfer(runtime, send, async move {
+                    let result = client.check_hub_transfer(&node_id).await;
+                    HubEvent::TransferChecked { node_id, result }
+                });
+            }
+            HubEffect::TransferStart { node_id } => {
+                let Some(client) = self.local_client.clone() else {
+                    return;
+                };
+                self.run_transfer(runtime, send, async move {
+                    let result = start_transfer(&client, &node_id).await;
+                    HubEvent::TransferStarted { result }
+                });
+            }
+            HubEffect::TransferFinish { target } => self.finish_transfer(runtime, target, send),
+            HubEffect::TransferAcknowledge => {
+                let Some(client) = self.local_client.clone() else {
+                    return;
+                };
+                runtime.spawn(async move {
+                    if let Err(error) = client.acknowledge_hub_transfer().await {
+                        tracing::warn!(%error, "could not acknowledge the hub transfer");
+                    }
+                });
+            }
         }
+    }
+
+    fn run_transfer(
+        &mut self,
+        runtime: &Runtime,
+        send: Arc<dyn Fn(HubMessage) + Send + Sync>,
+        work: impl std::future::Future<Output = HubEvent> + Send + 'static,
+    ) {
+        if let Some(task) = self.transfer_task.take() {
+            task.abort();
+        }
+        let handle = runtime.spawn(async move {
+            send(HubMessage {
+                kind: HubEventKind::Transfer,
+                generation: 0,
+                event: work.await,
+            });
+        });
+        self.transfer_task = Some(handle.abort_handle());
+    }
+
+    fn refresh_transfer(
+        &self,
+        runtime: &Runtime,
+        send: Arc<dyn Fn(HubMessage) + Send + Sync>,
+    ) {
+        let Some(client) = self.local_client.clone() else {
+            return;
+        };
+        runtime.spawn(async move {
+            match client.hub_transfer_status().await {
+                Ok(Some(status)) => send(HubMessage {
+                    kind: HubEventKind::Transfer,
+                    generation: 0,
+                    event: HubEvent::TransferStatusLoaded { status },
+                }),
+                Ok(None) => {}
+                Err(error) => tracing::debug!(%error, "could not read the hub transfer"),
+            }
+        });
+    }
+
+    fn finish_transfer(
+        &mut self,
+        runtime: &Runtime,
+        target: String,
+        send: Arc<dyn Fn(HubMessage) + Send + Sync>,
+    ) {
+        let Some(client) = self.local_client.clone() else {
+            return;
+        };
+        // why: every open window asks for this when it hears the transfer is done.
+        if std::mem::replace(&mut self.finishing_transfer, true) {
+            return;
+        }
+        let secrets = Arc::clone(&self.secrets);
+        let account = self.account.clone();
+        let timeout = self.probe_timeout;
+        runtime.spawn(async move {
+            let event = save_transferred_hub(client, secrets, account, target, timeout).await;
+            send(HubMessage {
+                kind: HubEventKind::Transfer,
+                generation: 0,
+                event,
+            });
+        });
     }
 
     pub(super) fn after_event(
@@ -465,6 +570,20 @@ impl HubManager {
             }
             HubEvent::SyncRefusedNonLoopback => {
                 self.stop_sync_polling();
+            }
+            HubEvent::TransferAdopted { address, .. } => {
+                self.finishing_transfer = false;
+                self.stop_polling();
+                self.stop_sync_polling();
+                self.poll_generation += 1;
+                self.connected_address = Some(address.clone());
+                self.pushed_successfully = false;
+                self.sync_unsupported = false;
+                self.push_hub_config(runtime, address.clone(), Arc::clone(&send));
+                self.start_sync_polling(runtime, false, send);
+            }
+            HubEvent::TransferSaveFailed { .. } | HubEvent::TransferSettled => {
+                self.finishing_transfer = false;
             }
             _ => {}
         }
@@ -520,6 +639,12 @@ impl HubManager {
         let next_link = self.next_backend_link(is_connected, is_disconnected);
         self.hub_visible = hub_visible;
         self.backend_link = next_link;
+
+        if next_link == BackendLinkState::Connected
+            && (prev_link != BackendLinkState::Connected || (hub_visible && !prev_visible))
+        {
+            self.refresh_transfer(runtime, Arc::clone(&send));
+        }
 
         if next_link == BackendLinkState::Connected && prev_link == BackendLinkState::Disconnected {
             self.on_backend_reconnected(runtime, send);
@@ -747,6 +872,66 @@ impl Drop for HubManager {
         if let Some(task) = self.action_task.take() {
             task.abort();
         }
+        if let Some(task) = self.transfer_task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// why: a start whose answer was lost may still be running, and then something has changed.
+async fn start_transfer(client: &BackendClient, node_id: &str) -> Result<TransferStatus, String> {
+    let refused = match client.start_hub_transfer(node_id).await {
+        Ok(status) => return Ok(status),
+        Err(message) => message,
+    };
+    match client.hub_transfer_status().await {
+        Ok(Some(status))
+            if matches!(
+                status.state,
+                TransferState::Running | TransferState::RollingBack | TransferState::WaitingToUndo
+            ) =>
+        {
+            Ok(status)
+        }
+        _ => Err(refused),
+    }
+}
+
+async fn save_transferred_hub(
+    client: BackendClient,
+    secrets: Arc<dyn SecretStore>,
+    account: String,
+    target: String,
+    timeout: Duration,
+) -> HubEvent {
+    let config = match client.hub_transfer_connection().await {
+        Ok(Some(config)) => config,
+        Ok(None) => return HubEvent::TransferSettled,
+        Err(message) => return HubEvent::TransferSaveFailed { message },
+    };
+    let address = match validate_hub_address(&config.address) {
+        Ok(address) => address,
+        Err(message) => return HubEvent::TransferSaveFailed { message },
+    };
+    let token = config.token.clone();
+    let write =
+        tokio::task::spawn_blocking(move || secrets.set(HUB_KEYCHAIN_SERVICE, &account, &token))
+            .await;
+    if !matches!(write, Ok(Ok(()))) {
+        return HubEvent::TransferSaveFailed {
+            message: "Couldn't access Keychain".to_string(),
+        };
+    }
+    // why: the connection is saved even if the new hub is slow to answer; polling catches up.
+    let info = match probe_hub(&address, Some(&config.token), timeout).await {
+        HubProbeOutcome::Connected(info) => Some(info),
+        _ => None,
+    };
+    HubEvent::TransferAdopted {
+        address,
+        info,
+        target,
+        at_ms: now_ms(),
     }
 }
 
@@ -1200,6 +1385,7 @@ mod tests {
             connected: true,
             hub_name: Some("mini".into()),
             last_seen_ms: None,
+            dismissed_transfer: None,
         };
         manager.start_from_prefs(&rt, &prefs, Arc::clone(&send));
         loop {
@@ -1502,6 +1688,7 @@ mod tests {
             connected: true,
             hub_name: Some("Studio Hub".into()),
             last_seen_ms: Some(1000),
+            dismissed_transfer: None,
         };
         manager.start_from_prefs(&rt, &prefs, Arc::clone(&send));
 
@@ -1578,5 +1765,140 @@ mod tests {
             !reqs.iter().any(|r| r.starts_with("GET /api/sync/status ")),
             "expected no sync polling after 409 refusal, got: {reqs:?}"
         );
+    }
+
+    async fn spawn_mock_transfer_backend(
+        hub_url: String,
+        requests: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let acknowledged = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (requests, acknowledged, hub_url) = (
+                    Arc::clone(&requests),
+                    Arc::clone(&acknowledged),
+                    hub_url.clone(),
+                );
+                tokio::spawn(async move {
+                    let req = read_http_request(&mut stream).await;
+                    requests.lock().unwrap().push(req.clone());
+                    let (status, body) = if req.starts_with("GET /api/hub/transfer ") {
+                        (
+                            "200 OK",
+                            r#"{"status":{"id":"t-1","target":"Mac Mini","state":"done"}}"#
+                                .to_string(),
+                        )
+                    } else if req.starts_with("GET /api/hub/transfer/connection ") {
+                        if acknowledged.load(Ordering::SeqCst) {
+                            ("404 Not Found", String::new())
+                        } else {
+                            (
+                                "200 OK",
+                                format!(r#"{{"address":"{hub_url}","token":"good-token"}}"#),
+                            )
+                        }
+                    } else if req.starts_with("DELETE /api/hub/transfer/connection ") {
+                        acknowledged.store(true, Ordering::SeqCst);
+                        ("204 No Content", String::new())
+                    } else if req.starts_with("POST /api/hub/transfer ") {
+                        ("409 Conflict", r#"{"error":"A thread is merging."}"#.to_string())
+                    } else {
+                        (
+                            "200 OK",
+                            r#"{"on":true,"hub_name":"Mac Mini","state":"up_to_date"}"#.to_string(),
+                        )
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        format!("http://127.0.0.1:{}", addr.port())
+    }
+
+    #[test]
+    fn a_transfer_finished_while_closed_is_saved_to_keychain_pushed_and_acknowledged() {
+        let rt = Runtime::new().unwrap();
+        let hub_mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
+        let hub_url = rt.block_on(spawn_mock_hub(hub_mode, Arc::new(AtomicUsize::new(0))));
+        let requests = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let local_url = rt.block_on(spawn_mock_transfer_backend(
+            hub_url.clone(),
+            Arc::clone(&requests),
+        ));
+        let store = Arc::new(MemorySecretStore::default());
+        let mut manager = HubManager::with_sync_timing(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            "test-acct",
+            Some(BackendClient::new(local_url, Some("local-secret".into()))),
+            Duration::from_secs(5),
+            Duration::from_secs(60),
+            Duration::from_millis(500),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<HubMessage>();
+        let send: Arc<dyn Fn(HubMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx.send(msg);
+        });
+        let next = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let finish = || HubEffect::TransferFinish {
+            target: "Mac Mini".into(),
+        };
+
+        manager.update_runtime_state(&rt, false, true, false, Arc::clone(&send));
+        assert!(matches!(
+            next().event,
+            HubEvent::TransferStatusLoaded { ref status } if status.id == "t-1"
+        ));
+
+        manager.handle(&rt, finish(), Arc::clone(&send));
+        manager.handle(&rt, finish(), Arc::clone(&send));
+        let adopted = next();
+        assert!(manager.accept(&adopted));
+        assert!(matches!(
+            adopted.event,
+            HubEvent::TransferAdopted { ref address, info: Some(_), .. } if *address == hub_url
+        ));
+        assert_eq!(
+            store.get(HUB_KEYCHAIN_SERVICE, "test-acct").unwrap().as_deref(),
+            Some("good-token")
+        );
+        manager.after_event(&rt, &adopted.event, Arc::clone(&send));
+        assert!(matches!(next().event, HubEvent::SyncStatusUpdated { .. }));
+
+        manager.handle(&rt, HubEffect::TransferAcknowledge, Arc::clone(&send));
+        std::thread::sleep(Duration::from_millis(200));
+        manager.handle(&rt, finish(), Arc::clone(&send));
+        assert_eq!(next().event, HubEvent::TransferSettled);
+
+        manager.handle(
+            &rt,
+            HubEffect::TransferStart {
+                node_id: "mini".into(),
+            },
+            Arc::clone(&send),
+        );
+        assert_eq!(
+            next().event,
+            HubEvent::TransferStarted {
+                result: Err("A thread is merging.".into())
+            }
+        );
+
+        let seen = requests.lock().unwrap();
+        let count = |prefix: &str| seen.iter().filter(|r| r.starts_with(prefix)).count();
+        assert_eq!(count("GET /api/hub/transfer/connection "), 2);
+        assert_eq!(count("DELETE /api/hub/transfer/connection "), 1);
+        assert!(seen
+            .iter()
+            .any(|r| r.starts_with("PUT /api/sync/hub ") && r.contains("good-token")));
     }
 }
