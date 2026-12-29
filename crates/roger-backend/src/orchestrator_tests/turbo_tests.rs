@@ -2,6 +2,7 @@
 
 use super::lifecycle_fixture::{fixture, git, within_deadline, Fixture};
 use super::runner::ensure_task_worktree;
+use super::spawn::{spawn_orchestrator_task, SpawnTaskRequest};
 use super::store::{self, UpdateOrchTaskParams};
 use super::ticket_manager::{release_next_cap_queued, release_next_compute_queued, start_new_thread};
 use super::types::{AutonomyMode, OrchTask, OrchTaskStatus};
@@ -704,6 +705,52 @@ async fn agents_nobody_watches_or_on_a_worker_get_no_pairing_code() {
             let said = server.phone_app.open_tool(&server, &auth).await;
             assert!(format!("{said:?}").contains(expected), "{said:?}");
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_machine_without_project_work_refuses_to_lead_turbo() {
+    within_deadline(async {
+        let f = fixture().await;
+        let (task, _) = f.thread("Finish the app", None).await;
+        let mut settings = f.state.db.get_settings().unwrap();
+        settings.local_no_project_work = true;
+        f.state.db.save_settings(&settings).unwrap();
+        let before = store::list_tasks(&f.state.db, None, None, None).unwrap().len();
+
+        let ask = |autonomy_mode| SpawnTaskRequest {
+            title: "Lead it".into(),
+            project_id: Some(f.project_id.clone()),
+            agent_id: Some("mock".into()),
+            model: Some("mock-default".into()),
+            autonomy_mode,
+            start: true,
+            ..Default::default()
+        };
+        let refused = spawn_orchestrator_task(&f.state, ask(AutonomyMode::Turbo))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.status_code().as_u16(), 409);
+        assert!(refused.into_message().contains("without Turbo"));
+        let after = store::list_tasks(&f.state.db, None, None, None).unwrap().len();
+        assert_eq!(after, before);
+
+        let (status, _) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/autonomy", task.id),
+                Some(json!({ "autonomy_mode": "turbo" })),
+            )
+            .await;
+        assert_eq!(status, 409);
+        assert_eq!(f.get(&task.id).autonomy_mode, AutonomyMode::Off);
+
+        let queued = spawn_orchestrator_task(&f.state, ask(AutonomyMode::Full))
+            .await
+            .unwrap()
+            .task;
+        assert!(!f.state.orchestrator.is_task_active(&queued.id).await);
+        assert!(f.get(&queued.id).node_id.is_none());
     })
     .await;
 }

@@ -648,6 +648,13 @@ pub(super) async fn api_set_task_autonomy(
             format!("Task '{id}' is cancelled and cannot change autonomy mode"),
         ));
     }
+    if mode == AutonomyMode::Turbo && !task.is_turbo_lead() && task.parent_task_id.is_none() {
+        if let Some(refusal) =
+            super::super::turbo::lead_refusal(&state.db, task.project_id.as_deref())
+        {
+            return Err((StatusCode::CONFLICT, refusal.to_string()));
+        }
+    }
     let updated = store::update_task(
         &state.db,
         &id,

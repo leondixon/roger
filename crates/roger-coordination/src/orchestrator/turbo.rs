@@ -25,6 +25,15 @@ pub(super) fn leads(db: &Database, task: &OrchTask) -> bool {
         .is_some_and(|parent| parent.is_turbo_lead())
 }
 
+const LEAD_NEEDS_PROJECT_WORK: &str = "A Turbo thread leads from the machine that starts it, and this one is set to machine actions only (no project work). Allow project work in Settings, Workers, Hub, or start the thread without Turbo.";
+
+/// why: a lead is never sent to a worker, so without this it would wait in line for good.
+pub fn lead_refusal(db: &Database, project_id: Option<&str>) -> Option<&'static str> {
+    let has_project = project_id.is_some_and(|id| !id.trim().is_empty());
+    (has_project && db.get_settings().is_ok_and(|s| s.local_no_project_work))
+        .then_some(LEAD_NEEDS_PROJECT_WORK)
+}
+
 const UNATTENDED: &str = "No one is watching this Turbo work, so nothing asks for permission and nothing goes out in the user's name. Read Slack and Linear when you need context, but never post, comment, create or update anything there, by any tool, script or MCP server. If something should be said there, put it in your summary for the user.";
 
 pub(super) fn unattended_rules() -> &'static str {

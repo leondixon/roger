@@ -420,6 +420,11 @@ pub async fn spawn_orchestrator_task(
             HubStart::Declined(_) => {}
         }
     }
+    if req.autonomy_mode == AutonomyMode::Turbo {
+        if let Some(refusal) = super::turbo::lead_refusal(&state.db, project_id.as_deref()) {
+            return Err(SpawnTaskError::Conflict(refusal.to_string()));
+        }
+    }
 
     let needs_local_checkout = loaded_project
         .as_ref()

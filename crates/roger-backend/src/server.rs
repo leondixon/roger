@@ -225,6 +225,11 @@ pub(crate) async fn serve(config: ServeConfig) {
     let db = Database::open(&data_dir).expect("Failed to initialize SQLite database");
     let agents = AgentRegistry::open_with_override(&data_dir, sandbox_mode::agents())
         .expect("Failed to initialize AgentRegistry");
+    if hub_mode {
+        if let Err(e) = hub::project_work::pick_default(&db, hub::project_work::ram_total_gb()) {
+            eprintln!("[hub] could not pick whether this machine does project work: {e}");
+        }
+    }
     let initial_settings = db.get_settings().unwrap_or_default();
 
     let mut state = ServerState::new_with_data_dir(db, agents, data_dir, port);
@@ -288,7 +293,9 @@ pub(crate) async fn serve(config: ServeConfig) {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("Failed to bind TCP listener");
-    if !sandbox_mode::enabled() {
+    // why: agents kept warm on a small hub hold memory for threads that run on its workers.
+    let coordinates_only = hub_mode && initial_settings.local_no_project_work;
+    if !sandbox_mode::enabled() && !coordinates_only {
         providers::spawn_acp_prewarm(initial_settings);
     }
     spawn_media_snapshot_backfill(startup_state.db.clone());

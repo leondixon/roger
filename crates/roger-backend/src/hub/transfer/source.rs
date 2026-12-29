@@ -373,6 +373,7 @@ fn clear_settings(conn: &Connection, mini_node: &str) -> Result<(), String> {
         .node_routing_excluded_nodes
         .retain(|node| node != "local" && node != mini_node);
     settings.local_no_project_work = true;
+    crate::hub::project_work::leave_to_new_hub(conn)?;
     settings.ticket_manager_autopilot = false;
     settings.compute_queue_paused = true;
     let json = serde_json::to_string(&settings).map_err(text)?;
