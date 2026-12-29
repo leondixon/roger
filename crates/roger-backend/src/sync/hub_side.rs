@@ -4,8 +4,9 @@ use super::member::{PAGE_BYTES, PAGE_ROWS};
 use super::wire::{
     Asks, Caller, MachineSeen, Marks, OutcomeState, PullAsk, PullReply, PushAsk, PushReply,
     RepoUpdatedAsk, RunAsk, FILES_ROUTE, PULL_ROUTE, PUSH_ROUTE, REPO_UPDATED_ROUTE, RUN_ROUTE,
+    START_ROUTE,
 };
-use super::{arrived, files, hold, link::LONG_POLL, only_the_window, refuse, requests};
+use super::{arrived, files, hold, link::LONG_POLL, only_the_window, refuse, requests, start};
 use crate::app::{AppState, AuthContext};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -27,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route(PULL_ROUTE, post(pull))
         .route(PUSH_ROUTE, post(push))
         .route(RUN_ROUTE, post(run))
+        .route(START_ROUTE, post(start::take))
         .route(REPO_UPDATED_ROUTE, post(repo_updated))
         .route(
             &format!("{FILES_ROUTE}/{{name}}"),
@@ -37,7 +39,7 @@ pub fn router() -> Router<AppState> {
         ))
 }
 
-fn welcome(
+pub(super) fn welcome(
     state: &AppState,
     auth: &AuthContext,
     caller: &Caller,

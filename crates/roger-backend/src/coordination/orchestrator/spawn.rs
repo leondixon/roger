@@ -18,6 +18,7 @@ use crate::app::AppState;
 use crate::workspace::git_diff;
 use axum::http::StatusCode;
 use roger_protocol::UNCLASSIFIED_WORK_TYPE;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const GENERIC_REPLY_TITLES: &[&str] = &[
@@ -72,7 +73,11 @@ pub(crate) fn validate_task_title(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-#[derive(Debug, Clone)]
+fn default_work_type() -> &'static str {
+    "bounded_feature"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpawnTaskRequest {
     pub title: String,
     pub goal: Option<String>,
@@ -97,8 +102,10 @@ pub struct SpawnTaskRequest {
     pub autonomy_mode: AutonomyMode,
     pub loop_config: Option<OrchLoopConfig>,
     pub requested_node_id: Option<String>,
+    pub repo_id: Option<String>,
     pub consume_pending_launcher_node: bool,
     pub start: bool,
+    #[serde(skip, default = "default_work_type")]
     pub default_work_type: &'static str,
 }
 
@@ -128,14 +135,15 @@ impl Default for SpawnTaskRequest {
             autonomy_mode: AutonomyMode::Off,
             loop_config: None,
             requested_node_id: None,
+            repo_id: None,
             consume_pending_launcher_node: false,
             start: true,
-            default_work_type: "bounded_feature",
+            default_work_type: default_work_type(),
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpawnTaskOutcome {
     pub task: OrchTask,
     pub started: bool,
@@ -172,6 +180,7 @@ pub async fn spawn_orchestrator_task(
     req: SpawnTaskRequest,
 ) -> Result<SpawnTaskOutcome, SpawnTaskError> {
     let title = validate_task_title(&req.title).map_err(SpawnTaskError::BadRequest)?;
+    let asked = req.clone();
     let goal = req
         .goal
         .clone()
@@ -274,7 +283,8 @@ pub async fn spawn_orchestrator_task(
     let pending_launcher_repo = req
         .consume_pending_launcher_node
         .then(|| state.workers.take_pending_launcher_repo())
-        .flatten();
+        .flatten()
+        .or_else(|| req.repo_id.clone());
     let repo_id = pending_launcher_repo.and_then(|rid| {
         loaded_project
             .as_ref()
@@ -370,6 +380,20 @@ pub async fn spawn_orchestrator_task(
                 .unwrap_or_default()
                 .iter()
                 .any(|n| n.enabled));
+
+    let unpinned = effective_node_target.is_none_or(|raw| raw.eq_ignore_ascii_case("auto"));
+    if unpinned {
+        let away = SpawnTaskRequest {
+            source_task_ids: source_task_ids.clone(),
+            repo_id: repo_id.clone(),
+            requested_node_id: None,
+            consume_pending_launcher_node: false,
+            ..asked
+        };
+        if let Some(outcome) = state.sync.start_on_hub(state, away).await? {
+            return Ok(outcome);
+        }
+    }
 
     let needs_local_checkout = loaded_project
         .as_ref()

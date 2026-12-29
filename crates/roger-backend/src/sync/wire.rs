@@ -1,3 +1,4 @@
+use crate::coordination::orchestrator::spawn::SpawnTaskRequest;
 use crate::models::{ApprovalRequestRecord, PermissionRequestEvent};
 use roger_sync::{Change, Page, Refusal};
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,7 @@ use serde_json::Value;
 pub const PULL_ROUTE: &str = "/api/sync/pull";
 pub const PUSH_ROUTE: &str = "/api/sync/push";
 pub const RUN_ROUTE: &str = "/api/sync/run";
+pub const START_ROUTE: &str = "/api/sync/start";
 pub const FILES_ROUTE: &str = "/api/sync/files";
 pub const REPO_UPDATED_ROUTE: &str = "/api/sync/repo-updated";
 pub const REQUEST_HEADER: &str = "x-roger-synced-request";
@@ -180,4 +182,13 @@ pub struct SyncStatus {
     pub last_synced_at: Option<String>,
     pub clashes: i64,
     pub machines: Vec<MachineSeen>,
+}
+
+/// why: the id lets a repeated ask, after a lost answer, find the thread instead of making another.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StartAsk {
+    #[serde(flatten)]
+    pub caller: Caller,
+    pub id: String,
+    pub thread: SpawnTaskRequest,
 }

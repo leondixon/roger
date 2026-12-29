@@ -2622,6 +2622,7 @@ async fn execute_tool(
                 autonomy_mode,
                 loop_config,
                 requested_node_id: arg_str(&args, "requested_node_id"),
+                repo_id: None,
                 consume_pending_launcher_node: true,
                 start: arg_bool(&args, "start").unwrap_or(true),
                 default_work_type: "bounded_feature",

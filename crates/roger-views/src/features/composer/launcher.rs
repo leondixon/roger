@@ -1758,7 +1758,7 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         .child(loop_chip(ctx))
         .child(repo_chip(ctx))
         .child(preset_chip(ctx));
-    if !ctx.state.workers.is_empty() {
+    if !ctx.state.workers.is_empty() || ctx.state.features.settings.hub.connected {
         options = options.child(node_chip(ctx));
     }
     let mut stack = Element::column(Role::Region)

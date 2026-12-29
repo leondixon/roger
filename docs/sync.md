@@ -5,6 +5,7 @@ Each Mac runs a full Roger with its own database, and its window only ever talks
 ## Rules
 
 - **A thread runs where it started.** Sub-threads follow their parent. Other Macs show a copy with the home Mac's name.
+- **A new thread on Auto starts on the hub when it can be reached**, so it keeps running while this Mac sleeps. The hub then picks itself or one of its workers. It starts here if the hub is away or cannot take it. Choose This Mac to keep it here. Follow-ups from a card, grouped sub-threads and tickets started in a batch still start here.
 - **Writing to a thread that lives elsewhere** (a message, an answer, a plan edit) is saved here first, then carried out at its home. If that is the hub and it can be reached, this happens at once. Otherwise it waits, and Settings shows how many changes are waiting.
 - **Work that needs the thread's files** (diff, merge, terminal) goes through to the hub live, or is refused with the name of the Mac to use.
 - **A change is carried out once.** If a Mac stops halfway, or the change waited over 30 days, a card asks instead of trying again.
@@ -40,3 +41,39 @@ Then enter its address and token in Settings, Workers, Hub.
 `hub serve-https` runs `tailscale serve --bg --https=443 http://<bind-ip>:<port>` (add `--print` to only show it), reads the node's `DNSName` from `tailscale status --json`, prints `https://<name>/m/` and saves `public_url` in the hub config. It refuses to run while Tailscale Funnel is on for port 443. `Roger.app` ships the phone app, so the `roger-backend` inside it serves `/m/` as is. From a checkout, build it first with `scripts/build-web.sh`. `hub serve-https` warns when it finds no web client; it checks for the program you ran, so install the hub service with that same `roger-backend`, and note that the service does not get `ROGER_WEB_DIR` from your shell. Restart the hub afterwards: the phone app's origin check and pairing links use `public_url`. `ROGER_DEVICE_ORIGINS` (comma-separated origins) allows extra origins for paired phones.
 
 Pair a phone by making a code (`POST /api/devices/pairings` with the hub token), opening `https://<name>/m/` on the phone and entering it. A code works once, for five minutes, and is burned after five wrong tries. The phone then holds a per-device cookie that can be revoked with `DELETE /api/devices/{id}`. Paired phones cannot use `/mcp/*`, the vault, project secrets, workers, sync, device management or integration-token routes, and they never see API keys in settings.
+
+## Moving the workers to the hub
+
+The hub is where threads live, so give it the workers too. Do the first stage any time. The rest interrupts work on the workers.
+
+### Before
+
+1. On the hub Mac, run `roger-backend hub status`, `roger-backend worker status` and `tailscale serve status`. Stop if it has less than 100 GB free, is short of memory when idle, or does not serve `/m/` from its own hub.
+2. Back up both Macs. Quit Roger and copy its data folder. On the hub Mac, copy the hub's data and settings folders.
+3. Install the same Roger on both. On the hub Mac turn off system sleep and log in automatically, as the hub starts only after login. Do not open `Roger.app` there normally.
+4. If the hub already exists, do not run `hub init` again, as it replaces the token.
+5. Connect the other Mac in Settings, Workers, Hub, and wait for "up to date". On the hub, clone the projects, sign in the agents, enter the Linear and Slack keys and MCP servers, and set the load limits (start with 2 threads and 1 heavy command on a 16 GB Mac). Leave autopilot off. Use a window on the hub: `roger-app --backend-url <hub> --token-file <file>`.
+
+### Switch
+
+6. Finish every thread on a worker: merge it, close it, or let its turn end and set it to run on this Mac.
+7. On the old Mac, turn autopilot off, then switch off every worker in Settings. This is the only thing that stops both Macs driving a worker, so never switch one back on while the hub drives it.
+8. Pair each worker on the hub with its current token. The token is in the worker's token file (`roger-backend worker status` shows where).
+9. If the hub Mac also ran a worker service, run `roger-backend worker uninstall` there. The hub runs agents itself.
+10. On the hub, set Auto to prefer workers and turn autopilot on.
+
+### Rolling back
+
+| Stopped after | Do this |
+| --- | --- |
+| Step 5 | Disconnect the hub in Settings |
+| Step 7 | Switch the workers back on |
+| Step 8 | Turn off autopilot and remove the worker on the hub, then switch it back on here |
+| Step 9 | Also run `worker install` on the hub Mac |
+| Step 10 | Also turn autopilot back on here |
+
+Threads made on the hub stay there. Finish them before turning the hub off.
+
+### Check
+
+With the other Mac closed, start a thread from the phone on a worker, answer it and merge it. Then restart the hub Mac and check the hub, `/m/` and the workers come back on their own.
