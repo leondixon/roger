@@ -57,6 +57,8 @@ pub enum ChatsAction {
         apply: OutcomeApply,
     },
     NewStandaloneTab,
+    ToggleArchivedChats,
+    ToggleChatRail,
     SendStandalone {
         chat_id: String,
         starter: Option<String>,

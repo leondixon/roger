@@ -1,22 +1,19 @@
 use super::brand::{brand_logo, side_chat_effort_controls, side_chat_model_popover};
-use super::terminal_pane::{rail, terminal_pane};
+use super::side_panel::{overlay, rail};
+use super::terminal_pane::terminal_pane;
 use super::{thread_proposal_list, transcript, Entry, Kind, Transcript};
-use crate::features::cards::{box_composer, side_chat_footer_style, side_chat_tab_bar, SideChatTab};
+use crate::features::cards::{box_composer, side_chat_footer_style};
 use crate::features::composer::{Composer, Stop};
-use crate::features::widgets::{icon_button, text_line, wrapped};
+use crate::features::widgets::{icon_button, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, ChatPane, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind,
     InspectorAction, InspectorTab, Role, ThemeMode, UiAction, UiCommand,
 };
-use roger_kit::{
-    button, divider, label, popover, scroll_area, spacer,
-    ButtonVariant,
-};
-use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle, Placement, Side};
+use roger_kit::{button, divider, label, spacer, ButtonVariant};
+use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
 use roger_protocol::{OrchStandaloneChat, StreamTarget};
-use roger_state::features::chats::ARCHIVED_CHATS_POPOVER;
-use roger_state::fields::{chat_field, standalone_tab};
+use roger_state::fields::chat_field;
 use roger_state::logic::integrations::models::{
     build_side_chat_model_options, build_unified_model_families, format_task_model_label,
     resolve_side_chat_effort_picker, resolve_side_chat_model_display, strip_effort_label_suffix,
@@ -24,7 +21,6 @@ use roger_state::logic::integrations::models::{
 use roger_state::logic::plan::standalone_chats::STANDALONE_CHAT_STARTERS;
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
 
-const ARCHIVED_BUTTON: &str = "standalone-archived";
 const MODEL_BUTTON: &str = "standalone-model";
 const MODEL_MENU: &str = "standalone-model-menu";
 const EFFORT_BUTTON: &str = "standalone-effort";
@@ -60,7 +56,8 @@ pub fn standalone_card(ctx: &RenderCtx<'_>, mut base: Element) -> Element {
                         .with_style(LayoutStyle::default().w(1.0).shrink(0.0))
                         .with_background(ctx.tokens.border_subtle),
                 )
-                .child(content),
+                .child(content)
+                .children(overlay(ctx, pane)),
         )
 }
 
@@ -86,8 +83,9 @@ fn chat_pane(ctx: &RenderCtx<'_>) -> Element {
     let replying = ctx.state.features.chats.live_reply(&target).is_some();
     let is_open = chat.status == roger_protocol::OrchStandaloneChatStatus::Open;
     let mut column = column
-        .child(topbar(ctx, chat, replying))
+        .child(header(ctx, chat, replying))
         .child(divider(ctx.tokens))
+        .children(decision_strip(ctx))
         .children(context_strip(ctx, chat))
         .child(messages(ctx, chat, &target));
     if is_open {
@@ -137,118 +135,11 @@ fn xs_button(
     el
 }
 
-fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Element {
+fn header(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Element {
     let tokens = ctx.tokens;
-    let area = scroll_area(ctx.ui, "standalone-tabs", tokens);
-    let tab_specs = ctx
-        .state
-        .open_standalone_chats()
-        .into_iter()
-        .map(|tab| {
-            let streaming = StreamTarget::StandaloneChat {
-                chat_id: tab.id.clone(),
-            };
-            let test_id = standalone_tab(&tab.id);
-            SideChatTab {
-                hovered: ctx.is_hovered(&test_id),
-                test_id,
-                title: strip_status_refs(&tab.title).into_owned(),
-                selected: tab.id == chat.id,
-                leading: ctx
-                    .state
-                    .features
-                    .chats
-                    .live_reply(&streaming)
-                    .is_some()
-                    .then(|| Element::icon(IconKind::Loader2, tokens.accent_text, 9.0)),
-                tooltip: true,
-                action: UiAction::SelectStandaloneChat(tab.id.clone()),
-            }
-        })
-        .collect();
-    let new_tab = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
-        .child(icon_button(
-            ctx,
-            "standalone-new-tab",
-            "New chat tab",
-            IconKind::Plus,
-            ChatsAction::NewStandaloneTab.into(),
-        ));
-    let bar = side_chat_tab_bar(
-        ctx,
-        area,
-        standalone_tab(&chat.id),
-        "Standalone chats",
-        tab_specs,
-        vec![new_tab],
-        true,
-    );
-
-    let archived = ctx.state.archived_standalone_chats();
+    let title = strip_status_refs(&chat.title).into_owned();
     let mut controls = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(4.0).shrink(0.0));
-    if !archived.is_empty() {
-        let count = archived.len();
-        let open = ctx.ui.popovers.anchor(ARCHIVED_CHATS_POPOVER).is_some();
-        let hovered = ctx.is_hovered(ARCHIVED_BUTTON);
-        let focused = ctx.is_focused(ARCHIVED_BUTTON);
-        let active = open || hovered;
-        let fg = if active {
-            tokens.text_strong
-        } else {
-            tokens.text_muted
-        };
-        let border = if focused {
-            tokens.focus_ring
-        } else if active {
-            tokens.border_medium
-        } else {
-            tokens.border_subtle
-        };
-        controls = controls.child(
-            Element::row(Role::Button)
-                .with_test_id(ARCHIVED_BUTTON)
-                .with_label(format!("Archived chats ({count})"))
-                .with_tooltip("View archived chats")
-                .with_action(UiAction::Ui(UiCommand::TogglePopover {
-                    id: ARCHIVED_CHATS_POPOVER.into(),
-                    anchor: AnchorTo::Node(ARCHIVED_BUTTON.into()),
-                }))
-                .with_focusable(true)
-                .with_focused(focused)
-                .with_cursor(CursorKind::Pointer)
-                .with_style(
-                    LayoutStyle::row()
-                        .h(24.0)
-                        .px(7.0)
-                        .gap(4.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .with_background(if active {
-                    tokens.bg_surface_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .with_border(Border::new(1.0, border))
-                .with_radius(6.0)
-                .child(Element::icon(IconKind::Archive, fg, 12.0))
-                .child(label(count.to_string(), 11.0, FontWeight::Medium, fg)),
-        );
-        let placement = Placement {
-            side: Side::Bottom,
-            align: Align::End,
-            offset: 4.0,
-        };
-        controls = controls.children(popover(
-            ctx.ui,
-            ARCHIVED_CHATS_POPOVER,
-            placement,
-            tokens,
-            || archived_list(ctx, &archived),
-        ));
-    }
     if chat.status == roger_protocol::OrchStandaloneChatStatus::Open {
         let mut archive = icon_button(
             ctx,
@@ -272,93 +163,77 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         )
         .with_tooltip("Close chat (Esc)"),
     );
-    bar.child(controls)
+    Element::row(Role::Region)
+        .with_test_id("standalone-header")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(40.0)
+                .shrink(0.0)
+                .padding(Edges::new(0.0, 12.0, 0.0, 18.0))
+                .gap(8.0)
+                .align(Align::Center),
+        )
+        .child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().grow(1.0).shrink(1.0).min_w(0.0))
+                .child(label(title, 13.0, FontWeight::SemiBold, tokens.text_strong).ellipsis()),
+        )
+        .child(controls)
 }
 
-fn archived_list(ctx: &RenderCtx<'_>, archived: &[&OrchStandaloneChat]) -> Element {
+fn decision_strip(ctx: &RenderCtx<'_>) -> Option<Element> {
     let tokens = ctx.tokens;
-    let mut list = scroll_area(ctx.ui, "standalone-archived-rows", tokens)
-        .with_style(LayoutStyle::column().w_full().gap(2.0).clip());
-    list.style.max_height = Dim::Px(260.0);
-    for chat in archived {
-        let title = strip_status_refs(&chat.title).into_owned();
-        let count = chat.messages.len();
-        let noun = if count == 1 { "message" } else { "messages" };
-        let words = Element::column(Role::Region)
-            .with_style(
-                LayoutStyle::column()
-                    .grow(1.0)
-                    .shrink(1.0)
-                    .min_w(0.0)
-                    .gap(1.0),
-            )
+    let task_id = ctx.state.active_chat_decision_thread()?;
+    let task = ctx.state.task_by_id(task_id)?;
+    let name = strip_status_refs(&task.title).into_owned();
+    let open = xs_button(
+        ctx,
+        "standalone-decision-open",
+        "Open",
+        ButtonVariant::Secondary,
+        Some(IconKind::ArrowUpRight),
+        UiAction::OpenInspector {
+            task_id: task_id.to_string(),
+            tab: InspectorTab::Activity,
+        },
+    );
+    Some(
+        Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().shrink(0.0))
             .child(
-                label(
-                    title.clone(),
-                    tokens.size_xs,
-                    FontWeight::Medium,
-                    tokens.text_primary,
-                )
-                .ellipsis(),
+                Element::row(Role::Region)
+                    .with_test_id("standalone-decision-strip")
+                    .with_label(format!("{name} needs your decision"))
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .shrink(0.0)
+                            .px(18.0)
+                            .py(7.0)
+                            .gap(8.0)
+                            .align(Align::Center),
+                    )
+                    .with_background(tokens.text_primary.with_alpha(0.03))
+                    .child(Element::icon(
+                        IconKind::AlertCircle,
+                        tokens.accent_text,
+                        12.0,
+                    ))
+                    .child(
+                        label(
+                            format!("{name} needs your decision"),
+                            tokens.size_xs,
+                            FontWeight::Medium,
+                            tokens.text_secondary,
+                        )
+                        .ellipsis(),
+                    )
+                    .child(spacer())
+                    .child(open),
             )
-            .child(text_line(
-                format!("{count} {noun}"),
-                tokens.size_2xs,
-                tokens.text_muted,
-            ));
-        list = list.child(
-            Element::row(Role::ListItem)
-                .with_test_id(format!("standalone-archived-row-{}", chat.id))
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .shrink(0.0)
-                        .px(8.0)
-                        .py(5.0)
-                        .gap(6.0)
-                        .align(Align::Center)
-                        .clip(),
-                )
-                .child(words)
-                .child(
-                    icon_button(
-                        ctx,
-                        &format!("standalone-restore-{}", chat.id),
-                        &format!("Restore {title}"),
-                        IconKind::RotateCcw,
-                        UiAction::RestoreStandaloneChat(chat.id.clone()),
-                    )
-                    .with_tooltip("Restore chat"),
-                )
-                .child(
-                    icon_button(
-                        ctx,
-                        &format!("standalone-delete-{}", chat.id),
-                        &format!("Delete {title}"),
-                        IconKind::Trash2,
-                        UiAction::DiscardStandaloneChat(chat.id.clone()),
-                    )
-                    .with_tooltip("Delete archived chat"),
-                ),
-        );
-    }
-    Element::column(Role::Dialog)
-        .with_label("Archived chats")
-        .with_style(LayoutStyle::column().w(280.0).p(4.0).gap(4.0))
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().px(8.0).py(3.0))
-                .child(
-                    label(
-                        "ARCHIVED CHATS",
-                        tokens.size_2xs,
-                        FontWeight::SemiBold,
-                        tokens.text_muted,
-                    )
-                    .with_letter_spacing_em(0.03),
-                ),
-        )
-        .child(list)
+            .child(divider(tokens)),
+    )
 }
 
 fn context_strip(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Element> {
@@ -869,26 +744,11 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
 }
 
 fn footer(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Element {
-    let blocked = |element: Element| {
-        if replying {
-            element.with_disabled(true).with_effects(0.5, 0.0, 0.0)
-        } else {
-            element
-        }
-    };
     let mut footer = Element::row(Role::Region)
         .with_style(side_chat_footer_style())
-        .child(blocked(xs_button(
-            ctx,
-            "standalone-close-tab",
-            "Close tab",
-            ButtonVariant::Secondary,
-            None,
-            UiAction::DiscardStandaloneChat(chat.id.clone()),
-        )))
         .child(spacer());
     if !chat.messages.is_empty() {
-        footer = footer.child(blocked(xs_button(
+        let mut start = xs_button(
             ctx,
             "standalone-start-thread",
             "Start thread",
@@ -898,7 +758,11 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
                 chat_id: chat.id.clone(),
             }
             .into(),
-        )));
+        );
+        if replying {
+            start = start.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+        }
+        footer = footer.child(start);
     }
     footer
 }

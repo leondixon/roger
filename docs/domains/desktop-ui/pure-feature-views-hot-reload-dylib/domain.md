@@ -10,6 +10,10 @@ Part of [Desktop UI & Shell](../domain.md). Global maps: [domain.md](../../../do
 
 `render_view()`, `render_view_with()`, `render_request()`, `RenderCtx`, C exports `roger_views_{abi_version,warmup,render_json,free_buf}` (`SNAPSHOT_CACHE` keyed by `snapshot_key`)
 
+## Chat card
+
+`features/chats/side_panel.rs` owns the Chat card's side panel: a Chat | Terminal toggle (`ChatPane`) above either the open-chat list (`AppState::side_chat_rows`, with an Archived section) or the terminal machine list. Chat and terminal rows linked to a thread show its `ThreadBadge`. At viewport width 780 or less the panel collapses to an icon strip and the list opens as an overlay.
+
 ## Phone Layout
 
 Below 600pt (`FormFactor::Compact`) the app is a 44pt top strip, one tab's content (`CompactTab::{Threads, Cards, Orbit, Linear, More}`) and a 56pt tab bar, all in `features/shell/compact.rs`. The strip's **+** (`ShellAction::OpenNewThread`) opens the full-screen **New thread** sheet (`features/shell/new_thread.rs`, state in `features.shell.new_thread_open`), which replaces the tab content and tab bar. The sheet edits the same launcher draft as the desktop and sends it through `UiAction::SubmitComposer`, so the hub starts the thread the same way. There is no inline launcher on phone; the pending "Dispatching…" line shows at the top of the Threads tab. Start is off unless `ConnectionStatus` is Connected, and the draft is kept in `UiPrefs.new_thread_draft` (browser local storage) until it is sent.

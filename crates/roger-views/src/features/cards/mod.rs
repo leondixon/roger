@@ -36,7 +36,7 @@ mod workspace_repo;
 pub(crate) use deck::{active_card_max_width, build_card_deck_stage};
 pub(crate) use paused::build_paused_card;
 pub(crate) use note::{box_composer, note_composer_with_submit, ComposerSurface};
-pub(crate) use shell::{side_chat_footer_style, side_chat_tab_bar, SideChatTab};
+pub(crate) use shell::side_chat_footer_style;
 pub(crate) use strip::build_card_strip;
 pub(crate) use terminal::{machine_label, session_body, session_footer};
 

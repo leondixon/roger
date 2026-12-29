@@ -1,3 +1,4 @@
+use super::side_panel::ThreadBadge;
 use crate::features::cards::terminal::terminal_card_session_id;
 use crate::features::terminal::terminal_screen_id;
 use crate::fields::terminal_title_field;
@@ -22,6 +23,7 @@ pub struct TerminalSessionRow {
     pub card_id: String,
     pub title: String,
     pub from_thread: bool,
+    pub thread: Option<ThreadBadge>,
 }
 
 fn is_session(card: &TerminalCard) -> bool {
@@ -47,6 +49,7 @@ fn session_row(card: &TerminalCard) -> TerminalSessionRow {
         card_id: card.id.clone(),
         title: title.unwrap_or(&card.reason).to_string(),
         from_thread: card.origin == TerminalCardOrigin::Agent,
+        thread: None,
     }
 }
 
@@ -123,7 +126,14 @@ impl AppState {
                 .iter()
                 .copied()
                 .filter(on_machine)
-                .map(session_row)
+                .map(|card| {
+                    let mut row = session_row(card);
+                    row.thread = card
+                        .source_task_id
+                        .as_deref()
+                        .and_then(|id| self.thread_badge(id));
+                    row
+                })
                 .collect();
             let open = cards
                 .iter()
@@ -170,6 +180,7 @@ impl AppState {
                     return None;
                 }
                 self.cancel_terminal_rename();
+                self.features.chats.rail_open = false;
                 self.features.chats.selected_terminal = Some(card_id);
                 self.focus_selected_terminal();
             }

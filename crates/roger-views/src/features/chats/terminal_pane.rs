@@ -2,79 +2,15 @@ use crate::features::cards::{machine_label, session_body, session_footer};
 use crate::features::widgets::{empty_state, icon_button, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, ChatPane, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind, Role, UiAction,
+    Border, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind, Role, UiAction,
 };
-use roger_kit::{
-    divider, label, scroll_area, spacer, status_dot, text_field, ButtonVariant, FieldProps, Tone,
-};
+use roger_kit::{divider, label, spacer, status_dot, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{TerminalCard, TerminalCardStatus};
 use roger_state::features::chats::{TerminalMachine, TerminalSessionRow};
 use roger_state::fields::terminal_title_field;
 
-const RAIL_WIDTH: f32 = 188.0;
-
-pub(super) fn rail(ctx: &RenderCtx<'_>, pane: ChatPane) -> Element {
-    let tabs = Element::column(Role::TabList)
-        .with_label("Chat views")
-        .with_style(LayoutStyle::column().w_full().gap(2.0).shrink(0.0))
-        .arrow_navigation(false)
-        .child(pane_tab(
-            ctx,
-            "chat-pane-chat",
-            "Chat",
-            IconKind::MessageSquare,
-            pane == ChatPane::Chat,
-            ChatPane::Chat,
-        ))
-        .child(pane_tab(
-            ctx,
-            "chat-pane-terminal",
-            "Terminal",
-            IconKind::Terminal,
-            pane == ChatPane::Terminal,
-            ChatPane::Terminal,
-        ));
-    let mut rail = Element::column(Role::Region)
-        .with_test_id("chat-rail")
-        .with_label("Chat sidebar")
-        .with_style(
-            LayoutStyle::column()
-                .w(RAIL_WIDTH)
-                .shrink(0.0)
-                .min_h(0.0)
-                .padding(Edges::xy(8.0, 10.0))
-                .gap(10.0)
-                .clip(),
-        )
-        .child(tabs);
-    if pane == ChatPane::Terminal {
-        let selected = ctx
-            .state
-            .selected_terminal_card()
-            .map(|card| card.id.as_str());
-        let groups = scroll_area(ctx.ui, "terminal-rail", ctx.tokens)
-            .with_style(
-                LayoutStyle::column()
-                    .w_full()
-                    .grow(1.0)
-                    .shrink(1.0)
-                    .min_h(0.0)
-                    .gap(10.0)
-                    .clip(),
-            )
-            .children(
-                ctx.state
-                    .terminal_machines()
-                    .iter()
-                    .map(|machine| machine_group(ctx, machine, selected)),
-            );
-        rail = rail.child(divider(ctx.tokens)).child(groups);
-    }
-    rail
-}
-
-fn selection_bar(ctx: &RenderCtx<'_>, selected: bool) -> Element {
+pub(super) fn selection_bar(ctx: &RenderCtx<'_>, selected: bool) -> Element {
     Element::container(Role::Region)
         .with_style(LayoutStyle::default().w(2.0).h(14.0).shrink(0.0))
         .with_background(if selected {
@@ -85,7 +21,7 @@ fn selection_bar(ctx: &RenderCtx<'_>, selected: bool) -> Element {
         .with_radius(1.0)
 }
 
-fn rail_row(
+pub(super) fn rail_row(
     ctx: &RenderCtx<'_>,
     test_id: &str,
     title: &str,
@@ -124,32 +60,12 @@ fn rail_row(
         .child(selection_bar(ctx, selected))
 }
 
-fn ink(ctx: &RenderCtx<'_>, selected: bool) -> Color {
+pub(super) fn ink(ctx: &RenderCtx<'_>, selected: bool) -> Color {
     if selected {
         ctx.tokens.text_strong
     } else {
         ctx.tokens.text_secondary
     }
-}
-
-fn pane_tab(
-    ctx: &RenderCtx<'_>,
-    test_id: &str,
-    title: &str,
-    icon: IconKind,
-    selected: bool,
-    pane: ChatPane,
-) -> Element {
-    rail_row(
-        ctx,
-        test_id,
-        title,
-        selected,
-        28.0,
-        ChatsAction::ShowPane(pane).into(),
-    )
-    .child(Element::icon(icon, ink(ctx, selected), 13.0))
-    .child(label(title, 12.0, FontWeight::Medium, ink(ctx, selected)))
 }
 
 fn machine_status(ctx: &RenderCtx<'_>, machine: &TerminalMachine) -> (&'static str, Tone) {
@@ -167,7 +83,7 @@ fn machine_status(ctx: &RenderCtx<'_>, machine: &TerminalMachine) -> (&'static s
     }
 }
 
-fn machine_group(
+pub(super) fn machine_group(
     ctx: &RenderCtx<'_>,
     machine: &TerminalMachine,
     selected: Option<&str>,
@@ -287,12 +203,12 @@ fn session_tab(
             ),
     );
     if session.from_thread {
-        tab = tab.with_value("Asked for by a thread").child(label(
-            "◆",
-            9.0,
-            FontWeight::Regular,
-            ctx.tokens.accent_text,
-        ));
+        tab = tab.with_value("Asked for by a thread");
+    }
+    if let Some(badge) = session.thread {
+        tab = tab.child(super::side_panel::thread_pill(ctx, badge));
+    } else if session.from_thread {
+        tab = tab.child(label("◆", 9.0, FontWeight::Regular, ctx.tokens.accent_text));
     }
     tab
 }

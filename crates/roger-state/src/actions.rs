@@ -1012,6 +1012,7 @@ impl AppState {
                     .any(|c| c.id == chat_id && c.status == OrchStandaloneChatStatus::Open)
                 {
                     self.active_standalone_chat_id = Some(chat_id.clone());
+                    self.features.chats.rail_open = false;
                     self.side_chat_model_picker_open = false;
                     self.archived_chats_popover_open = false;
                     if self.chat_card_shown() {
