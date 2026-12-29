@@ -7,7 +7,8 @@ use super::super::merging::{
     cancel_queued_merge_impl, canonical_repo_lock_key, clear_queued_merge_and_emit_blocked,
     finalize_merged_task, find_current_merge_blocker, maybe_run_queued_merge,
     parse_queued_merge_strategy, prepare_merge_worktree, release_unmerged_task,
-    resolve_task_auto_push_on_merge, resolve_task_base_branch_hint, resolve_task_primary_repo_dir,
+    resolve_task_auto_push_on_merge, resolve_task_base_branch_hint,
+    resolve_task_default_branch_hint, resolve_task_primary_repo_dir,
     start_conflict_resolution, task_feature_branch, MergeTaskBody, MergeTaskStrategy,
     ResolutionRequest, UNCOMMITTED_CHECK_FILES_MESSAGE,
 };
@@ -491,6 +492,7 @@ async fn verify_ended_checks(
 
 
 async fn inspect_accept_worktree(state: &AppState, task: &OrchTask) -> AcceptWorktree {
+    let default_branch_hint = resolve_task_default_branch_hint(state, task);
     let Some(wt_path) = task
         .worktree_path
         .as_deref()
@@ -505,15 +507,25 @@ async fn inspect_accept_worktree(state: &AppState, task: &OrchTask) -> AcceptWor
                 task_feature_branch(task, base_hint.as_deref()),
                 resolve_task_primary_repo_dir(state, task),
             ) {
-                if matches!(
-                    git_diff::branch_has_repo_changes(&repo_dir, branch, base_hint.as_deref())
-                        .await,
-                    Ok(true)
-                ) {
-                    return AcceptWorktree::Unmerged(err_resp(
-                        StatusCode::CONFLICT,
-                        "Branch has unmerged commits — review Diff or Merge instead",
-                    ));
+                if let Ok(check) = git_diff::check_branch_repo_changes(
+                    &repo_dir,
+                    branch,
+                    base_hint.as_deref(),
+                    default_branch_hint.as_deref(),
+                )
+                .await
+                {
+                    if check.has_changes {
+                        let msg = match check.missing_base_branch {
+                            Some(missing) => format!(
+                                "Base branch '{missing}' no longer exists. Checked against '{}' and found unmerged commits — review Diff, or choose Close without merging.",
+                                check.base_ref
+                            ),
+                            None => "Branch has unmerged commits — review Diff or Merge instead"
+                                .to_string(),
+                        };
+                        return AcceptWorktree::Unmerged(err_resp(StatusCode::CONFLICT, msg));
+                    }
                 }
             }
         }
@@ -538,18 +550,32 @@ async fn inspect_accept_worktree(state: &AppState, task: &OrchTask) -> AcceptWor
         ));
     };
     let base_hint = resolve_task_base_branch_hint(state, task);
-    match git_diff::worktree_has_repo_changes(&repo_dir, &wt_path, &branch, base_hint.as_deref())
-        .await
+    match git_diff::check_worktree_repo_changes(
+        &repo_dir,
+        &wt_path,
+        &branch,
+        base_hint.as_deref(),
+        default_branch_hint.as_deref(),
+    )
+    .await
     {
-        Ok(true) => AcceptWorktree::Unmerged(err_resp(
-            StatusCode::CONFLICT,
-            "Worktree has repository changes — review Diff or Merge instead",
-        )),
+        Ok(check) if check.has_changes => {
+            let msg = match check.missing_base_branch {
+                Some(missing) => format!(
+                    "Base branch '{missing}' no longer exists. Checked against '{}' and found unmerged changes — review Diff, or choose Close without merging.",
+                    check.base_ref
+                ),
+                None => {
+                    "Worktree has repository changes — review Diff or Merge instead".to_string()
+                }
+            };
+            AcceptWorktree::Unmerged(err_resp(StatusCode::CONFLICT, msg))
+        }
         Err(e) => AcceptWorktree::Unmerged(err_resp(
             StatusCode::CONFLICT,
             format!("Could not verify worktree is clean before accepting: {e}"),
         )),
-        Ok(false) => AcceptWorktree::Clean {
+        Ok(_) => AcceptWorktree::Clean {
             repo_dir,
             wt_path,
             branch,

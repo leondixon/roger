@@ -1686,3 +1686,107 @@ async fn branch_without_worktree_reconciles_on_restart_and_reattaches_on_resume(
     })
     .await;
 }
+
+#[tokio::test]
+async fn accept_succeeds_when_deleted_base_branch_was_merged_into_main() {
+    within_deadline(async {
+        let f = fixture().await;
+        let deleted_base = "roger/plan-multi-difficulty-work-types-otask83a";
+        git(&f.repo, &["checkout", "-b", deleted_base]);
+        commit_file(&f.repo, "parent.txt", "from parent branch\n");
+        let parent_sha = git(&f.repo, &["rev-parse", "HEAD"]);
+        git(&f.repo, &["checkout", "main"]);
+
+        let (task, wt) = f.thread("Child thread on deleted base", None).await;
+        git(&wt, &["reset", "--hard", &parent_sha]);
+        f.patch(
+            &task.id,
+            UpdateOrchTaskParams {
+                base_branch: Some(Some(deleted_base.to_string())),
+                ..Default::default()
+            },
+        );
+
+        git(&f.repo, &["merge", "--no-ff", deleted_base, "-m", "merge parent"]);
+        git(&f.repo, &["branch", "-D", deleted_base]);
+
+        let (status, body) = f.accept(&task.id, None).await;
+        assert_eq!(status, 200, "accept should succeed: {body}");
+        assert_eq!(body["cleaned_worktree"], json!(true));
+        assert_eq!(f.get(&task.id).status, OrchTaskStatus::Completed);
+        assert!(!wt.exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn accept_succeeds_when_deleted_base_branch_was_squash_merged_into_main() {
+    within_deadline(async {
+        let f = fixture().await;
+        let deleted_base = "roger/plan-squash-parent";
+        git(&f.repo, &["checkout", "-b", deleted_base]);
+        commit_file(&f.repo, "squashed.txt", "squashed change\n");
+        let parent_sha = git(&f.repo, &["rev-parse", "HEAD"]);
+        git(&f.repo, &["checkout", "main"]);
+
+        let (task, wt) = f.thread("Child thread on squashed base", None).await;
+        git(&wt, &["reset", "--hard", &parent_sha]);
+        f.patch(
+            &task.id,
+            UpdateOrchTaskParams {
+                base_branch: Some(Some(deleted_base.to_string())),
+                ..Default::default()
+            },
+        );
+
+        git(&f.repo, &["merge", "--squash", deleted_base]);
+        git(&f.repo, &["commit", "-m", "squash parent into main"]);
+        git(&f.repo, &["branch", "-D", deleted_base]);
+
+        let (status, body) = f.accept(&task.id, None).await;
+        assert_eq!(status, 200, "accept should succeed after squash merge: {body}");
+        assert_eq!(body["cleaned_worktree"], json!(true));
+        assert_eq!(f.get(&task.id).status, OrchTaskStatus::Completed);
+        assert!(!wt.exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn accept_reports_actionable_conflict_when_deleted_base_branch_leaves_unmerged_changes() {
+    within_deadline(async {
+        let f = fixture().await;
+        let deleted_base = "roger/plan-deleted-unmerged-parent";
+        git(&f.repo, &["checkout", "-b", deleted_base]);
+        commit_file(&f.repo, "parent.txt", "parent work\n");
+        let parent_sha = git(&f.repo, &["rev-parse", "HEAD"]);
+        git(&f.repo, &["checkout", "main"]);
+
+        let (task, wt) = f.thread("Child thread with extra commits", None).await;
+        git(&wt, &["reset", "--hard", &parent_sha]);
+        commit_file(&wt, "child.txt", "unmerged child work\n");
+        f.patch(
+            &task.id,
+            UpdateOrchTaskParams {
+                base_branch: Some(Some(deleted_base.to_string())),
+                ..Default::default()
+            },
+        );
+
+        git(&f.repo, &["branch", "-D", deleted_base]);
+
+        let (status, body) = f.accept(&task.id, None).await;
+        assert_eq!(status, 409, "accept should refuse unmerged changes: {body}");
+        let error = body["error"].as_str().unwrap_or("");
+        assert!(
+            error.contains(deleted_base) && error.contains("main") && error.contains("Close without merging"),
+            "unexpected error message: {error}"
+        );
+
+        let (close_status, close_body) =
+            f.accept(&task.id, Some(json!({ "close_unmerged": true }))).await;
+        assert_eq!(close_status, 200, "close_unmerged should succeed: {close_body}");
+        assert_eq!(f.get(&task.id).status, OrchTaskStatus::Completed);
+    })
+    .await;
+}
