@@ -111,7 +111,8 @@ fn decision_options_schema() -> Value {
                 "id": { "type": "string" },
                 "label": { "type": "string" },
                 "description": { "type": "string" },
-                "recommended": { "type": "boolean" }
+                "recommended": { "type": "boolean" },
+                "terminal_command": { "type": "string", "description": "Optional single-line command to run in a live Terminal Card on this thread's machine when the user picks or opens terminal on this option (e.g. 'npx vercel login')." }
             },
             "required": ["id", "label"],
             "additionalProperties": false
@@ -2482,6 +2483,7 @@ async fn present_results(
             label: String::new(),
             description: verdict.description,
             recommended: verdict.recommended,
+            terminal_command: None,
         })
         .collect();
     let summary = arg_str_raw(args, "summary").unwrap_or_default();

@@ -4,7 +4,8 @@ use crate::models::{
 };
 use crate::workspace::git_diff::{MergeBlockerInfo, MergeWorktreeResult};
 pub use roger_protocol::{
-    AfterResolve, ConflictResolution, MergeCheck, MergeCheckState, OrchActivityStep, OrchActivitySummary, OrchArtifact,
+    AfterResolve, ConflictResolution, DecisionTerminalAction, MergeCheck, MergeCheckState,
+    OrchActivityStep, OrchActivitySummary, OrchArtifact,
     OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
     OrchPlanQuestionUpdate, OrchPlanSideChatEdit, OrchRoutingFeedback, OrchSideChatQuote,

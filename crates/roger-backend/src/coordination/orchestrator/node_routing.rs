@@ -489,6 +489,7 @@ pub(crate) fn create_stack_routing_proposal_card(
             label: proposal.label,
             description: (!proposal.description.is_empty()).then_some(proposal.description),
             recommended: proposal.recommended,
+            terminal_command: None,
         });
         meta_options.insert(
             proposal.id,
@@ -503,6 +504,7 @@ pub(crate) fn create_stack_routing_proposal_card(
         label: "Keep current rules".to_string(),
         description: Some("Leave machine routing settings unchanged.".to_string()),
         recommended: false,
+        terminal_command: None,
     });
 
     let mut stack_lines = vec![format!("- **Local hub**: {}", format_local_hw_line(local_hw))];
@@ -811,6 +813,7 @@ fn create_offline_fallback_card(
         label: format!("Run on {}", best.name),
         description: Some(reason.to_string()),
         recommended: true,
+        terminal_command: None,
     });
     candidate_map.insert(best_opt_id, best.id.clone());
 
@@ -821,6 +824,7 @@ fn create_offline_fallback_card(
             label: format!("Run on {}", other.name),
             description: Some(other.summary.clone()),
             recommended: false,
+            terminal_command: None,
         });
         candidate_map.insert(opt_id, other.id.clone());
     }
@@ -830,6 +834,7 @@ fn create_offline_fallback_card(
         label: format!("Keep waiting for {offline_node_name}"),
         description: Some("Stay queued until this machine comes back online.".to_string()),
         recommended: false,
+        terminal_command: None,
     });
 
     let decision = store::create_decision(

@@ -168,6 +168,10 @@ pub enum CardsAction {
         action: TerminalCardAction,
     },
     OpenTerminalForTarget(TerminalTarget),
+    OpenDecisionOptionTerminal {
+        decision_id: String,
+        option_id: String,
+    },
     Vault {
         card_id: String,
         action: VaultCardAction,

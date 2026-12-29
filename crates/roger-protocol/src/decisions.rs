@@ -10,6 +10,11 @@ pub(crate) fn default_pending() -> String {
     "pending".to_string()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionTerminalAction {
+    pub command: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct OrchDecisionOption {
     #[serde(default)]
@@ -20,6 +25,149 @@ pub struct OrchDecisionOption {
     pub description: Option<String>,
     #[serde(default)]
     pub recommended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_command: Option<String>,
+}
+
+impl OrchDecisionOption {
+    pub fn terminal_action(&self) -> Option<DecisionTerminalAction> {
+        if let Some(explicit) = self
+            .terminal_command
+            .as_deref()
+            .and_then(sanitize_terminal_command)
+        {
+            return Some(DecisionTerminalAction {
+                command: Some(explicit),
+            });
+        }
+
+        let label_lower = self.label.to_ascii_lowercase();
+        if label_lower.contains("no terminal")
+            || label_lower.contains("without terminal")
+            || label_lower.contains("without a terminal")
+            || label_lower.contains("don't open a terminal")
+            || label_lower.contains("do not open a terminal")
+        {
+            return None;
+        }
+
+        let mentions_terminal = contains_word(&label_lower, "terminal");
+        let starts_run = label_lower.starts_with("run ")
+            || label_lower.starts_with("execute ")
+            || label_lower.contains("run `")
+            || label_lower.contains("execute `");
+        let mentions_interactive = label_lower.contains("interactive")
+            || label_lower.contains("cli login")
+            || label_lower.contains("cli auth");
+
+        let allow_single_token = mentions_terminal || starts_run;
+        let cmd_from_label = extract_backtick_command(&self.label, allow_single_token);
+        let cmd_from_desc = self
+            .description
+            .as_deref()
+            .and_then(|desc| extract_backtick_command(desc, false));
+
+        if mentions_terminal {
+            return Some(DecisionTerminalAction {
+                command: cmd_from_label.or(cmd_from_desc),
+            });
+        }
+        if starts_run {
+            if let Some(cmd) = cmd_from_label {
+                return Some(DecisionTerminalAction { command: Some(cmd) });
+            }
+        }
+        if mentions_interactive {
+            if let Some(cmd) = cmd_from_label.or(cmd_from_desc) {
+                return Some(DecisionTerminalAction { command: Some(cmd) });
+            }
+        }
+        None
+    }
+}
+
+fn contains_word(haystack: &str, word: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let wlen = word.len();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(word) {
+        let abs = start + pos;
+        let before_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let after_idx = abs + wlen;
+        let after_ok = after_idx >= bytes.len() || !bytes[after_idx].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + wlen;
+    }
+    false
+}
+
+fn sanitize_terminal_command(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 200 {
+        return None;
+    }
+    if trimmed.chars().any(|ch| {
+        ch.is_control()
+            || matches!(
+                ch,
+                '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+    }) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn extract_backtick_command(text: &str, allow_single_token: bool) -> Option<String> {
+    let mut rest = text;
+    while let Some(open) = rest.find('`') {
+        rest = &rest[open + 1..];
+        let close = rest.find('`')?;
+        let candidate = &rest[..close];
+        rest = &rest[close + 1..];
+        if let Some(cmd) = sanitize_terminal_command(candidate) {
+            if looks_like_command(&cmd, allow_single_token) {
+                return Some(cmd);
+            }
+        }
+    }
+    None
+}
+
+fn looks_like_command(cmd: &str, allow_single_token: bool) -> bool {
+    if cmd.starts_with("http://") || cmd.starts_with("https://") {
+        return false;
+    }
+    if cmd
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    {
+        return false;
+    }
+    let Some(first) = cmd.split_whitespace().next() else {
+        return false;
+    };
+    if first.starts_with('-') {
+        return false;
+    }
+    if !first
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '@' | ':'))
+    {
+        return false;
+    }
+    if cmd.contains(char::is_whitespace) {
+        return true;
+    }
+    if !allow_single_token {
+        return false;
+    }
+    if cmd.starts_with("./") {
+        return true;
+    }
+    !cmd.contains('/') && !cmd.contains('.')
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

@@ -689,13 +689,43 @@ impl TerminalCards {
             }
             None => None,
         };
-        let source = block
-            .as_ref()
-            .and_then(|block| block.origin.task_id.as_deref())
+        let source_id = req
+            .source_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| block.as_ref().and_then(|block| block.origin.task_id.as_deref()));
+        let source = source_id
             .map(|task_id| store::get_task(&state.db, task_id))
             .transpose()
             .map_err(TerminalCardError::Failed)?
             .flatten();
+        let origin = if req.open_in_deck {
+            TerminalCardOrigin::Agent
+        } else {
+            TerminalCardOrigin::User
+        };
+        if req.open_in_deck && block.is_none() {
+            if let Some(ref task) = source {
+                let clean_cmd = normalize_optional_command(command.clone())
+                    .map_err(TerminalCardError::Invalid)?;
+                if let Some(existing) = self.find_active_card_for_task(&task.id, &clean_cmd) {
+                    if req.start_immediately && existing.state == TerminalCardStatus::Ready {
+                        return self
+                            .start_card(
+                                state,
+                                &existing.id,
+                                StartTerminalCardReq {
+                                    cols: req.cols,
+                                    rows: req.rows,
+                                },
+                            )
+                            .await;
+                    }
+                    return Ok(existing);
+                }
+            }
+        }
         let card = self.insert_card(
             state,
             NewTerminalCard {
@@ -707,7 +737,7 @@ impl TerminalCards {
                 expected_keys: Vec::new(),
             },
             block,
-            TerminalCardOrigin::User,
+            origin,
             req.start_immediately,
         )?;
         if req.start_immediately {
@@ -723,6 +753,92 @@ impl TerminalCards {
         } else {
             Ok(card)
         }
+    }
+
+    fn find_active_card_for_task(
+        &self,
+        task_id: &str,
+        clean_cmd: &Option<String>,
+    ) -> Option<TerminalCard> {
+        let cards = self.lock();
+        cards
+            .iter()
+            .find(|card| {
+                card.source_task_id.as_deref() == Some(task_id)
+                    && &card.command == clean_cmd
+                    && !matches!(
+                        card.state,
+                        TerminalCardStatus::Ended { .. } | TerminalCardStatus::Unknown
+                    )
+            })
+            .cloned()
+    }
+
+    pub async fn open_for_decision_option(
+        &self,
+        state: &AppState,
+        task: &super::types::OrchTask,
+        reason: String,
+        command: Option<String>,
+    ) -> Result<TerminalCard, TerminalCardError> {
+        let clean_cmd =
+            normalize_optional_command(command).map_err(TerminalCardError::Invalid)?;
+        if let Some(existing) = self.find_active_card_for_task(&task.id, &clean_cmd) {
+            if existing.state == TerminalCardStatus::Ready {
+                return self
+                    .start_card(
+                        state,
+                        &existing.id,
+                        StartTerminalCardReq {
+                            cols: Some(80),
+                            rows: Some(24),
+                        },
+                    )
+                    .await;
+            }
+            return Ok(existing);
+        }
+
+        let node_id = task
+            .node_id
+            .as_deref()
+            .or(task.requested_node_id.as_deref())
+            .map(str::trim)
+            .filter(|n| {
+                !n.is_empty()
+                    && !n.eq_ignore_ascii_case("local")
+                    && !n.eq_ignore_ascii_case("auto")
+            });
+        let target = match node_id {
+            Some(id) => TerminalTarget::Worker {
+                node_id: id.to_string(),
+            },
+            None => TerminalTarget::Local,
+        };
+
+        let card = self.insert_card(
+            state,
+            NewTerminalCard {
+                target,
+                reason,
+                command: clean_cmd,
+                source_task_id: Some(task.id.clone()),
+                source_title: Some(task.title.clone()).filter(|t| !t.trim().is_empty()),
+                expected_keys: Vec::new(),
+            },
+            None,
+            TerminalCardOrigin::Agent,
+            true,
+        )?;
+        self.start_card(
+            state,
+            &card.id,
+            StartTerminalCardReq {
+                cols: Some(80),
+                rows: Some(24),
+            },
+        )
+        .await
     }
 
     pub fn rename_card(
@@ -1864,6 +1980,8 @@ mod tests {
             reason: None,
             command: None,
             block: None,
+            source_task_id: None,
+            open_in_deck: false,
             start_immediately,
             cols: None,
             rows: None,
@@ -3362,5 +3480,147 @@ mod tests {
             send("ls\npwd", BlockDelivery::Paste).await,
             BlockInput::Refuse(notice) if notice.contains("Use Copy instead.")
         ));
+    }
+
+    #[tokio::test]
+    async fn resolving_decision_with_terminal_option_opens_live_terminal_on_task_worker() {
+        let fx = setup_fixture().await;
+        let _worker = spawn_test_worker(&fx).await;
+
+        let task = store::create_task(
+            &fx.state.db,
+            CreateOrchTaskParams {
+                title: "Upload mapgen.pack and configure Vercel env".into(),
+                goal: "Authenticate Vercel and upload".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store::update_task(
+            &fx.state.db,
+            &task.id,
+            store::UpdateOrchTaskParams {
+                node_id: Some(Some(NODE_ID.into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let decision = store::create_decision(
+            &fx.state.db,
+            store::CreateOrchDecisionParams {
+                task_id: task.id.clone(),
+                kind: Some("decision".into()),
+                title: "Need Vercel auth".into(),
+                question: "How should we authenticate?".into(),
+                summary: String::new(),
+                options: vec![
+                    roger_protocol::OrchDecisionOption {
+                        id: "opt_vercel_term".into(),
+                        label: "Run `echo vercel-login-ok` in my terminal".into(),
+                        description: Some("Authenticate interactively via `echo vercel-login-ok`.".into()),
+                        recommended: true,
+                        terminal_command: None,
+                    },
+                    roger_protocol::OrchDecisionOption {
+                        id: "opt_token".into(),
+                        label: "Use a `VERCEL_TOKEN` / project details".into(),
+                        description: Some("Share `VERCEL_TOKEN` in the environment.".into()),
+                        recommended: false,
+                        terminal_command: None,
+                    },
+                ],
+                questions: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        super::super::decisions::resolve_decision_with_attachments(
+            &fx.state,
+            &decision.id,
+            "Run `echo vercel-login-ok` in my terminal",
+            Some("opt_vercel_term"),
+            None,
+            false,
+            Vec::new(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let cards = fx.state.terminal_cards.list();
+        assert_eq!(cards.len(), 1);
+        let card = &cards[0];
+        assert_eq!(card.origin, TerminalCardOrigin::Agent);
+        assert_eq!(card.target, worker_target());
+        assert_eq!(card.command.as_deref(), Some("echo vercel-login-ok"));
+        assert_eq!(card.source_task_id.as_deref(), Some(task.id.as_str()));
+        assert!(
+            matches!(card.state, TerminalCardStatus::Live { .. }),
+            "expected Live terminal card, got {:?}",
+            card.state
+        );
+
+        let dedup_resp = post_card(
+            &fx,
+            &CreateTerminalCardReq {
+                target: worker_target(),
+                reason: Some("Run `echo vercel-login-ok` in my terminal".into()),
+                command: Some("echo vercel-login-ok".into()),
+                block: None,
+                source_task_id: Some(task.id.clone()),
+                open_in_deck: true,
+                start_immediately: true,
+                cols: Some(80),
+                rows: Some(24),
+            },
+        )
+        .await;
+        assert_eq!(dedup_resp.status(), StatusCode::OK);
+        let dedup_card: TerminalCard = dedup_resp.json().await.unwrap();
+        assert_eq!(dedup_card.id, card.id);
+        assert_eq!(fx.state.terminal_cards.list().len(), 1);
+
+        fx.state
+            .terminal_cards
+            .end_card(&fx.state, &card.id)
+            .await
+            .unwrap();
+
+        let dec2 = store::create_decision(
+            &fx.state.db,
+            store::CreateOrchDecisionParams {
+                task_id: task.id.clone(),
+                kind: Some("decision".into()),
+                title: "Second decision".into(),
+                question: "Pick a non-terminal option".into(),
+                summary: String::new(),
+                options: vec![roger_protocol::OrchDecisionOption {
+                    id: "opt_token_only".into(),
+                    label: "Use a `VERCEL_TOKEN` / project details".into(),
+                    description: Some("Share `VERCEL_TOKEN` in the environment.".into()),
+                    recommended: true,
+                    terminal_command: None,
+                }],
+                questions: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        super::super::decisions::resolve_decision_with_attachments(
+            &fx.state,
+            &dec2.id,
+            "Use a `VERCEL_TOKEN` / project details",
+            Some("opt_token_only"),
+            None,
+            false,
+            Vec::new(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(fx.state.terminal_cards.list().len(), 1);
     }
 }

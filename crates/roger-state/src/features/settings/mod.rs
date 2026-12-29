@@ -513,6 +513,7 @@ impl AppState {
     }
 
     pub(crate) fn receive_terminal_card(&mut self, card: TerminalCard) {
+        let existed = self.terminal_card(&card.id).is_some();
         let previous_terminal = self
             .terminal_card(&card.id)
             .and_then(crate::features::cards::terminal::terminal_card_session_id)
@@ -520,9 +521,19 @@ impl AppState {
         let next_terminal = crate::features::cards::terminal::terminal_card_session_id(&card)
             .map(str::to_string);
         let ended = matches!(card.state, TerminalCardStatus::Ended { .. });
+        let is_agent = card.origin == roger_protocol::TerminalCardOrigin::Agent;
+        let source_task_id = card.source_task_id.clone();
         let card_id = card.id.clone();
         upsert_by_id(&mut self.features.settings.terminal_cards, card, |c| &c.id);
         self.clear_terminal_card_busy(&card_id);
+        if !existed
+            && is_agent
+            && source_task_id.is_some()
+            && self.features.cards.pending_terminal_task_id == source_task_id
+        {
+            self.features.cards.pending_terminal_task_id = None;
+            self.select_terminal_card(&card_id);
+        }
         match (previous_terminal, next_terminal) {
             (Some(old_id), Some(new_id)) => {
                 if old_id != new_id {

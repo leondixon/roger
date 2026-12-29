@@ -239,11 +239,146 @@ impl AppState {
                 reason: None,
                 command: None,
                 block: None,
+                source_task_id: None,
+                open_in_deck: false,
                 start_immediately: true,
                 cols: Some(80),
                 rows: Some(24),
             },
         })
+    }
+
+    pub(crate) fn task_terminal_target(&self, task_id: &str) -> (TerminalTarget, String) {
+        let task = self.task_by_id(task_id);
+        let node_id = task
+            .and_then(|t| t.node_id.as_deref().or(t.requested_node_id.as_deref()))
+            .map(str::trim)
+            .filter(|n| {
+                !n.is_empty()
+                    && !n.eq_ignore_ascii_case("local")
+                    && !n.eq_ignore_ascii_case("auto")
+            });
+        match node_id {
+            Some(id) => {
+                let name = task
+                    .and_then(|t| t.node_name.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        self.workers
+                            .iter()
+                            .find(|w| w.id == id)
+                            .map(|w| w.name.clone())
+                    })
+                    .unwrap_or_else(|| id.to_string());
+                (
+                    TerminalTarget::Worker {
+                        node_id: id.to_string(),
+                    },
+                    name,
+                )
+            }
+            None => (TerminalTarget::Local, "This Mac".to_string()),
+        }
+    }
+
+    pub(crate) fn open_demo_terminal_card(
+        &mut self,
+        task_id: &str,
+        reason: &str,
+        command: Option<String>,
+    ) {
+        if let Some(existing) = self
+            .features
+            .settings
+            .terminal_cards
+            .iter()
+            .find(|card| {
+                card.origin == roger_protocol::TerminalCardOrigin::Agent
+                    && card.source_task_id.as_deref() == Some(task_id)
+                    && card.command == command
+                    && !matches!(
+                        card.state,
+                        TerminalCardStatus::Ended { .. } | TerminalCardStatus::Unknown
+                    )
+            })
+            .map(|c| c.id.clone())
+        {
+            self.select_terminal_card(&existing);
+            return;
+        }
+        let (target, machine_name) = self.task_terminal_target(task_id);
+        let source_title = self
+            .task_by_id(task_id)
+            .map(|t| t.title.clone())
+            .filter(|t| !t.trim().is_empty());
+        let now = self.now_iso();
+        let seq = self.features.settings.terminal_cards.len() + 1;
+        let card_id = format!("tcard-demo-{seq}");
+        let terminal_id = format!("term-demo-{seq}");
+        let card = TerminalCard {
+            id: card_id.clone(),
+            target,
+            machine_name,
+            account: None,
+            reason: reason.to_string(),
+            command,
+            source_task_id: Some(task_id.to_string()),
+            source_title,
+            block: None,
+            folder: None,
+            state: TerminalCardStatus::Live {
+                terminal_id: terminal_id.clone(),
+            },
+            error: None,
+            handed_over_keys: Vec::new(),
+            expected_keys: Vec::new(),
+            passed_keys: Vec::new(),
+            title: None,
+            origin: roger_protocol::TerminalCardOrigin::Agent,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.receive_terminal_card(card);
+        self.select_terminal_card(&card_id);
+    }
+
+    pub(crate) fn open_decision_option_terminal(
+        &mut self,
+        decision_id: &str,
+        option_id: &str,
+    ) -> Option<BackendEffect> {
+        let decision = self.decision_by_id(decision_id)?.clone();
+        let option = decision
+            .options
+            .iter()
+            .chain(decision.questions.iter().flat_map(|q| q.options.iter()))
+            .find(|opt| opt.id == option_id)?
+            .clone();
+        let action = option.terminal_action()?;
+        if self.connection.is_demo() {
+            self.open_demo_terminal_card(&decision.task_id, &option.label, action.command);
+            return None;
+        }
+        let (target, _) = self.task_terminal_target(&decision.task_id);
+        let command = RunCommand::CreateTerminalCard {
+            body: CreateTerminalCardReq {
+                target,
+                reason: Some(option.label),
+                command: action.command,
+                block: None,
+                source_task_id: Some(decision.task_id),
+                open_in_deck: true,
+                start_immediately: true,
+                cols: Some(80),
+                rows: Some(24),
+            },
+        };
+        if self.is_loading(command.clone()) {
+            return None;
+        }
+        self.request(command)
     }
 
     pub(crate) fn run_code_block(
@@ -264,6 +399,8 @@ impl AppState {
                     lang,
                     origin,
                 })),
+                source_task_id: None,
+                open_in_deck: false,
                 start_immediately: true,
                 cols: Some(80),
                 rows: Some(24),

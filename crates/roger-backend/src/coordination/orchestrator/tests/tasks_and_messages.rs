@@ -68,12 +68,14 @@ async fn task_lifecycle_isolation_decisions_artifacts_files_and_events() {
                     label: "Opaque tokens".into(),
                     description: Some("Easy instant revocation".into()),
                     recommended: true,
+                    terminal_command: None,
                 },
                 OrchDecisionOption {
                     id: "jwt".into(),
                     label: "JWT".into(),
                     description: None,
                     recommended: false,
+                    terminal_command: None,
                 },
             ],
             ..Default::default()
