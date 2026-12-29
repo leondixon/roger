@@ -166,6 +166,21 @@ fn marked(view: &View<'_>, icon: IconKind, tone: Tone, title: &str, detail: &[&s
         .child(text)
 }
 
+fn warnings(tokens: &roger_core::ResolvedTokens, report: &TransferReport) -> Vec<Element> {
+    report
+        .warnings
+        .iter()
+        .enumerate()
+        .map(|(index, warning)| {
+            line(
+                &format!("hub-transfer-warning-{index}"),
+                warning,
+                tokens.warning,
+            )
+        })
+        .collect()
+}
+
 fn failures(view: &View<'_>, report: &TransferReport) -> Element {
     let mut list = block("hub-transfer-failures").child(
         label(
@@ -189,7 +204,8 @@ fn failures(view: &View<'_>, report: &TransferReport) -> Element {
                 .with_label(spoken),
         );
     }
-    list.child(line(
+    list.children(warnings(view.tokens, report))
+    .child(line(
         "hub-transfer-unchanged",
         "Nothing was changed.",
         view.tokens.text_secondary,
@@ -218,7 +234,7 @@ fn headline(status: &TransferStatus) -> (Tone, String) {
         TransferState::WaitingToUndo => (
             Tone::Warning,
             format!(
-                "Waiting for {target} to undo the transfer. Workers stay off on this Mac until then. To stop its hub by hand, run `/Applications/Roger.app/Contents/MacOS/roger-backend hub uninstall` on it; the undo finishes once this Mac reaches it."
+                "Waiting for {target} to undo the transfer. Workers stay off on this computer until then. To stop its hub by hand, run `roger-backend hub uninstall` on it; the undo finishes once this computer reaches it."
             ),
         ),
         TransferState::Done => (Tone::Success, format!("{target} is the hub now.")),
@@ -275,7 +291,7 @@ fn progress(view: &View<'_>, status: &TransferStatus) -> Element {
     }
     let save_error = view.state.features.settings.transfer.save_error.as_deref();
     if let Some(error) = save_error {
-        let message = format!("Couldn't save the new hub on this Mac: {error}");
+        let message = format!("Couldn't save the new hub on this computer: {error}");
         card = card.child(
             view.error(&message)
                 .with_test_id("hub-transfer-save-error")
@@ -370,7 +386,7 @@ fn confirm_card(ctx: &RenderCtx<'_>, report: Option<&TransferReport>) -> Element
         "Both machines are backed up.".to_string(),
         format!("The database, settings and keys are copied to {target}."),
         format!("Workers move to {target}."),
-        "This Mac becomes a member.".to_string(),
+        "This computer becomes a member.".to_string(),
         format!("Unfinished threads on workers are handed to {target}."),
         "Phones pair again, at a new address on port 8443.".to_string(),
     ];
@@ -381,13 +397,7 @@ fn confirm_card(ctx: &RenderCtx<'_>, report: Option<&TransferReport>) -> Element
                 .with_label(text.clone()),
         );
     }
-    for (index, warning) in report.warnings.iter().enumerate() {
-        card = card.child(
-            paragraph(warning, 12.0, tokens.warning, 1.45)
-                .with_test_id(format!("hub-transfer-warning-{index}"))
-                .with_label(warning.clone()),
-        );
-    }
+    card = card.children(warnings(tokens, report));
     let footer = |id: &str, text: &str, variant, action: &str| {
         button(
             id,
@@ -566,7 +576,7 @@ mod tests {
             (TransferState::RollingBack, "Undoing the transfer…", true),
             (
                 TransferState::WaitingToUndo,
-                "Waiting for Mac mini to undo the transfer. Workers stay off on this Mac until then. To stop its hub by hand, run `/Applications/Roger.app/Contents/MacOS/roger-backend hub uninstall` on it; the undo finishes once this Mac reaches it.",
+                "Waiting for Mac mini to undo the transfer. Workers stay off on this computer until then. To stop its hub by hand, run `roger-backend hub uninstall` on it; the undo finishes once this computer reaches it.",
                 true,
             ),
             (TransferState::RolledBack, "Your old setup is back.", false),

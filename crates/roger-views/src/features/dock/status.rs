@@ -1551,8 +1551,7 @@ fn compute_panel(
                 match worker.status {
                     WorkerNodeStatus::Online => tokens.success,
                     WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => tokens.warning,
-                    WorkerNodeStatus::Offline => tokens.danger,
-                    WorkerNodeStatus::Unknown => tokens.text_muted,
+                    WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => tokens.text_muted,
                 }
             };
             let telemetry = &worker.telemetry;
@@ -1569,8 +1568,7 @@ fn compute_panel(
             } else {
                 match worker.status {
                     WorkerNodeStatus::Draining => "Draining".to_string(),
-                    WorkerNodeStatus::Offline => "Offline".to_string(),
-                    _ => "Unknown".to_string(),
+                    _ => "Offline".to_string(),
                 }
             };
             let mut left = wrapping_row(5.0).child(

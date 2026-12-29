@@ -16,7 +16,7 @@ pub use hub::{
 pub(crate) use models::picked;
 pub use models::{fallback_key, ProviderModel};
 pub use recorder::command_name;
-pub use replies::status_label;
+pub use replies::{catch_up_summary, status_label, worker_status_line};
 pub use transfer::{
     TransferPhase, TransferView, ACTION_TRANSFER_CANCEL, ACTION_TRANSFER_CHECK,
     ACTION_TRANSFER_CONFIRM, ACTION_TRANSFER_DEMO_NEXT, ACTION_TRANSFER_DISMISS,
