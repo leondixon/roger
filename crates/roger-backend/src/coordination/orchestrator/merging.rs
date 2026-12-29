@@ -444,6 +444,9 @@ pub(super) async fn finalize_merged_task(
     if let Err(e) = store::reset_files_changed(&state.db, &task.id) {
         eprintln!("[orchestrator] failed to reset file changes of {}: {e}", task.id);
     }
+    let updated_base = (!merge_res.base_branch.trim().is_empty()
+        && task.base_branch.as_deref().map(str::trim) != Some(merge_res.base_branch.trim()))
+        .then(|| Some(merge_res.base_branch.clone()));
     let updated = store::update_task(
         &state.db,
         &task.id,
@@ -451,6 +454,7 @@ pub(super) async fn finalize_merged_task(
             status: Some(OrchTaskStatus::Completed),
             current_activity: Some(None),
             error: Some(None),
+            base_branch: updated_base,
             worktree_path: Some(None),
             merge_queued: Some(false),
             merge_queued_strategy: Some(None),
@@ -613,7 +617,7 @@ pub(crate) async fn reconcile_interrupted_merges(state: AppState) -> usize {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let base_hint = resolve_task_base_branch_hint(&state, &task);
+        let base_branch = resolve_task_merge_base(&state, &task, &repo_dir).await;
 
         // Quick pre-check before taking per-repo lock for pre-fix zombie candidates.
         if is_zombie_candidate {
@@ -625,7 +629,7 @@ pub(crate) async fn reconcile_interrupted_merges(state: AppState) -> usize {
                 &repo_dir,
                 wt_path,
                 wt_branch,
-                base_hint.as_deref(),
+                Some(base_branch.as_str()),
                 false,
             )
             .await
@@ -680,7 +684,7 @@ pub(crate) async fn reconcile_interrupted_merges(state: AppState) -> usize {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let fresh_base = resolve_task_base_branch_hint(&state, &fresh);
+        let fresh_base = resolve_task_merge_base(&state, &fresh, &repo_dir).await;
 
         let landed_info = match (fresh_wt.as_ref(), fresh_branch.as_deref()) {
             (Some(wt_path), Some(wt_branch)) => {
@@ -688,7 +692,7 @@ pub(crate) async fn reconcile_interrupted_merges(state: AppState) -> usize {
                     &repo_dir,
                     wt_path,
                     wt_branch,
-                    fresh_base.as_deref(),
+                    Some(fresh_base.as_str()),
                     fresh.merge_in_progress,
                 )
                 .await
@@ -778,7 +782,7 @@ pub(crate) async fn reconcile_interrupted_merges(state: AppState) -> usize {
                 let res = MergeWorktreeResult {
                     merged: true,
                     noop: true,
-                    base_branch: fresh_base.unwrap_or_else(|| "main".to_string()),
+                    base_branch: fresh_base,
                     source_branch: fresh_branch.unwrap_or_default(),
                     merge_commit: None,
                     auto_committed: false,
@@ -1034,7 +1038,7 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
         .orchestrator
         .publish_event(state, OrchEvent::TaskUpdated { task: task.clone() });
 
-    let base_hint = resolve_task_base_branch_hint(state, &task);
+    let base_branch = resolve_task_merge_base(state, &task, &repo_dir).await;
     let git_strategy = parse_queued_merge_strategy(task.merge_queued_strategy.as_deref());
     let auto_push_to_origin = resolve_task_auto_push_on_merge(state, &task);
     media_snapshot::refresh(&state.db, &task.id);
@@ -1070,7 +1074,7 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
         &state.db.worktrees_dir,
         &merge_wt_path,
         &wt_branch,
-        base_hint.as_deref(),
+        Some(base_branch.as_str()),
         &task.title,
         MergeWorktreeOptions {
             strategy: git_strategy,
@@ -1240,13 +1244,41 @@ fn retry_test_fix(
 }
 
 
-pub(crate) async fn resolve_task_merge_base(state: &AppState, task: &OrchTask, repo_dir: &FsPath) -> String {
-    match resolve_task_base_branch_hint(state, task) {
-        Some(base) => base,
-        None => git_diff::current_git_branch(repo_dir)
-            .await
-            .unwrap_or_else(|| "main".to_string()),
+pub(crate) async fn resolve_task_merge_base(
+    state: &AppState,
+    task: &OrchTask,
+    repo_dir: &FsPath,
+) -> String {
+    let recorded = task
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(base) = recorded {
+        if git_diff::local_branch_exists(repo_dir, base).await {
+            return base.to_string();
+        }
     }
+    let proj_default = resolve_task_default_branch_hint(state, task);
+    if let Some(base) = proj_default.as_deref() {
+        if git_diff::local_branch_exists(repo_dir, base).await {
+            return base.to_string();
+        }
+    }
+    if let Some(base) = git_diff::default_base_branch(repo_dir).await {
+        return base;
+    }
+    recorded
+        .map(str::to_string)
+        .or(proj_default)
+        .or(git_diff::current_git_branch(repo_dir).await)
+        .unwrap_or_else(|| "main".to_string())
+}
+
+
+pub(super) struct MergeCheckOutcome {
+    pub(super) blocker: Option<MergeBlockerInfo>,
+    pub(super) base_branch: String,
 }
 
 
@@ -1255,7 +1287,7 @@ pub(super) async fn find_current_merge_blocker(
     state: &AppState,
     task: &OrchTask,
     recheck: bool,
-) -> Result<Option<Option<MergeBlockerInfo>>, String> {
+) -> Result<Option<MergeCheckOutcome>, String> {
     let waits_for_user = matches!(
         task.status,
         OrchTaskStatus::Testing | OrchTaskStatus::ReadyToShip | OrchTaskStatus::Completed
@@ -1297,21 +1329,27 @@ pub(super) async fn find_current_merge_blocker(
     if let (Some(worktree), Some(previous)) = (worktree, incomplete) {
         let files: Vec<String> = previous.files.iter().map(|f| f.path.clone()).collect();
         if let Some(reason) = git_diff::find_resolution_problem(worktree, &files).await? {
-            return Ok(Some(Some(git_diff::resolution_incomplete_blocker(
-                &base_branch,
-                branch,
-                &files,
-                reason,
-            ))));
+            return Ok(Some(MergeCheckOutcome {
+                blocker: Some(git_diff::resolution_incomplete_blocker(
+                    &base_branch,
+                    branch,
+                    &files,
+                    reason,
+                )),
+                base_branch,
+            }));
         }
     }
     let syncs = resolve_task_auto_push_on_merge(state, task);
     let base_ref =
         git_diff::resolve_merge_base_ref(&repo_dir, &base_branch, syncs, recheck).await;
     let conflicts = git_diff::find_merge_conflicts(&repo_dir, &base_ref, branch).await?;
-    Ok(Some((!conflicts.is_empty()).then(|| {
-        git_diff::merge_conflict_blocker(&base_branch, branch, None, &conflicts)
-    })))
+    Ok(Some(MergeCheckOutcome {
+        blocker: (!conflicts.is_empty()).then(|| {
+            git_diff::merge_conflict_blocker(&base_branch, branch, None, &conflicts)
+        }),
+        base_branch,
+    }))
 }
 
 

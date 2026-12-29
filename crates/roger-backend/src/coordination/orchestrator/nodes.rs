@@ -4481,7 +4481,10 @@ impl WorkerNodeManager {
                     resolve_task_repo_default_branch(project, task.repo_id.as_deref())
                         .map(str::to_string)
                 })
-                .or(git_diff::current_git_branch(&repo_dir).await)
+                .or(git_diff::default_base_branch(&repo_dir).await)
+                .or(git_diff::current_git_branch(&repo_dir)
+                    .await
+                    .filter(|b| !git_diff::is_thread_branch(b)))
                 .unwrap_or_else(|| "main".to_string());
 
             let branch = match task.branch.as_deref().map(str::trim) {

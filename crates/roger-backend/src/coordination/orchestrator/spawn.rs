@@ -440,7 +440,10 @@ pub async fn spawn_orchestrator_task(
                 .or_else(|| {
                     resolve_task_repo_default_branch(proj, repo_id.as_deref()).map(str::to_string)
                 })
-                .or(git_diff::current_git_branch(&repo_path).await);
+                .or(git_diff::default_base_branch(&repo_path).await)
+                .or(git_diff::current_git_branch(&repo_path)
+                    .await
+                    .filter(|b| !git_diff::is_thread_branch(b)));
             if (has_blockers && repo_default_worktree) || defer_for_remote_placement {
                 base_branch = resolved_base;
                 branch = None;

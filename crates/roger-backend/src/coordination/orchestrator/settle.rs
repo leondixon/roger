@@ -3,7 +3,7 @@
 use super::bus::SUPERSEDE_RELEASE_TIMEOUT;
 use super::merging::task_feature_branch;
 use super::routes::{
-    maybe_run_queued_merge, resolve_task_base_branch_hint, resolve_task_primary_repo_dir,
+    maybe_run_queued_merge, resolve_task_merge_base, resolve_task_primary_repo_dir,
 };
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
@@ -26,16 +26,16 @@ pub(crate) async fn has_unmerged_changes(state: &AppState, task: &OrchTask) -> b
     let Some(branch) = non_empty(&task.branch) else {
         return false;
     };
-    let base_hint = resolve_task_base_branch_hint(state, task);
     let checked = match non_empty(&task.worktree_path) {
         Some(worktree) if Path::new(worktree).is_dir() => {
             match resolve_task_primary_repo_dir(state, task) {
                 Some(repo_dir) => {
+                    let base = resolve_task_merge_base(state, task, &repo_dir).await;
                     git_diff::worktree_has_repo_changes(
                         &repo_dir,
                         Path::new(worktree),
                         branch,
-                        base_hint.as_deref(),
+                        Some(base.as_str()),
                     )
                     .await
                 }
@@ -43,21 +43,22 @@ pub(crate) async fn has_unmerged_changes(state: &AppState, task: &OrchTask) -> b
             }
         }
         Some(worktree) => match resolve_task_primary_repo_dir(state, task) {
-            Some(repo_dir)
-                if task.merged_at.is_none()
-                    && task_feature_branch(task, base_hint.as_deref()).is_some()
-                    && git_diff::local_branch_exists(&repo_dir, branch).await =>
-            {
-                git_diff::branch_has_repo_changes(&repo_dir, branch, base_hint.as_deref()).await
-            }
             Some(repo_dir) => {
-                git_diff::worktree_has_repo_changes(
-                    &repo_dir,
-                    Path::new(worktree),
-                    branch,
-                    base_hint.as_deref(),
-                )
-                .await
+                let base = resolve_task_merge_base(state, task, &repo_dir).await;
+                if task.merged_at.is_none()
+                    && task_feature_branch(task, Some(base.as_str())).is_some()
+                    && git_diff::local_branch_exists(&repo_dir, branch).await
+                {
+                    git_diff::branch_has_repo_changes(&repo_dir, branch, Some(base.as_str())).await
+                } else {
+                    git_diff::worktree_has_repo_changes(
+                        &repo_dir,
+                        Path::new(worktree),
+                        branch,
+                        Some(base.as_str()),
+                    )
+                    .await
+                }
             }
             None => Err("primary repository not found".to_string()),
         },
@@ -65,16 +66,17 @@ pub(crate) async fn has_unmerged_changes(state: &AppState, task: &OrchTask) -> b
             if task.merged_at.is_some() {
                 return false;
             }
-            let Some(feature_branch) = task_feature_branch(task, base_hint.as_deref()) else {
+            let Some(repo_dir) = resolve_task_primary_repo_dir(state, task) else {
                 return false;
             };
-            let Some(repo_dir) = resolve_task_primary_repo_dir(state, task) else {
+            let base = resolve_task_merge_base(state, task, &repo_dir).await;
+            let Some(feature_branch) = task_feature_branch(task, Some(base.as_str())) else {
                 return false;
             };
             if !git_diff::local_branch_exists(&repo_dir, feature_branch).await {
                 return false;
             }
-            git_diff::branch_has_repo_changes(&repo_dir, feature_branch, base_hint.as_deref()).await
+            git_diff::branch_has_repo_changes(&repo_dir, feature_branch, Some(base.as_str())).await
         }
     };
     match checked {
