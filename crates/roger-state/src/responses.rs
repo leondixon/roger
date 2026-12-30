@@ -1304,6 +1304,13 @@ impl AppState {
                 return true;
             }
         }
+        // why: it is read again and again, and an older hub has no such route.
+        if let ApiCommand::Hub(HubCommand::UpdateStatus {}) = command {
+            if error.status == Some(404) {
+                self.features.settings.hub.update = None;
+            }
+            return true;
+        }
         if let ApiCommand::Worker(command) = command {
             if self.worker_pair_failed(command, &error.message) {
                 return true;

@@ -12,7 +12,8 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    CatchUpState, LoadStage, NodeRoutingMode, OrchTaskStatus, OriginSync, PatchWorkerReq,
+    CatchUpState, HubCommand, HubUpdateAction, HubUpdateState, HubUpdateStatus, LoadStage,
+    NodeRoutingMode, OrchTaskStatus, OriginSync, PatchWorkerReq,
     SetWorkerProjectsRootReq, SyncState,
     TerminalTarget, UpsertWorkerGithubTokenReq, WorkerCapabilities, WorkerCommand,
     WorkerGithubTokenStatus, WorkerGithubTokenView, WorkerHubBuildInfo, WorkerMismatchKind,
@@ -1085,9 +1086,11 @@ fn hub(view: &View<'_>) -> Element {
         local_no_project_work,
         local_no_project_work_action,
     );
-    card.child(actions)
-        .child(divider(tokens))
-        .child(view.setting_custom(
+    let mut card = card.child(actions).child(divider(tokens));
+    if let Some(update) = &state.features.settings.hub.update {
+        card = card.children(hub_update(view, update)).child(divider(tokens));
+    }
+    card.child(view.setting_custom(
             local_no_project_work_label,
             "Allows terminals, machine actions, and hub coordination on this machine while keeping project threads on workers. A new hub with less than 15 GB of memory starts with this on.",
             local_no_project_work_switch,
@@ -1096,6 +1099,174 @@ fn hub(view: &View<'_>) -> Element {
         .children(super::phone::section(view))
         .children(super::devices::section(view))
         .children(super::transfer::section(view))
+}
+
+fn hub_update(view: &View<'_>, update: &HubUpdateStatus) -> [Element; 2] {
+    let tokens = view.tokens;
+    let locked = view.state.hub_transfer_locked();
+    let said = |text: &Option<String>| {
+        text.as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let running = said(&update.running_commit);
+    let target = said(&update.target_commit);
+    let newer = target.as_deref().filter(|target| {
+        running.as_deref().is_none_or(|running| {
+            !target.starts_with(running) && !running.starts_with(target)
+        })
+    });
+    let check = Some(("Check now", HubUpdateAction::Check));
+    let update_now = Some(("Update now", HubUpdateAction::UpdateNow));
+    let retry = Some(("Retry", HubUpdateAction::Retry));
+    let check_or_update = if newer.is_some() { update_now } else { check };
+    let detail = said(&update.detail);
+    let error = said(&update.error).or_else(|| detail.clone());
+    let (color, state_text, note, action) = match update.state {
+        HubUpdateState::UpToDate => match newer {
+            Some(newer) => (
+                tokens.warning,
+                format!("Behind main ({})", short_hash(newer, 7)),
+                detail,
+                check_or_update,
+            ),
+            None => (tokens.success, "Up to date with main".to_string(), detail, check),
+        },
+        HubUpdateState::Building => (
+            tokens.accent_text,
+            match &target {
+                Some(target) => format!("Building {}", short_hash(target, 7)),
+                None => "Building the new version".to_string(),
+            },
+            detail,
+            None,
+        ),
+        HubUpdateState::Rehearsing => (
+            tokens.accent_text,
+            "Testing the new build".to_string(),
+            detail,
+            None,
+        ),
+        HubUpdateState::NeedsApproval => (
+            tokens.warning,
+            "Needs your OK".to_string(),
+            Some(
+                "This update changes the sync tables, so Macs stop syncing until Roger.app is updated on them."
+                    .to_string(),
+            ),
+            update_now,
+        ),
+        HubUpdateState::WaitingForIdle => (
+            tokens.warning,
+            "Waiting for work to finish".to_string(),
+            detail,
+            update_now,
+        ),
+        HubUpdateState::Restarting => (
+            tokens.accent_text,
+            "Restarting".to_string(),
+            detail,
+            None,
+        ),
+        HubUpdateState::Failed => (tokens.danger, "Update failed".to_string(), error, retry),
+        HubUpdateState::RolledBack => (
+            tokens.danger,
+            "Went back to the previous build".to_string(),
+            error,
+            retry,
+        ),
+        HubUpdateState::Offline => (
+            tokens.warning,
+            "Can't reach GitHub".to_string(),
+            detail,
+            check_or_update,
+        ),
+        HubUpdateState::CustomBuild => (
+            tokens.text_muted,
+            "Custom build, not updated automatically".to_string(),
+            detail,
+            check_or_update,
+        ),
+        HubUpdateState::Unsupported => (
+            tokens.text_muted,
+            "Can't update itself".to_string(),
+            detail,
+            None,
+        ),
+        HubUpdateState::Unknown => (
+            tokens.text_muted,
+            "Update status unknown".to_string(),
+            detail,
+            check,
+        ),
+    };
+    let text = match &running {
+        Some(running) => format!("Running {} · {state_text}", short_hash(running, 7)),
+        None => state_text,
+    };
+    let mut lines = fill(2.0).child(
+        paragraph(&text, 12.0, tokens.text_primary, 1.4)
+            .with_role(Role::Status)
+            .with_test_id("hub-update-state")
+            .with_label(text.clone()),
+    );
+    if let Some(note) = note {
+        lines = lines.child(
+            paragraph(&note, 11.5, tokens.text_secondary, 1.4)
+                .with_test_id("hub-update-note")
+                .with_label(note.clone()),
+        );
+    }
+    let mut status = Element::row(Role::Region)
+        .with_test_id("hub-update")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .py(4.0)
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
+                .with_background(color)
+                .with_radius(3.5),
+        )
+        .child(lines);
+    if let Some((name, action)) = action {
+        let command = HubCommand::Update { action };
+        let id = "hub-update-action";
+        status = status.child(if locked || view.state.is_loading(command.clone()) {
+            view.disabled_button_sized(id, name, ButtonVariant::Secondary, BtnSize::Sm, true)
+        } else {
+            view.card_button(id, name, ButtonVariant::Secondary, None, run(command))
+        });
+    }
+    let follow_main = HubCommand::FollowMain {
+        follow_main: !update.follow_main,
+    };
+    let mut switch = view.switch_small(
+        "hub-follow-main",
+        "Follow main",
+        update.follow_main,
+        run(follow_main),
+    );
+    if locked {
+        switch.action = None;
+        switch = switch
+            .with_disabled(true)
+            .with_focusable(false)
+            .with_effects(0.5, 0.0, 0.0);
+    }
+    let follow = view.setting_custom(
+        "Follow main",
+        "The hub updates itself when main gets new commits, and its workers follow.",
+        switch,
+        true,
+    );
+    [status, follow]
 }
 
 fn pair(view: &View<'_>) -> Element {
@@ -1419,7 +1590,7 @@ fn update_error_banner(view: &View<'_>, worker: &WorkerNodeView, allow_retry: bo
 const BUSY_UPDATE_KEY: &str = "update-worker:";
 const BUSY_UPDATE_MODAL: &str = "worker-busy-update";
 
-fn threads_on<'a>(state: &'a AppState, node_id: &str) -> Vec<&'a str> {
+pub(crate) fn threads_on<'a>(state: &'a AppState, node_id: &str) -> Vec<&'a str> {
     state
         .tasks
         .iter()
@@ -1430,7 +1601,28 @@ fn threads_on<'a>(state: &'a AppState, node_id: &str) -> Vec<&'a str> {
         .collect()
 }
 
-fn is_busy(state: &AppState, worker: &WorkerNodeView) -> bool {
+pub(crate) fn is_manual_only(worker: &WorkerNodeView) -> bool {
+    worker.update_status.state == WorkerUpdateState::Unsupported
+        || worker.mismatch == Some(WorkerMismatchKind::PlatformMismatch)
+        || worker.capabilities.can_self_update == Some(false)
+}
+
+pub(crate) fn manual_only_reason(worker: &WorkerNodeView) -> String {
+    if worker.mismatch == Some(WorkerMismatchKind::PlatformMismatch) {
+        return "Runs a different platform from the hub, so it has to be updated by hand."
+            .to_string();
+    }
+    worker
+        .update_status
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|error| !error.is_empty())
+        .unwrap_or("This worker can't update itself. Update roger-backend on that machine.")
+        .to_string()
+}
+
+pub(crate) fn is_busy(state: &AppState, worker: &WorkerNodeView) -> bool {
     worker.telemetry.active_slots > 0
         || worker.telemetry.open_terminals > 0
         || !threads_on(state, &worker.id).is_empty()
@@ -1633,10 +1825,7 @@ fn manual_update_guidance(view: &View<'_>, worker: &WorkerNodeView) -> Option<El
     if is_offline(worker) {
         return None;
     }
-    let needs_manual = worker.update_status.state == WorkerUpdateState::Unsupported
-        || worker.mismatch == Some(WorkerMismatchKind::PlatformMismatch)
-        || worker.capabilities.can_self_update == Some(false);
-    if !needs_manual {
+    if !is_manual_only(worker) {
         return None;
     }
     let tokens = view.tokens;
@@ -1936,9 +2125,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             true,
         )
     };
-    let is_manual_only = worker.update_status.state == WorkerUpdateState::Unsupported
-        || worker.mismatch == Some(WorkerMismatchKind::PlatformMismatch)
-        || worker.capabilities.can_self_update == Some(false);
+    let manual_only = is_manual_only(worker);
     let needs_update = worker.update_available || worker.mismatch.is_some();
     let mut actions = wrapping_row(6.0);
     match worker.update_status.state {
@@ -1969,10 +2156,10 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
                 true,
             ));
         }
-        WorkerUpdateState::Failed if !is_manual_only => {
+        WorkerUpdateState::Failed if !manual_only => {
             actions = actions.child(upgrade_button(view, &id, &format!("worker-upgrade-{id}"), "Retry update"));
         }
-        _ if needs_update && !is_manual_only => {
+        _ if needs_update && !manual_only => {
             let label = if worker
                 .mismatch
                 .is_some_and(WorkerMismatchKind::is_protected_manual_build)
@@ -2122,7 +2309,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         card = card.child(compare);
     }
     if worker.update_status.state == WorkerUpdateState::Failed {
-        card = card.child(update_error_banner(view, worker, !is_manual_only));
+        card = card.child(update_error_banner(view, worker, !manual_only));
     } else if let Some(state_banner) = update_state_banner(view, worker) {
         card = card.child(state_banner);
     }

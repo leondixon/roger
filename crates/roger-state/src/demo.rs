@@ -6,7 +6,7 @@ use crate::prefs::UiPrefs;
 use crate::{AppState, ConnectionStatus};
 use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, ViewMode};
 use roger_protocol::{
-    HubInfo,
+    HubInfo, HubUpdateState, HubUpdateStatus, WorkerMismatchKind,
     builtin_preset_binding, AppSettings, AutonomyMode, BaseSyncOutcome, CatchUpPoint,
     CatchUpSource, Chat, ExternalIntegrationsStatus, IntegrationCheck, IntegrationsStatusResponse,
     LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState, LoadCaps, LoadStage,
@@ -1201,6 +1201,16 @@ fn demo_features() -> FeatureState {
         ],
     );
     features.slack.loaded = true;
+    features.settings.hub.update = Some(HubUpdateStatus {
+        hub_name: "Orchard Pi".to_string(),
+        state: HubUpdateState::WaitingForIdle,
+        running_commit: Some("9d5c1aa313f007530069d8f1019d2214d9c7e6ca".to_string()),
+        target_commit: Some("4be21f07c9a1d35e8f6b0a2c7d91e4f5a6b8c0d2".to_string()),
+        last_checked_at: Some("2026-12-26T00:48:00Z".to_string()),
+        waiting_since: Some("2026-12-26T00:48:00Z".to_string()),
+        detail: Some("1 thread is still running on Mac Studio.".to_string()),
+        ..Default::default()
+    });
     features.settings.integrations = Some(IntegrationsStatusResponse {
         antigravity: IntegrationCheck {
             id: "antigravity".to_string(),
@@ -1372,6 +1382,8 @@ fn demo_workers() -> Vec<WorkerNodeView> {
         WorkerNodeView {
             id: "worker_mac_studio".to_string(),
             name: "Mac Studio".to_string(),
+            mismatch: Some(WorkerMismatchKind::BuildMismatch),
+            update_available: true,
             tailscale_url: "http://100.64.0.21:47822".to_string(),
             enabled: true,
             auto_sync_configs: true,
