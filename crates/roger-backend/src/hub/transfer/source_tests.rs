@@ -327,6 +327,19 @@ async fn the_copy_for_the_hub_carries_nothing_that_belongs_only_to_this_mac() {
     fs::write(book.dir.join("attachments/a.txt"), b"hello").unwrap();
     fs::write(book.dir.join("mcp_servers.json"), b"[]").unwrap();
     fs::write(book.dir.join("terminal_cards.json"), b"[]").unwrap();
+    book.state
+        .mcp
+        .secrets()
+        .set("mcp/api/oauth", "grant")
+        .unwrap();
+    for secret in ["hub_token", "mcp_secrets.key"] {
+        if !book.dir.join(secret).exists() {
+            fs::write(book.dir.join(secret), b"secret").unwrap();
+        }
+    }
+    for secret in ["hub_token", "mcp_secrets.key", "mcp_secrets.json"] {
+        assert!(book.dir.join(secret).is_file(), "{secret}");
+    }
     fs::create_dir_all(book.dir.join("worktrees/x")).unwrap();
     fs::write(book.dir.join("worktrees/x/code.rs"), b"code").unwrap();
 
@@ -342,6 +355,8 @@ async fn the_copy_for_the_hub_carries_nothing_that_belongs_only_to_this_mac() {
         assert!(files.contains(&PathBuf::from(present)), "{present}");
     }
     for absent in [
+        "hub_token",
+        "mcp_secrets.key",
         "mcp_secrets.json",
         "terminal_cards.json",
         "worktrees/x/code.rs",

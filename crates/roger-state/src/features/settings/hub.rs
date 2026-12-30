@@ -235,7 +235,7 @@ pub enum HubStatus {
         name: String,
     },
     InvalidAddress(String),
-    KeychainError,
+    SecretStoreError(String),
     Refused(String),
 }
 
@@ -263,7 +263,7 @@ pub struct HubState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubEvent {
     TokenStatus {
-        has_saved_token: bool,
+        saved: Result<bool, String>,
     },
     TestFinished {
         address: String,
@@ -319,7 +319,7 @@ impl HubState {
             && !matches!(
                 self.status,
                 HubStatus::InvalidAddress(_)
-                    | HubStatus::KeychainError
+                    | HubStatus::SecretStoreError(_)
                     | HubStatus::Refused(_)
                     | HubStatus::WrongToken
                     | HubStatus::NotAHub { .. }
@@ -373,11 +373,9 @@ impl HubState {
                 },
             ),
             HubStatus::InvalidAddress(message) => (HubStatusTone::Danger, message.clone()),
-            HubStatus::Refused(message) => (HubStatusTone::Danger, message.clone()),
-            HubStatus::KeychainError => (
-                HubStatusTone::Danger,
-                "Couldn't access Keychain".to_string(),
-            ),
+            HubStatus::Refused(message) | HubStatus::SecretStoreError(message) => {
+                (HubStatusTone::Danger, message.clone())
+            }
             HubStatus::Unreachable | HubStatus::TimedOut => {
                 if self.connected {
                     if let Some(name) = self.hub_name.as_deref().filter(|s| !s.is_empty()) {
@@ -719,7 +717,7 @@ impl AppState {
         saved_token: bool,
         at_ms: i64,
     ) {
-        // why: once stored in Keychain, drop the plaintext draft from UI state.
+        // why: once saved, drop the plaintext draft from UI state.
         self.features.shell.fields.remove(field::HUB_TOKEN);
         self.features
             .shell
@@ -754,11 +752,15 @@ impl AppState {
             return;
         }
         match event {
-            HubEvent::TokenStatus { has_saved_token } => {
-                self.features.settings.hub.has_saved_token = has_saved_token;
-                if has_saved_token {
+            HubEvent::TokenStatus { saved: Ok(saved) } => {
+                self.features.settings.hub.has_saved_token = saved;
+                if saved {
                     self.features.settings.hub.token_for_address = self.prefs.hub.address.clone();
                 }
+            }
+            HubEvent::TokenStatus { saved: Err(message) } => {
+                self.features.settings.hub.has_saved_token = false;
+                self.features.settings.hub.status = HubStatus::SecretStoreError(message);
             }
             HubEvent::TestFinished {
                 address,
@@ -847,6 +849,13 @@ impl AppState {
                 let hub = &mut self.features.settings.hub;
                 hub.sync_unsupported = false;
                 hub.sync_refused_non_loopback = false;
+                // why: sync status is only asked for once the saved token reads again.
+                if matches!(hub.status, HubStatus::SecretStoreError(_)) {
+                    hub.status = match hub.hub_name.clone() {
+                        Some(name) => HubStatus::Connected { name },
+                        None => HubStatus::NotConnected,
+                    };
+                }
                 if let Some(name) = status
                     .hub_name
                     .as_deref()
@@ -939,7 +948,7 @@ fn status_from_failure(outcome: HubProbeOutcome) -> HubStatus {
         HubProbeOutcome::TimedOut => HubStatus::TimedOut,
         HubProbeOutcome::Unreachable => HubStatus::Unreachable,
         HubProbeOutcome::InvalidAddress(message) => HubStatus::InvalidAddress(message),
-        HubProbeOutcome::KeychainError => HubStatus::KeychainError,
+        HubProbeOutcome::SecretStoreError(message) => HubStatus::SecretStoreError(message),
         HubProbeOutcome::Refused(message) => HubStatus::Refused(message),
     }
 }

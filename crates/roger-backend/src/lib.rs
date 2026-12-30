@@ -60,6 +60,16 @@ fn take_exit_with_launcher() -> bool {
     requested
 }
 
+fn default_data_dir() -> PathBuf {
+    env::var("ROGER_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            dirs::data_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("Clankers")
+        })
+}
+
 fn serve_config_from_env(auth_token: Arc<String>, exit_with_launcher: bool) -> ServeConfig {
     let port: u16 = env::var("ROGER_PORT")
         .or_else(|_| env::var("PORT"))
@@ -67,13 +77,7 @@ fn serve_config_from_env(auth_token: Arc<String>, exit_with_launcher: bool) -> S
         .and_then(|p| p.parse().ok())
         .unwrap_or(47821);
 
-    let data_dir = env::var("ROGER_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            dirs::data_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("Clankers")
-        });
+    let data_dir = default_data_dir();
 
     let bind_ip: IpAddr = env::var("ROGER_BIND")
         .ok()
@@ -138,6 +142,7 @@ fn format_top_level_help() -> String {
          \x20 roger-backend                       Start the local Roger backend server\n\
          \x20 roger-backend hub <subcommand>      Manage and run a Roger hub service\n\
          \x20 roger-backend worker <subcommand>   Manage and run a remote Roger worker\n\
+         \x20 roger-backend secrets reset         Set aside saved keys that can't be opened\n\
          \x20 roger-backend --version | -V        Print version information and exit\n\
          \x20 roger-backend --help | -h           Print this help message and exit\n\n\
          Hub subcommands:    init, serve, status, install, uninstall\n\
@@ -161,6 +166,9 @@ pub fn main() {
         std::process::exit(code);
     }
     if let Some(code) = hub::cli::run_if_requested() {
+        std::process::exit(code);
+    }
+    if let Some(code) = mcp::secrets_cli::run_if_requested(default_data_dir()) {
         std::process::exit(code);
     }
     let extra_args: Vec<OsString> = env::args_os().skip(1).collect();

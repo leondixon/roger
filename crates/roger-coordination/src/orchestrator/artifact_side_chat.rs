@@ -1,5 +1,5 @@
 use super::decision_chat::{read_only_settings, upsert_tool_call};
-use super::plan_side_chat::{apply_spec_edits, resolve_side_chat_target};
+use super::plan_side_chat::{apply_spec_edits, EditMatching, resolve_side_chat_target};
 use super::routes::{
     image_content_type, read_artifact_text, resolve_artifact_file, write_safe_workspace_text,
     SafeFileError, MAX_IMAGE_READ_BYTES,
@@ -204,7 +204,7 @@ fn recompute_artifact_branch(
     }
 
     let base_text = base_content.unwrap_or("");
-    let (next_content, warnings) = apply_spec_edits(base_text, &content_edits);
+    let (next_content, warnings) = apply_spec_edits(base_text, &content_edits, EditMatching::Exact);
     let draft_content = (next_content != base_text).then_some(next_content);
     let conflict_note = (!warnings.is_empty()).then(|| warnings.join("; "));
     RecomputedArtifactBranch {
@@ -1220,7 +1220,7 @@ pub(super) async fn api_undo_side_chat_edit(
         if was_applied && next_undone {
             let revert_edits = invert_edits(&side_chat.edits[edit_idx].content_edits);
             let base_text = next_base_content.as_deref().unwrap_or("");
-            let (reverted, _) = apply_spec_edits(base_text, &revert_edits);
+            let (reverted, _) = apply_spec_edits(base_text, &revert_edits, EditMatching::Exact);
             if reverted != base_text {
                 let summary = format!("Reverted: {}", side_chat.edits[edit_idx].summary);
                 let (updated_art, _) = store::update_artifact_with_revision(
@@ -1381,7 +1381,7 @@ pub(super) async fn api_apply_side_chat(
 
     if !content_edits.is_empty() {
         let base_text = base_content.as_deref().unwrap_or("");
-        let (next_content, _) = apply_spec_edits(base_text, &content_edits);
+        let (next_content, _) = apply_spec_edits(base_text, &content_edits, EditMatching::Exact);
         if next_content != base_text {
             let summary = build_apply_summary(&side_chat, &active);
             match store::update_artifact_with_revision(

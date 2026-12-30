@@ -16,7 +16,7 @@ Part of [Client Protocol & State](../domain.md). Global maps: [domain.md](../../
 
 | Event | Transport | Producer -> Consumer | Payload Summary |
 |---|---|---|---|
-| `HubEffect` | Wrapped in `BackendEffect::Hub` | `features/settings/hub.rs` -> `roger-app` (`gui/hub.rs`) -> `BackendClient` / Keychain | `Test { address, token? }`, `Connect { address, token? }`, `Disconnect`, `ClearToken` |
+| `HubEffect` | Wrapped in `BackendEffect::Hub` | `features/settings/hub.rs` -> `roger-app` (`gui/hub.rs`) -> `BackendClient` / `hub_token` file | `Test { address, token? }`, `Connect { address, token? }`, `Disconnect`, `ClearToken` |
 
 ### Internal & Wire Channels
 

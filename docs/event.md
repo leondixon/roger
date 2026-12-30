@@ -92,6 +92,7 @@ Defined in `crates/roger-coordination/src/orchestrator/types.rs` and `crates/rog
 | `task_test_run_updated` | E | `test_runner.rs` | UI WS | `{ task_id, run: Option<TaskTestRun> }` |
 | `project_origin_status` | E | `origin_sync.rs` | UI WS | `{ project_id, origin_url?, hub, workers[] }` |
 | `routing_corrected` | P | `routes/routing_feedback.rs` | `orch_events`, `roger-state` | `{ feedback: OrchRoutingFeedback, task: OrchTask, switched }` |
+| `model_changed` | P | `model_changes.rs` | `orch_events`, `roger-state` | `{ task_id, change: ModelChange }` |
 
 ## Client Inbound WS & HTTP SSE Streams
 

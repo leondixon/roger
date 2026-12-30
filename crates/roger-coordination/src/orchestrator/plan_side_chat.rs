@@ -289,7 +289,131 @@ fn replace_normalized_lines(haystack: &str, needle: &str, replacement: &str) -> 
     None
 }
 
-fn replace_in_slice(slice: &str, before: &str, after: &str) -> Option<String> {
+struct NormalizedMarkdown {
+    chars: Vec<(char, usize, usize)>,
+    markers: Vec<(usize, usize)>,
+}
+
+fn normalize_markdown(text: &str) -> NormalizedMarkdown {
+    let mut chars: Vec<(char, usize, usize)> = Vec::new();
+    let mut markers: Vec<(usize, usize)> = Vec::new();
+    let mut pos = 0;
+    while let Some(c) = text[pos..].chars().next() {
+        let rest = &text[pos..];
+        if c.is_whitespace() {
+            let len = rest.len() - rest.trim_start().len();
+            let paragraph_break = rest[..len].matches('\n').count() > 1;
+            chars.push((if paragraph_break { '\n' } else { ' ' }, pos, pos + len));
+            pos += len;
+            continue;
+        }
+        if matches!(c, '*' | '`') {
+            let len = rest.len() - rest.trim_start_matches(c).len();
+            let touches = |neighbour: Option<char>| neighbour.is_some_and(|n| !n.is_whitespace());
+            if touches(text[..pos].chars().next_back()) || touches(rest[len..].chars().next()) {
+                markers.push((pos, pos + len));
+            } else {
+                chars.extend((pos..pos + len).map(|at| (c, at, at + 1)));
+            }
+            pos += len;
+            continue;
+        }
+        let plain = match c {
+            '"' | '\u{2018}' | '\u{2019}' | '\u{201c}' | '\u{201d}' => '\'',
+            other => other,
+        };
+        chars.push((plain, pos, pos + c.len_utf8()));
+        pos += c.len_utf8();
+    }
+    NormalizedMarkdown { chars, markers }
+}
+
+fn markers_are_paired(markers: &[&str]) -> bool {
+    let mut open: Vec<&str> = Vec::new();
+    for marker in markers {
+        if open.last() == Some(marker) {
+            open.pop();
+        } else {
+            open.push(marker);
+        }
+    }
+    open.is_empty()
+}
+
+fn find_formatted_range(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    let needle = needle.trim();
+    let wanted = normalize_markdown(needle);
+    let hay = normalize_markdown(haystack);
+    if wanted.chars.is_empty() {
+        return None;
+    }
+    let mut matches = hay
+        .chars
+        .windows(wanted.chars.len())
+        .filter(|window| window.iter().zip(&wanted.chars).all(|(a, b)| a.0 == b.0));
+    let found = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let start = found.first()?.1;
+    let end = found.last()?.2;
+    let outer_start = hay
+        .markers
+        .iter()
+        .rev()
+        .fold(start, |at, m| if m.1 == at { m.0 } else { at });
+    let outer_end = hay
+        .markers
+        .iter()
+        .fold(end, |at, m| if m.0 == at { m.1 } else { at });
+    let wanted_markers: Vec<&str> = wanted.markers.iter().map(|m| &needle[m.0..m.1]).collect();
+    let candidates = [
+        (start, end),
+        (outer_start, end),
+        (start, outer_end),
+        (outer_start, outer_end),
+    ];
+    let markers_in = |range: (usize, usize)| -> Vec<&str> {
+        hay.markers
+            .iter()
+            .filter(|m| m.0 >= range.0 && m.1 <= range.1)
+            .map(|m| &haystack[m.0..m.1])
+            .collect()
+    };
+    candidates
+        .into_iter()
+        .find(|range| markers_in(*range) == wanted_markers)
+        .or_else(|| {
+            candidates
+                .into_iter()
+                .find(|range| markers_are_paired(&markers_in(*range)))
+        })
+}
+
+fn replace_ignoring_formatting(haystack: &str, before: &str, after: &str) -> Option<String> {
+    let (start, end) = find_formatted_range(haystack, before)?;
+    let mut replacement = after;
+    if before.starts_with(char::is_whitespace) {
+        replacement = replacement.trim_start();
+    }
+    if before.ends_with(char::is_whitespace) {
+        replacement = replacement.trim_end();
+    }
+    Some(format!("{}{replacement}{}", &haystack[..start], &haystack[end..]))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EditMatching {
+    Exact,
+    IgnoreFormatting,
+}
+
+fn replace_in_slice(
+    slice: &str,
+    before: &str,
+    after: &str,
+    matching: EditMatching,
+) -> Option<String> {
     if let Some(pos) = slice.find(before) {
         let mut out = String::with_capacity(slice.len() + after.len());
         out.push_str(&slice[..pos]);
@@ -297,7 +421,10 @@ fn replace_in_slice(slice: &str, before: &str, after: &str) -> Option<String> {
         out.push_str(&slice[pos + before.len()..]);
         return Some(out);
     }
-    replace_normalized_lines(slice, before, after)
+    replace_normalized_lines(slice, before, after).or_else(|| match matching {
+        EditMatching::Exact => None,
+        EditMatching::IgnoreFormatting => replace_ignoring_formatting(slice, before, after),
+    })
 }
 
 fn append_to_block(prefix: &str, addition: &str, has_suffix: bool) -> String {
@@ -322,6 +449,7 @@ fn append_to_block(prefix: &str, addition: &str, has_suffix: bool) -> String {
 pub(super) fn apply_spec_edits(
     base_markdown: &str,
     edits: &[OrchPlanEdit],
+    matching: EditMatching,
 ) -> (String, Vec<String>) {
     let mut current = base_markdown.to_string();
     let mut warnings = Vec::new();
@@ -353,7 +481,9 @@ pub(super) fn apply_spec_edits(
         let mut applied = false;
         if let Some(h) = heading {
             if let Some((start, end)) = find_section_range(&current, h) {
-                if let Some(replaced) = replace_in_slice(&current[start..end], &edit.before, &edit.after) {
+                if let Some(replaced) =
+                    replace_in_slice(&current[start..end], &edit.before, &edit.after, matching)
+                {
                     let mut next =
                         String::with_capacity(start + replaced.len() + current.len() - end);
                     next.push_str(&current[..start]);
@@ -365,7 +495,7 @@ pub(super) fn apply_spec_edits(
             }
         }
         if !applied {
-            if let Some(replaced) = replace_in_slice(&current, &edit.before, &edit.after) {
+            if let Some(replaced) = replace_in_slice(&current, &edit.before, &edit.after, matching) {
                 current = replaced;
                 applied = true;
             }
@@ -574,7 +704,7 @@ fn recompute_branch(
         None
     } else {
         let base_text = base_spec.unwrap_or("");
-        let (next_spec, spec_warnings) = apply_spec_edits(base_text, &spec_edits);
+        let (next_spec, spec_warnings) = apply_spec_edits(base_text, &spec_edits, EditMatching::IgnoreFormatting);
         warnings.extend(spec_warnings);
         (next_spec != base_text).then_some(next_spec)
     };
@@ -1213,6 +1343,10 @@ fn apply_live_edit_to_plan_locked(
         message_id: None,
         created_at: Utc::now().to_rfc3339(),
     };
+    let earlier_warning = side_chat
+        .conflict_note
+        .take()
+        .filter(|_| side_chat.edits.iter().any(|e| e.message_id.is_none()));
     side_chat.edits.push(edit.clone());
 
     let (primary_artifact, current_spec) =
@@ -1222,10 +1356,10 @@ fn apply_live_edit_to_plan_locked(
         .clone()
         .or_else(|| current_spec.clone());
 
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = earlier_warning.into_iter().collect();
     if !edit.spec_edits.is_empty() {
         let base_text = current_spec.as_deref().unwrap_or("");
-        let (next_spec, spec_warnings) = apply_spec_edits(base_text, &edit.spec_edits);
+        let (next_spec, spec_warnings) = apply_spec_edits(base_text, &edit.spec_edits, EditMatching::IgnoreFormatting);
         warnings.extend(spec_warnings);
         if next_spec != base_text {
             if let Some(art) = primary_artifact {
@@ -2285,7 +2419,7 @@ fn recompute_live_spec_for_decision(
         .flat_map(|(_, _, _, edits)| edits.iter().cloned())
         .collect();
 
-    let (next_spec, warnings) = apply_spec_edits(base_snapshot, &spec_edits);
+    let (next_spec, warnings) = apply_spec_edits(base_snapshot, &spec_edits, EditMatching::IgnoreFormatting);
     let conflict_note = if warnings.is_empty() {
         None
     } else {
@@ -2587,7 +2721,7 @@ pub(super) async fn api_merge_side_chat(
 
     if !spec_edits.is_empty() {
         let base_text = base_spec.as_deref().unwrap_or("");
-        let (next_spec, _) = apply_spec_edits(base_text, &spec_edits);
+        let (next_spec, _) = apply_spec_edits(base_text, &spec_edits, EditMatching::IgnoreFormatting);
         if next_spec != base_text {
             if let Some(art) = primary_artifact {
                 let merge_summary = build_merge_summary(&side_chat, &active);
@@ -2863,6 +2997,7 @@ mod tests {
                     after: "replaced".into(),
                 },
             ],
+            EditMatching::IgnoreFormatting,
         );
         assert!(updated.contains("Use SQLite with WAL."));
         assert!(updated.contains("Index by decision_id."));
@@ -3784,6 +3919,139 @@ mod tests {
 
         let session_id = decision_chat_session_id(&decision.id, &chat_id);
         let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    async fn refine_with_reply(
+        base: &str,
+        state: &AppState,
+        decision_id: &str,
+        blocks: &[Value],
+    ) -> OrchPlanSideChat {
+        let reply: String = blocks
+            .iter()
+            .map(|block| format!("{PLAN_EDIT_OPEN}{block}{PLAN_EDIT_CLOSE}"))
+            .collect();
+        let created: Value = reqwest::Client::new()
+            .post(format!("{base}/api/orchestrator/decisions/{decision_id}/refinements"))
+            .json(&json!({ "content": reply, "auto_split": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chat_id = created["side_chats"][0]["id"].as_str().unwrap().to_string();
+        for _ in 0..200 {
+            let current = load_side_chat(&state.db, decision_id, &chat_id).unwrap();
+            if !current.working {
+                assert!(current.error.is_none(), "unexpected error: {:?}", current.error);
+                assert_eq!(current.edits.len(), blocks.len());
+                let session_id = decision_chat_session_id(decision_id, &chat_id);
+                let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+                return current;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("refinement turn did not finish in time");
+    }
+
+    #[tokio::test]
+    async fn one_reply_edits_sections_whose_markdown_differs_from_the_quoted_text() {
+        let (base, state, tmp) = spawn_test_server().await;
+        register_mock_agent(&state, &tmp);
+        let spec = "# Plan\n\n## Design\n\n### Explicit hub pick\n**Recommended:** a pick overrides \u{201c}no project work\u{201d} for that\nthread only.\n\n## Implementation\n1. Build slices 1 and 2 in parallel, then do\n   slice 3 myself.\n\n## Verification\n- Headless UI tests: the hub entry, its `Offline` badge, and the picker.\n- Keep this line.\n";
+        let (_task, decision, artifact) = seed_plan(&state, spec, vec![]);
+
+        let chat = refine_with_reply(
+            &base,
+            &state,
+            &decision.id,
+            &[json!({
+                "summary": "Tighten three sections",
+                "spec_edits": [
+                    {
+                        "section_heading": "Explicit hub pick",
+                        "before": "Recommended: a pick overrides 'no project work' for that thread only.",
+                        "after": "**Decided:** a pick always wins."
+                    },
+                    {
+                        "section_heading": "Implementation",
+                        "before": "then do slice 3 myself.",
+                        "after": "then hand off slice 3."
+                    },
+                    {
+                        "section_heading": "Verification",
+                        "before": "**Headless UI tests:** the hub entry, its Offline badge, and the picker.",
+                        "after": "**Headless UI tests:** the hub entry."
+                    }
+                ]
+            })],
+        )
+        .await;
+
+        assert_eq!(chat.conflict_note, None);
+        let stored = store::get_artifact(&state.db, &artifact.id).unwrap().unwrap();
+        assert_eq!(
+            stored.content.as_deref().unwrap().trim(),
+            "# Plan\n\n## Design\n\n### Explicit hub pick\n**Decided:** a pick always wins.\n\n## Implementation\n1. Build slices 1 and 2 in parallel, then hand off slice 3.\n\n## Verification\n- **Headless UI tests:** the hub entry.\n- Keep this line."
+        );
+
+        let undone: Value = reqwest::Client::new()
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{}/edits/{}/undo",
+                decision.id, chat.id, chat.edits[0].id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(undone["artifact"]["content"].as_str().unwrap().trim(), spec.trim());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn unmatched_and_ambiguous_edits_keep_their_warning_after_a_later_edit_lands() {
+        let (base, state, tmp) = spawn_test_server().await;
+        register_mock_agent(&state, &tmp);
+        let spec = "# Plan\n\n## Alpha\n**Keep** the cache.\n\n**Keep** the cache.\n\n## Beta\nKeep beta v1.\n";
+        let (_task, decision, artifact) = seed_plan(&state, spec, vec![]);
+
+        let chat = refine_with_reply(
+            &base,
+            &state,
+            &decision.id,
+            &[
+                json!({
+                    "summary": "Two that cannot land",
+                    "spec_edits": [
+                        { "section_heading": "Alpha", "before": "Keep the cache.", "after": "Drop it." },
+                        { "section_heading": "Beta", "before": "Text nobody wrote.", "after": "Other." }
+                    ]
+                }),
+                json!({
+                    "summary": "One that lands",
+                    "spec_edits": [
+                        { "section_heading": "Beta", "before": "Keep beta v1.", "after": "Keep beta v2." }
+                    ]
+                }),
+            ],
+        )
+        .await;
+
+        assert_eq!(
+            chat.conflict_note.as_deref(),
+            Some("Could not match edit in \"Alpha\": \"Keep the cache.\"; Could not match edit in \"Beta\": \"Text nobody wrote.\"")
+        );
+        let stored = store::get_artifact(&state.db, &artifact.id).unwrap().unwrap();
+        assert_eq!(
+            stored.content.as_deref().unwrap().trim(),
+            spec.replace("beta v1", "beta v2").trim()
+        );
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

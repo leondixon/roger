@@ -38,7 +38,7 @@ pub enum HubProbeOutcome {
     TimedOut,
     Unreachable,
     InvalidAddress(String),
-    KeychainError,
+    SecretStoreError(String),
     Refused(String),
 }
 

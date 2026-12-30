@@ -16,6 +16,7 @@ pub mod home;
 pub mod linear_blockers;
 pub mod loop_runner;
 pub mod media_snapshot;
+pub mod model_changes;
 mod merge_gate;
 pub(crate) mod merging;
 pub mod node_routing;

@@ -12,13 +12,16 @@ use roger_kit::{
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    AutofixLinkState, LoopMode, LoopPhase, LoopStopReason, MergeCheckState, OrchActivityStep, OrchActivitySummary,
-    OrchAutofixLink, OrchTask, OrchTaskMessage, OrchTaskStatus, TaskCommand, ToolCallRecord,
+    AutofixLinkState, LoopMode, LoopPhase, LoopStopReason, MergeCheckState, ModelChange,
+    OrchActivityStep, OrchActivitySummary, OrchAutofixLink, OrchTask, OrchTaskMessage,
+    OrchTaskStatus, TaskCommand, ToolCallRecord,
 };
 use roger_state::logic::integrations::engine_setup::needs_setup;
+use roger_state::logic::integrations::models::format_task_model_label;
 use roger_state::logic::threads::activity::{
     format_activity_model_label, format_raw_log_toggle_label, is_waiting_task_status,
 };
+use roger_state::logic::threads::model_switch::{is_visible_switch, model_at, switch_line};
 use roger_state::logic::threads::restart_resume::is_resumed_after_restart;
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
 use roger_state::logic::threads::threads_hud::{
@@ -116,6 +119,7 @@ enum Row<'a> {
     DetailError(&'a str),
     DetailLoading,
     Message(&'a OrchTaskMessage),
+    ModelChange(&'a ModelChange),
     NoSteps,
 }
 
@@ -124,12 +128,18 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
     let (header_rows, tail_messages) = rows(ctx, task);
     let header_len = header_rows.len();
-    let count = header_len + tail_messages.len();
+    let switches = switch_positions(ctx, task, tail_messages);
+    let count = header_len + tail_messages.len() + switches.len();
     let mut list = virtual_list(ctx.ui, LIST, count, 36.0, tokens, |index| {
         let item = if index < header_len {
             &header_rows[index]
         } else {
-            &Row::Message(&tail_messages[index - header_len])
+            let at = index - header_len;
+            let before = switches.partition_point(|(position, _)| *position < at);
+            &match switches.get(before) {
+                Some((position, change)) if *position == at => Row::ModelChange(change),
+                _ => Row::Message(&tail_messages[at - before]),
+            }
         };
         let top = if index == 0 {
             24.0
@@ -160,10 +170,52 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .with_value(summary.map_or_else(String::new, |s| s.headline.clone()))
 }
 
+fn switch_positions<'a>(
+    ctx: &RenderCtx<'a>,
+    task: &OrchTask,
+    messages: &[OrchTaskMessage],
+) -> Vec<(usize, &'a ModelChange)> {
+    if !ctx.state.inspector_dialogue_expanded {
+        return Vec::new();
+    }
+    ctx.state
+        .task_model_changes(&task.id)
+        .iter()
+        .filter(|change| is_visible_switch(change))
+        .enumerate()
+        .map(|(earlier, change)| {
+            let older = messages.partition_point(|m| m.created_at < change.created_at);
+            (older + earlier, change)
+        })
+        .collect()
+}
+
+fn model_change_row(ctx: &RenderCtx<'_>, change: &ModelChange) -> Element {
+    let tokens = ctx.tokens;
+    let text = switch_line(change, ctx.state.features.settings.models.as_ref());
+    Element::row(Role::Region)
+        .with_test_id(format!("inspector-model-change-{}", change.id))
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(6.0)
+                .px(14.0)
+                .align(Align::Center),
+        )
+        .child(Element::icon(IconKind::ArrowUpDown, tokens.text_muted, 11.0))
+        .child(flexible(wrapped(text, tokens.size_2xs, tokens.text_muted)))
+}
+
 fn is_raw_detail_row(row: &Row<'_>) -> bool {
     matches!(
         row,
-        Row::Live | Row::DetailError(_) | Row::DetailLoading | Row::Message(_) | Row::NoSteps
+        Row::Live
+            | Row::DetailError(_)
+            | Row::DetailLoading
+            | Row::Message(_)
+            | Row::ModelChange(_)
+            | Row::NoSteps
     )
 }
 
@@ -511,6 +563,7 @@ fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
         ),
         Row::DetailLoading => loading(ctx, "inspector-detail-loading", "Loading raw tool log"),
         Row::Message(message) => message_row(ctx, task, message),
+        Row::ModelChange(change) => model_change_row(ctx, change),
         Row::NoSteps => text_line(
             "No recorded steps for this thread yet.",
             tokens.size_xs,
@@ -1058,6 +1111,26 @@ fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) 
     let tokens = ctx.tokens;
     let worker = message.role == "assistant";
     let who = if worker { "THREAD WORKER" } else { "PROMPT" };
+    let model = worker
+        .then(|| {
+            let changes = ctx.state.task_model_changes(&task.id);
+            let model = model_at(changes, &message.created_at, &task.model);
+            format_task_model_label(model, ctx.state.features.settings.models.as_ref())
+        })
+        .filter(|model| !model.is_empty());
+    let mut heading = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+        .child(
+            label(who, tokens.size_2xs, FontWeight::SemiBold, tokens.text_muted)
+                .with_letter_spacing_em(0.03),
+        );
+    if let Some(model) = model {
+        let id = format!("inspector-message-model-{}", message.id);
+        heading = heading.child(
+            label(model, tokens.size_2xs, FontWeight::Regular, tokens.text_muted)
+                .with_test_id(id),
+        );
+    }
     let mut column = Element::column(Role::ListItem)
         .with_test_id(format!("inspector-message-{}", message.id))
         .with_label(if worker { "Thread worker" } else { "Prompt" })
@@ -1074,10 +1147,7 @@ fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) 
             tokens.bg_surface
         })
         .with_border(Border::new(1.0, tokens.border_subtle))
-        .child(
-            label(who, tokens.size_2xs, FontWeight::SemiBold, tokens.text_muted)
-                .with_letter_spacing_em(0.03),
-        )
+        .child(heading)
         .children(message.tool_calls.iter().map(|c| tool_row(ctx, c)));
     if !message.attachments.is_empty() {
         let images: Vec<roger_protocol::Attachment> = message

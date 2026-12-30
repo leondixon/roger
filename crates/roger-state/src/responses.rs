@@ -278,6 +278,14 @@ impl AppState {
                 upsert_by_id(known, reply.feedback, |feedback| &feedback.id);
                 self.receive_task(reply.task);
             }
+            TaskReply::SwitchModel(reply) => {
+                if let TaskCommand::SwitchModel { task_id, .. } = command {
+                    self.receive_task(reply.task);
+                    if let Some(change) = reply.change {
+                        self.record_model_change(task_id.clone(), change);
+                    }
+                }
+            }
             TaskReply::ListRoutingFeedback(reply) => {
                 self.features.settings.routing_feedback = reply.items;
             }

@@ -6,19 +6,20 @@ use super::checkout_queue::{
 };
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback::{self, Retarget};
+use super::model_changes;
 use super::nodes::ReattachedRun;
 use super::outcome_text::{compact_outcome_fallback, OUTCOME_FALLBACK_MAX_CHARS};
 use super::store::{self, HeldTurn, QueuedStart, UpdateOrchTaskParams};
 use super::subthreads;
 use super::vault_cards;
 use super::types::{
-    compact_single_line, ConflictResolution, LoopPhase, LoopStopReason, OrchEvent, OrchLoopState,
-    OrchTask, OrchTaskMessage, OrchTaskStatus,
+    compact_single_line, ConflictResolution, LoopPhase, LoopStopReason, ModelChangeCause,
+    OrchEvent, OrchLoopState, OrchTask, OrchTaskStatus,
 };
 use crate::db::Database;
 use crate::state::AppState;
 use crate::models::{
-    excluded_node_refusal, is_node_excluded, AppSettings, Attachment, ChatMessage, Project,
+    excluded_node_refusal, is_node_excluded, AppSettings, Attachment, Project,
     ToolCallRecord,
 };
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
@@ -367,30 +368,6 @@ pub fn resolve_task_workspace(state: &AppState, task: &OrchTask, settings: &AppS
         return PathBuf::from(cfg_dir);
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-}
-
-fn task_messages_to_chat_history(task: &OrchTask, messages: Vec<OrchTaskMessage>) -> Vec<ChatMessage> {
-    messages
-        .into_iter()
-        .map(|m| ChatMessage {
-            id: m.id,
-            chat_id: m.task_id,
-            role: m.role.clone(),
-            content: m.content,
-            model: if m.role == "assistant" {
-                Some(task.model.clone())
-            } else {
-                None
-            },
-            attachments: m.attachments,
-            thoughts: m.thoughts,
-            tool_calls: m.tool_calls,
-            plan: Vec::new(),
-            context_items: Vec::new(),
-            hidden: false,
-            created_at: m.created_at,
-        })
-        .collect()
 }
 
 fn upsert_tool_call(list: &mut Vec<ToolCallRecord>, incoming: ToolCallRecord) {
@@ -1121,12 +1098,22 @@ fn turn_context_block(state: &AppState, task: &OrchTask) -> String {
         Ok(None) => {}
         Err(e) => eprintln!("[orchestrator] no inherited sources context for {}: {e}", task.id),
     }
+    let handover = store::list_task_messages(&state.db, &task.id)
+        .and_then(|messages| model_changes::handover_block(state, task, &messages));
+    match handover {
+        Ok(Some(block)) => {
+            context_block.push_str("\n\n");
+            context_block.push_str(&block);
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("[orchestrator] cannot hand {} over: {e}", task.id),
+    }
     context_block
 }
 
 async fn retarget_thread(state: &AppState, task_id: &str) -> Option<Retarget> {
-    let task = store::get_task(&state.db, task_id).ok().flatten()?;
-    let target = fallback::thread_target(&state.db, &task);
+    let before = store::get_task(&state.db, task_id).ok().flatten()?;
+    let target = fallback::thread_target(&state.db, &before);
     let (preferred_agent_id, preferred_model) = target.preferred?;
     let updated = store::update_task(
         &state.db,
@@ -1146,7 +1133,11 @@ async fn retarget_thread(state: &AppState, task_id: &str) -> Option<Retarget> {
             return None;
         }
     };
-    state.acp_manager.evict_chat_sessions(task_id).await;
+    if let Err(e) =
+        model_changes::follow(state, &before, &task, ModelChangeCause::ProviderLimit).await
+    {
+        eprintln!("[orchestrator] cannot record the stand-in model of {task_id}: {e}");
+    }
     state
         .orchestrator
         .publish_event(state, OrchEvent::TaskUpdated { task: task.clone() });
@@ -1246,12 +1237,13 @@ async fn start_turn(
         return Err(format!("Task '{task_id}' is already running"));
     }
     subthreads::detach_if_over(&state.db, &existing)?;
+    let existing = model_changes::apply_pending(&state, existing).await?;
     let queued_before = store::queued_start(&state.db, &task_id)?;
     let held_before = queued_before.as_ref().and_then(|start| start.held);
     let releases_held_turn = held_before.is_some()
         && attachments.is_empty()
         && effective_prompt == super::task_lifecycle::DEFAULT_RESUME_PROMPT;
-    let attachments = match queued_before {
+    let attachments: Vec<Attachment> = match queued_before {
         Some(queued) => queued.attachments.into_iter().chain(attachments).collect(),
         None => attachments,
     };
@@ -1260,6 +1252,15 @@ async fn start_turn(
         Some(held) => format!("{held}\n\n{effective_prompt}"),
         None => effective_prompt,
     };
+    if let Some(problem) = model_changes::pinned_problem(&state, &existing).await? {
+        return model_changes::hold(
+            &state,
+            &task_id,
+            &effective_prompt,
+            attachments,
+            &problem.message,
+        );
+    }
 
     // Reopening a closed thread must not take its item back from the thread that has it now.
     if let Some(ref key) = existing.work_key {
@@ -1383,9 +1384,11 @@ async fn start_turn(
     if !releases_held_turn {
         state.orchestrator.clear_queued_merge_state(&task_id).await;
     }
-    if target.agent_id != current.agent_id {
-        state.acp_manager.evict_chat_sessions(&task_id).await;
-    }
+    let change_cause = if target.preferred.is_some() {
+        ModelChangeCause::ProviderLimit
+    } else {
+        ModelChangeCause::LimitCleared
+    };
     let (preferred_agent_id, preferred_model) = target.preferred.unzip();
     let next_loop_state = if current.loop_config.as_ref().is_some_and(|c| c.is_active()) {
         match current.loop_state.clone() {
@@ -1444,6 +1447,10 @@ async fn start_turn(
             return Err(err);
         }
     };
+    if let Err(err) = model_changes::follow(&state, &current, &task, change_cause).await {
+        state.orchestrator.finish_active_task(&task_id, &run_id).await;
+        return Err(err);
+    }
 
     if supersede_pending_decisions {
         if let Err(err) = subthreads::resolve_pending_results_for_change_request(
@@ -1683,7 +1690,12 @@ fn spawn_turn_pipeline(
             .as_ref()
             .map_or_else(|| run_id.clone(), |run| run.run_id.clone());
         let messages = store::list_task_messages(&state.db, &task.id).unwrap_or_default();
-        let history = task_messages_to_chat_history(&task, messages);
+        let sent_message = messages.last().filter(|m| m.role == "user").cloned();
+        let model_changes = model_changes::list(&state.db, &task.id).unwrap_or_else(|e| {
+            eprintln!("[orchestrator] cannot read the model changes of {}: {e}", task.id);
+            Vec::new()
+        });
+        let history = model_changes::to_chat_history(&task, &model_changes, messages);
         let mut settings = state.db.get_settings().unwrap_or_default();
         if super::turbo::is_unattended(&state.db, &task) {
             settings.skip_permission_prompts();
@@ -2152,6 +2164,26 @@ fn spawn_turn_pipeline(
                     state.compute.notify_change();
                 }
                 return;
+            }
+            let signed_out = !has_assistant_payload
+                && model_changes::is_signed_out_error(&state, &task.agent_id, &err)
+                && model_changes::is_pinned(&state.db, &task.id).unwrap_or(false);
+            if let Some(message) = sent_message.filter(|_| signed_out) {
+                let held = fallback::mark_signed_out(&state.db, &task.agent_id)
+                    .and_then(|()| {
+                        model_changes::hold(
+                            &state,
+                            &task.id,
+                            &message.content,
+                            message.attachments,
+                            &err,
+                        )
+                    })
+                    .and_then(|_| store::delete_task_message(&state.db, &message.id));
+                match held {
+                    Ok(()) => return,
+                    Err(e) => eprintln!("[orchestrator] cannot hold {}: {e}", task.id),
+                }
             }
             if super::nodes::is_worker_awaited_error(&err) {
                 if let (Some(current), Some(node_id)) = (current.as_ref(), task.node_id.as_deref()) {

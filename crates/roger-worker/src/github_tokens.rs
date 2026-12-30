@@ -18,11 +18,10 @@ pub fn secret_key_for_owner(owner: &str) -> String {
     format!("{GITHUB_SECRET_PREFIX}{}", normalize_owner(owner))
 }
 
-pub fn collect_worker_git_credentials(data_dir: &Path) -> BTreeMap<String, String> {
-    let store = SecretStore::open(data_dir);
-    let Ok(raw) = store.export_prefix(GITHUB_SECRET_PREFIX) else {
-        return BTreeMap::new();
-    };
+pub fn collect_worker_git_credentials(
+    data_dir: &Path,
+) -> Result<BTreeMap<String, String>, String> {
+    let raw = SecretStore::open(data_dir).export_prefix(GITHUB_SECRET_PREFIX)?;
     let mut out = BTreeMap::new();
     for (key, token) in raw {
         let Some(owner) = key.strip_prefix(GITHUB_SECRET_PREFIX) else {
@@ -33,7 +32,7 @@ pub fn collect_worker_git_credentials(data_dir: &Path) -> BTreeMap<String, Strin
             out.insert(owner, token);
         }
     }
-    out
+    Ok(out)
 }
 
 pub fn replace_worker_git_credentials(
@@ -224,7 +223,7 @@ mod tests {
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].owner, "AcmeOrg");
 
-        let creds = collect_worker_git_credentials(&dir);
+        let creds = collect_worker_git_credentials(&dir).unwrap();
         assert_eq!(creds.len(), 1);
         assert_eq!(creds.get("acmeorg").map(String::as_str), Some(raw_token));
 
@@ -244,7 +243,7 @@ mod tests {
         };
         let after_replace = save_token(&db, &secrets, updated_view, updated_token).unwrap();
         assert_eq!(after_replace.len(), 1);
-        let creds_after = collect_worker_git_credentials(&dir);
+        let creds_after = collect_worker_git_credentials(&dir).unwrap();
         assert_eq!(
             creds_after.get("acmeorg").map(String::as_str),
             Some(updated_token)
@@ -252,7 +251,7 @@ mod tests {
 
         let after_remove = remove_token(&db, &secrets, "ACMEORG").unwrap();
         assert!(after_remove.is_empty());
-        assert!(collect_worker_git_credentials(&dir).is_empty());
+        assert!(collect_worker_git_credentials(&dir).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }
