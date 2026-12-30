@@ -222,7 +222,12 @@ fn steps_load_when_opened_and_show_live_and_recorded_work() {
     app.set_viewport(Size::new(390.0, 844.0));
     run(
         &mut app,
-        json!([{ "op": "assert_node", "test_id": "thread-dismiss" }]),
+        json!([
+            { "op": "click", "test_id": "compact-tab-cards" },
+            { "op": "assert_node", "test_id": "card-live-status" },
+            { "op": "assert_node", "test_id": "card-message-m1" },
+            { "op": "assert_node", "test_id": "thread-dismiss" }
+        ]),
     );
     shot(&mut app, "card-steps-phone");
     app.set_viewport(Size::new(1440.0, 900.0));
@@ -260,6 +265,7 @@ fn a_loop_is_stopped_and_a_merge_is_shipped_or_called_off_from_the_card() {
     let mut app = opened(OrchTask {
         status: OrchTaskStatus::Testing,
         merge_queued: true,
+        worktree_path: Some("/tmp/till".into()),
         ..working()
     });
     click(&mut app, "card-ship-now");

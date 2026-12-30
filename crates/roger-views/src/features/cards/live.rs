@@ -1,5 +1,6 @@
 use super::shell::prose;
 use super::thread::status_ink;
+use crate::features::dock::live_spinner;
 use crate::features::widgets::text_line;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -14,10 +15,11 @@ pub(super) fn status_line(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Elemen
     let tokens = ctx.tokens;
     let status = ctx.state.live_status(task)?;
     let text = strip_status_refs(&status.text).into_owned();
-    let icon = if status.working {
-        IconKind::Loader2
+    let ink = status_ink(ctx, status.tone);
+    let mark = if status.working {
+        live_spinner(ctx, 12.0, ink)
     } else {
-        IconKind::Clock
+        Element::icon(IconKind::Clock, ink, 13.0)
     };
     let mut words = prose(text.clone(), 13.0, FontWeight::Medium, tokens.text_primary)
         .max_lines(2)
@@ -47,7 +49,7 @@ pub(super) fn status_line(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Elemen
                             .padding(Edges::new(3.0, 0.0, 0.0, 0.0))
                             .shrink(0.0),
                     )
-                    .child(Element::icon(icon, status_ink(ctx, status.tone), 13.0)),
+                    .child(mark),
             )
             .child(words),
     )

@@ -235,8 +235,7 @@ pub fn robot_tick(ctx: &RenderCtx<'_>) -> u32 {
     }
 }
 
-fn dock_spinner(ctx: &RenderCtx<'_>, size: f32) -> Element {
-    let color = ctx.tokens.text_primary.with_alpha(0.75);
+pub(crate) fn live_spinner(ctx: &RenderCtx<'_>, size: f32, color: Color) -> Element {
     let center = size * 0.5;
     let radius = (size - 1.0) * 0.5;
     let speed = if ctx.ui.motion.reduced {
@@ -307,7 +306,7 @@ fn indicator(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -
         ));
     }
     if live || working {
-        return slot(dock_spinner(dock.ctx, 10.0));
+        return slot(live_spinner(dock.ctx, 10.0, tokens.text_primary.with_alpha(0.75)));
     }
     slot(super::dot(match task.status {
         OrchTaskStatus::ReadyToShip => tokens.warning,

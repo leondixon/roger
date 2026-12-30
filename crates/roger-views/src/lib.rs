@@ -401,12 +401,16 @@ mod tests {
         for id in [
             "active-deck-card",
             "deck-dismiss",
-            "review-activity",
+            "review-title",
             "task-merge-otask_fruit_1",
         ] {
             let node = review_frame.ui_tree.find_by_test_id(id).unwrap();
             assert_in_viewport(node.bounds, viewport, id);
         }
+        assert!(review_frame
+            .ui_tree
+            .find_by_test_id("card-steps-toggle-otask_fruit_1")
+            .is_some());
         assert_eq!(
             review_frame.action_for_test_id("task-merge-otask_fruit_1"),
             Some(&UiAction::MergeTask("otask_fruit_1".to_string()))
