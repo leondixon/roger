@@ -11,6 +11,7 @@ use super::sleep::stop_thread_processes;
 use super::store::{self, UpdateOrchTaskParams};
 use super::task_lifecycle::spawn_background_repo_reindex;
 use super::types::{AfterResolve, ConflictResolution, OrchEvent, OrchTask, OrchTaskStatus};
+use super::worktree_gc;
 use crate::state::AppState;
 use crate::models::GitDiffResponse;
 use crate::workspace::git_diff::{
@@ -420,10 +421,14 @@ pub(super) async fn clear_queued_merge_and_emit_blocked(
 pub(super) async fn finalize_merged_task(
     state: &AppState,
     task: &OrchTask,
-    merge_res: MergeWorktreeResult,
+    mut merge_res: MergeWorktreeResult,
+    worktree: &FsPath,
     emit_merge_completed: bool,
     preserve_updated_at: bool,
-) -> OrchTask {
+) -> (OrchTask, MergeWorktreeResult) {
+    let recorded_worktree = worktree
+        .is_dir()
+        .then(|| worktree.to_string_lossy().to_string());
     state.orchestrator.clear_queued_merge_state(&task.id).await;
     stop_thread_processes(state, &task.id).await;
     let _ = state.acp_manager.evict_chat_sessions(&task.id).await;
@@ -455,7 +460,7 @@ pub(super) async fn finalize_merged_task(
             current_activity: Some(None),
             error: Some(None),
             base_branch: updated_base,
-            worktree_path: Some(None),
+            worktree_path: Some(recorded_worktree.clone()),
             merge_queued: Some(false),
             merge_queued_strategy: Some(None),
             merge_in_progress: Some(false),
@@ -475,7 +480,7 @@ pub(super) async fn finalize_merged_task(
         t.status = OrchTaskStatus::Completed;
         t.current_activity = None;
         t.error = None;
-        t.worktree_path = None;
+        t.worktree_path = recorded_worktree;
         t.merge_queued = false;
         t.merge_queued_strategy = None;
         t.merge_in_progress = false;
@@ -496,16 +501,6 @@ pub(super) async fn finalize_merged_task(
     } else {
         task.branch.clone()
     };
-    if emit_merge_completed {
-        state.orchestrator.publish_event(
-            state,
-            OrchEvent::TaskMergeCompleted {
-                task_id: updated.id.clone(),
-                title: updated.title.clone(),
-                merge: merge_res,
-            },
-        );
-    }
     spawn_background_repo_reindex(state, updated.project_id.as_deref());
     if pushed_to_origin {
         if let Some(repo_dir) = resolve_task_primary_repo_dir(state, task) {
@@ -534,21 +529,50 @@ pub(super) async fn finalize_merged_task(
             });
         }
     }
-    if let (Some(node_id), Some(project_id), Some(branch)) = (
-        task.node_id.clone(),
-        task.project_id.clone(),
-        task.branch.clone(),
-    ) {
-        let workers = state.workers.clone();
-        tokio::spawn(async move {
-            let _ = workers
-                .cleanup_remote_worktree(&node_id, &project_id, &branch)
-                .await;
-        });
-    }
     crate::auto_fix::on_task_merged(state, &updated, &merged_base_branch).await;
     blockers::settle(state, &updated.id);
-    updated
+
+    let kept = remove_merged_worktrees(state, &updated, worktree).await;
+    if let Some(reason) = &kept {
+        eprintln!("[orchestrator] worktree of merged {} kept: {reason}", updated.id);
+    }
+    merge_res.cleaned_worktree = kept.is_none();
+    merge_res.worktree_kept = kept;
+    let updated = store::get_task(&state.db, &updated.id)
+        .ok()
+        .flatten()
+        .unwrap_or(updated);
+    if emit_merge_completed {
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::TaskMergeCompleted {
+                task_id: updated.id.clone(),
+                title: updated.title.clone(),
+                merge: merge_res.clone(),
+            },
+        );
+    }
+    (updated, merge_res)
+}
+
+async fn remove_merged_worktrees(
+    state: &AppState,
+    task: &OrchTask,
+    worktree: &FsPath,
+) -> Option<String> {
+    let here = match resolve_task_primary_repo_dir(state, task) {
+        Some(repo) => worktree_gc::remove_after_merge(state, task, &repo, worktree).await,
+        None => Err("primary repository not found".to_string()),
+    };
+    let on_worker = match (&task.node_id, &task.project_id, &task.branch) {
+        (Some(node_id), Some(project_id), Some(branch)) => state
+            .workers
+            .cleanup_merged_remote_worktree(node_id, project_id, branch)
+            .await
+            .map_err(|e| format!("on the worker, {e}")),
+        _ => Ok(()),
+    };
+    here.err().or(on_worker.err())
 }
 
 
@@ -701,8 +725,9 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
         };
 
         if let Some(info) = landed_info {
-            let cleaned = if let Some(ref wt_path) = fresh_wt {
-                git_diff::remove_git_worktree(
+            let cleaned = if let Some(wt_path) = &fresh_wt {
+                git_diff::is_half_deleted_worktree(wt_path).await
+                    && git_diff::remove_git_worktree(
                     &info.repo_root,
                     &state.db.worktrees_dir,
                     wt_path,
@@ -748,6 +773,7 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                 merge_commit: Some(info.merge_commit),
                 auto_committed: false,
                 cleaned_worktree: cleaned,
+                worktree_kept: None,
                 strategy_used: None,
                 stashed_primary: false,
                 stash_restored: false,
@@ -763,7 +789,8 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
             drop(merge_guard);
             let preserve_updated_at =
                 !fresh.merge_in_progress && fresh.status == OrchTaskStatus::Completed;
-            finalize_merged_task(&state, &fresh, res, false, preserve_updated_at).await;
+            let worktree = fresh_wt.unwrap_or_default();
+            finalize_merged_task(&state, &fresh, res, &worktree, false, preserve_updated_at).await;
             reconciled += 1;
         } else if fresh.merge_in_progress {
             // If `merge_in_progress` was set and the worktree directory was already removed
@@ -787,6 +814,7 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                     merge_commit: None,
                     auto_committed: false,
                     cleaned_worktree: true,
+                    worktree_kept: None,
                     strategy_used: None,
                     stashed_primary: false,
                     stash_restored: false,
@@ -800,7 +828,7 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                 };
                 state.orchestrator.release_active_merge(&fresh.id).await;
                 drop(merge_guard);
-                finalize_merged_task(&state, &fresh, res, false, false).await;
+                finalize_merged_task(&state, &fresh, res, FsPath::new(""), false, false).await;
                 reconciled += 1;
             } else {
                 // Backend stopped before git merge landed — reset flag so the user can safely retry.
@@ -1088,7 +1116,7 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
         Ok(res) => {
             state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
-            finalize_merged_task(state, &task, res, true, false).await;
+            finalize_merged_task(state, &task, res, &merge_wt_path, true, false).await;
         }
         Err(MergeWorktreeError::Conflict { message, blocker }) => {
             state.orchestrator.release_active_merge(&task.id).await;

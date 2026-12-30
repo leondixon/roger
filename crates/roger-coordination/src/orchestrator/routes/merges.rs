@@ -308,9 +308,10 @@ async fn merge_now(
             Ok(res) => {
                 bg_state.orchestrator.release_active_merge(&bg_id).await;
                 drop(merge_guard);
-                let updated =
-                    finalize_merged_task(&bg_state, &task_merging, res.clone(), true, false).await;
-                let _ = done_tx.send(Ok((updated, res)));
+                let finished =
+                    finalize_merged_task(&bg_state, &task_merging, res, &merge_wt_path, true, false)
+                        .await;
+                let _ = done_tx.send(Ok(finished));
             }
             Err(err) => {
                 let (message, blocker) = match &err {
@@ -886,7 +887,6 @@ pub(in crate::orchestrator) async fn api_merge_task(
         .is_none_or(|s| s.is_empty());
     let is_retry_push = merge_body.strategy == MergeTaskStrategy::RetryPush
         || (merge_body.strategy == MergeTaskStrategy::Default
-            && worktree_empty
             && task.merged_at.is_some()
             && task
                 .merge_push_error
@@ -982,7 +982,8 @@ pub(in crate::orchestrator) async fn api_merge_task(
                         source_branch,
                         merge_commit: None,
                         auto_committed: false,
-                        cleaned_worktree: true,
+                        cleaned_worktree: worktree_empty,
+                        worktree_kept: None,
                         strategy_used: Some("retry_push".to_string()),
                         stashed_primary: false,
                         stash_restored: false,
@@ -1061,7 +1062,8 @@ pub(in crate::orchestrator) async fn api_merge_task(
                         source_branch,
                         merge_commit: None,
                         auto_committed: false,
-                        cleaned_worktree: true,
+                        cleaned_worktree: worktree_empty,
+                        worktree_kept: None,
                         strategy_used: Some("retry_push".to_string()),
                         stashed_primary: false,
                         stash_restored: false,
@@ -1101,7 +1103,6 @@ pub(in crate::orchestrator) async fn api_merge_task(
     }
 
     if task.merged_at.is_some()
-        && worktree_empty
         && task
             .merge_push_error
             .as_deref()
@@ -1121,7 +1122,8 @@ pub(in crate::orchestrator) async fn api_merge_task(
                 source_branch,
                 merge_commit: None,
                 auto_committed: false,
-                cleaned_worktree: true,
+                cleaned_worktree: worktree_empty,
+                worktree_kept: None,
                 strategy_used: None,
                 stashed_primary: false,
                 stash_restored: false,

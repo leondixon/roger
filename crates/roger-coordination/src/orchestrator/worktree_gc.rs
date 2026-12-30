@@ -1,10 +1,13 @@
+use super::checkout_queue::{resolve_task_repo_default_branch, resolve_task_repo_path};
 use super::media_snapshot;
 use super::store::{self, UpdateOrchTaskParams};
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
 use crate::db::Database;
 use crate::state::AppState;
 use crate::models::Project;
-use crate::workspace::git_diff::{self, is_thread_branch, run_git_with_timeout};
+use crate::workspace::git_diff::{
+    self, is_thread_branch, run_git_with_timeout, TRASH_WORKTREES_DIR,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -107,7 +110,7 @@ pub fn find_orphan_worktrees(db: &Database) -> Result<OrphanWorktreeReport, Stri
                 continue;
             }
             let project_dir = project_entry.file_name().to_string_lossy().to_string();
-            if project_dir == crate::worker::server::READONLY_WORKTREES_DIR {
+            if is_reserved_dir(&project_dir) {
                 continue;
             }
             if project_path.join(".git").exists() {
@@ -149,6 +152,7 @@ pub fn find_orphan_worktrees(db: &Database) -> Result<OrphanWorktreeReport, Stri
 
 pub fn spawn_sweeper(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        git_diff::empty_worktree_trash(&state.db.worktrees_dir).await;
         tokio::time::sleep(STARTUP_DELAY).await;
         loop {
             match sweep(&state, SystemTime::now()).await {
@@ -161,8 +165,8 @@ pub fn spawn_sweeper(state: AppState) -> tokio::task::JoinHandle<()> {
 }
 
 #[derive(Default)]
-struct SweepReport {
-    removed: Vec<String>,
+pub(super) struct SweepReport {
+    pub(super) removed: Vec<String>,
     failed: Vec<String>,
     kept: Vec<KeptWorktree>,
 }
@@ -194,8 +198,9 @@ enum Skip {
     Failed(String),
 }
 
-async fn sweep(state: &AppState, now: SystemTime) -> Result<SweepReport, String> {
+pub(super) async fn sweep(state: &AppState, now: SystemTime) -> Result<SweepReport, String> {
     let mut report = SweepReport::default();
+    git_diff::empty_worktree_trash(&state.db.worktrees_dir).await;
     for worktree in managed_worktrees(&state.db.worktrees_dir)? {
         let path = worktree.to_string_lossy().to_string();
         match sweep_one(state, &worktree, now).await {
@@ -268,7 +273,8 @@ fn managed_worktrees(root: &Path) -> Result<Vec<PathBuf>, String> {
     for project in folders(root)? {
         if project
             .file_name()
-            .is_some_and(|n| n == crate::worker::server::READONLY_WORKTREES_DIR)
+            .and_then(|n| n.to_str())
+            .is_some_and(is_reserved_dir)
         {
             continue;
         }
@@ -280,8 +286,91 @@ fn managed_worktrees(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(worktrees)
 }
 
+fn is_reserved_dir(name: &str) -> bool {
+    name == crate::worker::server::READONLY_WORKTREES_DIR || name == TRASH_WORKTREES_DIR
+}
+
 fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+pub(super) async fn remove_after_merge(
+    state: &AppState,
+    task: &OrchTask,
+    repo: &Path,
+    worktree: &Path,
+) -> Result<(), String> {
+    if !worktree.is_dir() {
+        return delete_merged_branch(state, task, repo).await;
+    }
+    let worktree = as_managed_path(&state.db.worktrees_dir, worktree);
+    let mut claimed = Vec::new();
+    let result = remove_claimed(
+        state,
+        &worktree,
+        SystemTime::now(),
+        std::slice::from_ref(task),
+        &mut claimed,
+    )
+    .await;
+    for id in claimed {
+        state.orchestrator.release_active_merge(&id).await;
+    }
+    result.map_err(|skip| match skip {
+        Skip::Kept(reason) => reason.to_string(),
+        Skip::Failed(e) => e,
+    })
+}
+
+/// why: git reports resolved paths, while the worktrees folder may be reached through a symlink.
+fn as_managed_path(root: &Path, worktree: &Path) -> PathBuf {
+    match (std::fs::canonicalize(root), std::fs::canonicalize(worktree)) {
+        (Ok(real_root), Ok(real)) => real
+            .strip_prefix(&real_root)
+            .map(|inside| root.join(inside))
+            .unwrap_or_else(|_| worktree.to_path_buf()),
+        _ => worktree.to_path_buf(),
+    }
+}
+
+async fn delete_merged_branch(
+    state: &AppState,
+    task: &OrchTask,
+    repo: &Path,
+) -> Result<(), String> {
+    let Some(branch) = task.branch.as_deref().filter(|b| is_thread_branch(b)) else {
+        return Ok(());
+    };
+    let Some(tip) = resolve_branch(repo, branch).await else {
+        return Ok(());
+    };
+    let Some((_, bases)) = resolve_base(repo, task.base_branch.as_deref()).await else {
+        return Ok(());
+    };
+    let tasks = store::list_tasks_here(&state.db)?;
+    if is_base_of_open_thread(branch, &tasks) || !is_contained(repo, &tip, &bases, false).await {
+        return Ok(());
+    }
+    git_diff::remove_git_worktree(repo, &state.db.worktrees_dir, Path::new(""), Some(branch)).await
+}
+
+fn is_base_of_open_thread(branch: &str, tasks: &[OrchTask]) -> bool {
+    tasks
+        .iter()
+        .any(|t| !is_finished(t) && t.base_branch.as_deref() == Some(branch))
+}
+
+async fn is_contained(repo: &Path, tip: &str, bases: &[String], accept_squash: bool) -> bool {
+    for base in bases {
+        if git_answer(repo, &["merge-base", "--is-ancestor", tip, base])
+            .await
+            .is_some()
+            || (accept_squash && git_diff::branch_changes_already_in_base(repo, base, tip).await)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 async fn sweep_one(state: &AppState, worktree: &Path, now: SystemTime) -> Result<(), Skip> {
@@ -524,7 +613,7 @@ fn can_get_worktree_back(
         Some(id) => projects.iter().any(|p| {
             p.id == id
                 && (p.default_use_worktree || task.merged_at.is_some())
-                && is_in_repo(&p.path)
+                && is_in_repo(resolve_task_repo_path(p, task.repo_id.as_deref()))
         }),
         None => is_in_repo(working_dir),
     }
@@ -703,7 +792,7 @@ async fn resolve_branch(repo: &Path, name: &str) -> Option<String> {
     None
 }
 
-async fn resolve_base(repo: &Path, wanted: Option<&str>) -> Option<(String, String)> {
+async fn resolve_base(repo: &Path, wanted: Option<&str>) -> Option<(String, Vec<String>)> {
     let candidates = match wanted {
         Some(name) => vec![name.to_string()],
         None => git_answer(
@@ -721,8 +810,10 @@ async fn resolve_base(repo: &Path, wanted: Option<&str>) -> Option<(String, Stri
         .collect(),
     };
     for name in candidates {
-        if let Some(commit) = resolve_branch(repo, &name).await {
-            return Some((name, commit));
+        let mut commits: Vec<String> = resolve_branch(repo, &name).await.into_iter().collect();
+        commits.extend(resolve_branch(repo, &format!("origin/{name}")).await);
+        if !commits.is_empty() {
+            return Some((name, commits));
         }
     }
     None
@@ -772,34 +863,28 @@ async fn merged_branch(
                     projects
                         .iter()
                         .find(|p| task.project_id.as_deref() == Some(p.id.as_str()))
-                        .and_then(|p| p.default_branch.as_deref())
+                        .and_then(|p| resolve_task_repo_default_branch(p, task.repo_id.as_deref()))
                 })
             })
             .collect()
     };
     for wanted in wanted {
         let wanted = wanted.map(str::trim).filter(|name| !name.is_empty());
-        let (name, base) = resolve_base(repo, wanted)
+        let (name, bases) = resolve_base(repo, wanted)
             .await
             .ok_or("base branch not found")?;
         if branches.contains(&name) && is_thread_branch(&name) {
             return Err("base branch is its own branch");
         }
         for tip in &tips {
-            if git_answer(repo, &["merge-base", "--is-ancestor", tip, &base])
-                .await
-                .is_none()
-            {
+            if !is_contained(repo, tip, &bases, !owners.is_empty()).await {
                 return Err("unmerged commits");
             }
         }
     }
 
     Ok(branches.into_iter().find(|branch| {
-        is_thread_branch(branch)
-            && !tasks
-                .iter()
-                .any(|t| !is_finished(t) && t.base_branch.as_ref() == Some(branch))
+        is_thread_branch(branch) && !is_base_of_open_thread(branch, tasks)
     }))
 }
 
@@ -1292,15 +1377,90 @@ mod tests {
         assert!(dirty.is_dir());
     }
 
+    #[tokio::test]
+    async fn a_closed_thread_squash_merged_elsewhere_goes_even_before_main_is_pulled() {
+        let f = Fixture::new().await;
+        let (worktree, _) = f.finished("squashed").await;
+        commit(&worktree, "one.txt").await;
+        commit(&worktree, "two.txt").await;
+        let (partly, _) = f.finished("partly").await;
+        commit(&partly, "one.txt").await;
+        commit(&partly, "never-merged.txt").await;
+        run(&f.repo, &["checkout", "-qb", "pr"]).await;
+        std::fs::write(f.repo.join("one.txt"), "one.txt").unwrap();
+        commit(&f.repo, "two.txt").await;
+        run(&f.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]).await;
+        run(&f.repo, &["checkout", "-q", "main"]).await;
+
+        let report = sweep(&f.state, SystemTime::now()).await.unwrap();
+
+        assert_eq!(report.removed, [worktree.to_string_lossy().to_string()]);
+        assert_eq!(reason_for(&report.kept, &partly), "unmerged commits");
+        assert!(partly.join("never-merged.txt").is_file());
+    }
+
+    #[tokio::test]
+    async fn the_branch_stays_while_an_open_thread_builds_on_it_and_leftover_trash_goes() {
+        let f = Fixture::new().await;
+        let (worktree, task) = f.finished("lower").await;
+        let branch = task.branch.clone().unwrap();
+        let upper = f.worktree("upper").await;
+        let open = f.task(&upper, OrchTaskStatus::Paused).await;
+        store::update_task(
+            &f.state.db,
+            &open.id,
+            UpdateOrchTaskParams {
+                base_branch: Some(Some(branch.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let trashed = f
+            .state
+            .db
+            .worktrees_dir
+            .join(TRASH_WORKTREES_DIR)
+            .join("interrupted/target");
+        std::fs::create_dir_all(&trashed).unwrap();
+
+        let report = sweep(&f.state, SystemTime::now()).await.unwrap();
+
+        assert_eq!(report.removed, [worktree.to_string_lossy().to_string()]);
+        assert_ne!(run(&f.repo, &["branch", "--list", &branch]).await, "");
+        assert!(upper.is_dir());
+        assert!(!trashed.exists());
+    }
+
+    #[tokio::test]
+    async fn the_primary_checkout_is_never_removed() {
+        let f = Fixture::new().await;
+        let inside = f.state.db.worktrees_dir.join("repo/primary");
+        std::fs::create_dir_all(&inside).unwrap();
+        run(&inside, &["init", "-q", "-b", "main"]).await;
+        for checkout in [&f.repo, &inside] {
+            let task = f.task(&f.worktree("any").await, OrchTaskStatus::Completed).await;
+            assert!(remove_after_merge(&f.state, &task, &f.repo, checkout)
+                .await
+                .is_err());
+            assert!(git_diff::remove_git_worktree(
+                &f.repo,
+                &f.state.db.worktrees_dir,
+                checkout,
+                None
+            )
+            .await
+            .is_err());
+            assert!(checkout.join(".git").is_dir());
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_folder_that_cannot_be_removed_is_reported_and_stays_recorded() {
         use std::os::unix::fs::PermissionsExt;
         let f = Fixture::new().await;
         let (worktree, task) = f.finished("stuck").await;
-        let stuck = worktree.join("ignored/stuck");
-        std::fs::create_dir_all(&stuck).unwrap();
-        std::fs::write(stuck.join("file"), "x").unwrap();
+        let stuck = worktree.parent().unwrap().to_path_buf();
         std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
 
         let report = sweep(&f.state, SystemTime::now()).await.unwrap();
@@ -1308,8 +1468,12 @@ mod tests {
 
         assert_eq!(report.removed, Vec::<String>::new());
         assert_eq!(report.failed.len(), 1);
-        assert!(worktree.is_dir());
+        assert!(worktree.join("README.md").is_file());
         assert!(f.reload(&task).worktree_path.is_some());
+
+        let report = sweep(&f.state, SystemTime::now()).await.unwrap();
+        assert_eq!(report.removed.len(), 1);
+        assert_eq!(f.reload(&task).worktree_path, None);
     }
 
     #[tokio::test]

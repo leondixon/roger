@@ -426,7 +426,6 @@ impl AppState {
                 let failed_push = push_error.is_some();
                 self.edit_task(&task_id, |task| {
                     task.status = OrchTaskStatus::Completed;
-                    task.worktree_path = None;
                     task.merge_queued = false;
                     task.merge_queued_strategy = None;
                     task.merge_in_progress = false;

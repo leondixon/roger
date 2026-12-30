@@ -266,6 +266,11 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+enum ObsoleteWorktree {
+    Merged,
+    Discard,
+}
+
 enum PendingRpc {
     Diff(oneshot::Sender<Result<GitDiffResponse, String>>),
     File(oneshot::Sender<Result<String, String>>),
@@ -1966,8 +1971,10 @@ impl WorkerNodeManager {
         }
 
         for task_id in report.worktrees {
-            if self.is_worktree_obsolete(state, node_id, &task_id) {
-                catch_up.remove_worktrees.push(task_id);
+            match self.obsolete_worktree(state, node_id, &task_id) {
+                Some(ObsoleteWorktree::Merged) => catch_up.remove_if_exported.push(task_id),
+                Some(ObsoleteWorktree::Discard) => catch_up.remove_worktrees.push(task_id),
+                None => {}
             }
         }
         if let Err(e) = self
@@ -2014,28 +2021,35 @@ impl WorkerNodeManager {
         self.publish_views(state);
     }
 
-    fn is_worktree_obsolete(&self, state: &AppState, node_id: &str, task_id: &str) -> bool {
+    fn obsolete_worktree(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        task_id: &str,
+    ) -> Option<ObsoleteWorktree> {
         let awaited = store::awaited_run_for_task(&state.db, task_id);
         if !matches!(awaited, Ok(None)) {
-            return false;
+            return None;
         }
-        match store::get_task(&state.db, task_id) {
-            Ok(None) => true,
-            Ok(Some(task)) => {
-                let has_project = task
-                    .project_id
-                    .as_deref()
-                    .is_some_and(|id| !id.trim().is_empty());
-                // why: without a project, the worker's folder is the only copy of the thread's files.
-                task.status == OrchTaskStatus::Cancelled
-                    || task.node_id.is_none()
-                    || (has_project
-                        && (task.status == OrchTaskStatus::Completed
-                            || task.merged_at.is_some()
-                            || task.node_id.as_deref() != Some(node_id)))
-            }
-            Err(_) => false,
+        let task = match store::get_task(&state.db, task_id) {
+            Ok(Some(task)) => task,
+            Ok(None) => return Some(ObsoleteWorktree::Discard),
+            Err(_) => return None,
+        };
+        let has_project = task
+            .project_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty());
+        let here = task.node_id.as_deref() == Some(node_id);
+        let cancelled = task.status == OrchTaskStatus::Cancelled;
+        if has_project && here && !cancelled && task.merged_at.is_some() {
+            return Some(ObsoleteWorktree::Merged);
         }
+        // why: without a project, the worker's folder is the only copy of the thread's files.
+        let discard = cancelled
+            || task.node_id.is_none()
+            || (has_project && (task.status == OrchTaskStatus::Completed || !here));
+        discard.then_some(ObsoleteWorktree::Discard)
     }
 
     /// why: a live turn settles the thread as usual, so a waiting run is registered as one again.
@@ -4819,6 +4833,27 @@ impl WorkerNodeManager {
         project_id: &str,
         branch: &str,
     ) -> Result<(), String> {
+        self.send_worktree_cleanup(node_id, project_id, branch, false)
+            .await
+    }
+
+    pub async fn cleanup_merged_remote_worktree(
+        &self,
+        node_id: &str,
+        project_id: &str,
+        branch: &str,
+    ) -> Result<(), String> {
+        self.send_worktree_cleanup(node_id, project_id, branch, true)
+            .await
+    }
+
+    async fn send_worktree_cleanup(
+        &self,
+        node_id: &str,
+        project_id: &str,
+        branch: &str,
+        only_if_exported: bool,
+    ) -> Result<(), String> {
         let req_id = Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         self.pending_rpcs
@@ -4832,6 +4867,7 @@ impl WorkerNodeManager {
                     req_id: req_id.clone(),
                     project_id: project_id.to_string(),
                     branch: branch.to_string(),
+                    only_if_exported,
                 },
             )
             .await
@@ -12763,6 +12799,59 @@ mod returning_worker_tests {
         assert_eq!(catch_up.cancel, vec![dispatch.run_id.clone()]);
         assert_eq!(catch_up.remove_worktrees, vec![id.clone()]);
         assert_eq!(hub.task(&id).status, OrchTaskStatus::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_thread_merged_while_away_is_removed_only_if_its_work_reached_the_hub() {
+        let hub = Hub::new().await;
+        let mut conn = hub.connect().await;
+        conn.report(ReturnReport::default()).await;
+        let (id, dispatch) = hub.start_thread(&mut conn).await;
+        conn.send(WorkerToHubFrame::ReturnReport(Box::new(ReturnReport {
+            finished: vec![finished(&dispatch)],
+            ..Default::default()
+        })))
+        .await;
+        conn.catch_up().await;
+        hub.until_idle(&id, UNSETTLED).await;
+        let project = hub
+            .state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Orchard".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        hub.state
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE orch_tasks SET project_id = ?2 WHERE id = ?1",
+                    rusqlite::params![id, project.id],
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        store::update_task(
+            &hub.state.db,
+            &id,
+            store::UpdateOrchTaskParams {
+                merged_at: Some(Some(store::now_rfc3339())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut conn = hub.accept().await;
+        conn.report(ReturnReport {
+            worktrees: vec![id.clone()],
+            ..Default::default()
+        })
+        .await;
+        let catch_up = conn.catch_up().await;
+        assert_eq!(catch_up.remove_if_exported, vec![id.clone()]);
+        assert!(catch_up.remove_worktrees.is_empty());
     }
 
     #[tokio::test]

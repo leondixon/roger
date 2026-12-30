@@ -122,6 +122,8 @@ pub struct OrchTaskMergeResult {
     #[serde(default)]
     pub cleaned_worktree: bool,
     #[serde(default)]
+    pub worktree_kept: Option<String>,
+    #[serde(default)]
     pub strategy_used: Option<String>,
     #[serde(default)]
     pub stashed_primary: bool,

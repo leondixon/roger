@@ -129,6 +129,18 @@ pub fn build_thread_card(
         }),
     );
 
+    if let Some(note) = ctx.state.kept_worktree_note(task) {
+        content = content.child(
+            prose(note, 12.5, FontWeight::Regular, tokens.text_muted)
+                .with_test_id("thread-worktree-kept")
+                .with_selectable(Selectable {
+                    key: format!("thread-worktree-kept:{id}"),
+                    brk: BlockBreak::Paragraph,
+                    ..Selectable::default()
+                }),
+        );
+    }
+
     if let Some(push_err) = task
         .merge_push_error
         .as_deref()
