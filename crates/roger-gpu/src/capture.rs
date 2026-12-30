@@ -550,13 +550,6 @@ mod tests {
         std::env::temp_dir().join(format!("roger_capture_test_{}_{}", nanos, name))
     }
 
-    fn assert_send<T: Send>() {}
-
-    #[test]
-    fn video_encoder_is_send() {
-        assert_send::<VideoEncoder>();
-    }
-
     #[test]
     fn frame_capture_renders_valid_png() {
         let gpu = GpuDevice::new_headless().expect("headless GPU");

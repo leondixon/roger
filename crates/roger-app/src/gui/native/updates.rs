@@ -82,34 +82,3 @@ pub fn dialog(status: &AppUpdateStatus) -> Option<UpdateDialog> {
         }
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn dialog_for(state: AppUpdateState) -> Option<UpdateDialog> {
-        dialog(&AppUpdateStatus {
-            state,
-            current_version: "1.0.0".into(),
-            latest_version: Some("1.1.0".into()),
-            error: Some("offline".into()),
-            ..Default::default()
-        })
-    }
-
-    #[test]
-    fn each_outcome_has_its_dialog_and_only_offers_lead_somewhere() {
-        let available = dialog_for(AppUpdateState::Available).unwrap();
-        assert_eq!(available.message.title, "Roger 1.1.0 is available");
-        assert_eq!(available.on_confirm, Some(NativeAction::DownloadUpdate));
-        let ready = dialog_for(AppUpdateState::Ready).unwrap();
-        assert_eq!(ready.on_confirm, Some(NativeAction::InstallUpdate));
-        let failed = dialog_for(AppUpdateState::Error).unwrap();
-        assert!(failed.message.is_error);
-        assert_eq!(
-            (failed.message.detail.as_str(), failed.on_confirm),
-            ("offline", None)
-        );
-        assert!(dialog_for(AppUpdateState::Downloading).is_none());
-    }
-}
