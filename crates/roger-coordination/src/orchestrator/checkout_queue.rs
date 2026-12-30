@@ -1324,6 +1324,7 @@ mod tests {
                 available: true,
                 version: Some("1.0".to_string()),
                 logged_in: true,
+                problem: None,
             }],
             ..Default::default()
         };

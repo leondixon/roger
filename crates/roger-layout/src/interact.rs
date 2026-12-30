@@ -18,6 +18,8 @@ pub struct ScrollSpec {
     #[serde(default)]
     pub scope_key: Option<String>,
     #[serde(default)]
+    pub start_at: Option<String>,
+    #[serde(default)]
     pub follow: Option<String>,
     #[serde(default)]
     pub follow_smooth: bool,

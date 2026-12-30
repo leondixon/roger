@@ -8,7 +8,7 @@ use super::hold::hold_buttons;
 use super::note::{
     flat_decision_note_dock, flat_note_dock_layer, flat_step_note, make_selectable,
 };
-use super::plan_document::plan_sections;
+use super::plan_document::{plan_document_scope, plan_sections};
 use super::plan_editor::{plan_edit_button, plan_editor};
 use super::plan_side_chats::{
     beside_side_chat, floating_refinement_pills, plan_side_branch_pill, plan_side_chat_button,
@@ -23,7 +23,7 @@ use roger_core::{
     Role, TextAlign, TextStyle, ThemeMode, UiAction,
 };
 use roger_kit::{
-    button_with_kbd, divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_scope,
+    button_with_kbd, divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_memory,
     spacer, split_wrapping_row, wrapping_row, ButtonVariant,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
@@ -674,10 +674,12 @@ fn build_plan_step_doc(
         );
     }
 
-    let mut body = scroll_scope(
+    let (scope, start_at) = plan_document_scope(ctx, &card.id, decision_id);
+    let mut body = scroll_memory(
         scroll_area(ctx.ui, "plan-document", tokens),
         ctx.ui,
-        card.id.as_str(),
+        scope,
+        start_at,
     )
         .with_label("Plan")
         .with_style(
