@@ -239,6 +239,7 @@ pub fn classify_thread_group(task: &OrchTask, card_key: Option<&str>) -> ThreadH
     // why: a stale decision or early review card must not pull a live thread out of Working.
     let has_card = card_key.is_some_and(|key| {
         !(task.status.is_live() && (key.starts_with("decision:") || key.starts_with("review:")))
+            && !(task.machine_run.is_some() && is_waiting_on_subthreads(task))
     });
     if has_card {
         return ThreadHudGroup::Attention;

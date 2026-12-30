@@ -1,6 +1,7 @@
 use super::err_resp;
 use super::super::activity_summary;
 use super::super::blockers;
+use super::super::machine_runs;
 use super::super::bus::has_remaining_pending_gates;
 use super::super::decisions::auto_resolve_pending_decisions_for_task;
 use super::super::runner::{
@@ -258,6 +259,9 @@ pub(super) async fn api_resume_task(
 
     if let Some(refusal) = blockers::refusal(&task) {
         return err_resp(StatusCode::CONFLICT, refusal);
+    }
+    if task.machine_run.is_some() {
+        return err_resp(StatusCode::CONFLICT, machine_runs::TURN_REFUSAL);
     }
     if task.status == OrchTaskStatus::Queued
         && (task.queue_reason.is_some() || task.compute_paused_at.is_some())
@@ -713,6 +717,11 @@ pub(super) async fn api_set_task_node(
             StatusCode::CONFLICT,
             format!("Task '{id}' is cancelled and cannot change execution machine"),
         ));
+    }
+    if machine_runs::is_fixed_to_machine(&state.db, &id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+    {
+        return Err((StatusCode::CONFLICT, machine_runs::MOVE_REFUSAL.to_string()));
     }
     let normalized = normalize_requested_node_id(body.requested_node_id.as_deref());
     if normalized.is_some() {

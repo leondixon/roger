@@ -143,3 +143,53 @@ async fn the_hub_treats_itself_as_local() {
 
     assert_eq!(outcome.task.requested_node_id.as_deref(), Some("local"));
 }
+
+fn on_every_machine() -> SpawnTaskRequest {
+    SpawnTaskRequest {
+        requested_node_id: Some("every".to_string()),
+        ..draft("Clear unused threads")
+    }
+}
+
+#[tokio::test]
+async fn an_action_for_every_machine_is_handed_to_the_hub() {
+    let (hub, laptop) = connected().await;
+
+    let outcome = spawn_orchestrator_task(&laptop.state, on_every_machine())
+        .await
+        .unwrap();
+
+    assert_eq!(runs_on(&hub, &outcome.task.id), None);
+    assert_eq!(runs_on(&laptop, &outcome.task.id), Some("mini".to_string()));
+    let there = store::get_task(&hub.state.db, &outcome.task.id).unwrap().unwrap();
+    let machines = there.machine_run.unwrap().machines;
+    assert_eq!(machines.len(), 2);
+    assert_eq!(machines[0].node_id, "local");
+    assert_eq!(machines[1].name, "book");
+    assert!(!machines[1].ready);
+    assert_eq!(
+        machines[1].not_run.as_deref(),
+        Some("Not paired with the hub as a worker")
+    );
+}
+
+#[tokio::test]
+async fn a_mismatched_or_absent_hub_never_leaves_the_action_running_here() {
+    let (mut hub, laptop) = connected().await;
+    hub.state
+        .db
+        .with_conn(|conn| {
+            conn.execute_batch("ALTER TABLE orch_tasks ADD COLUMN another_version TEXT")
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    for _ in 0..2 {
+        let refused = spawn_orchestrator_task(&laptop.state, on_every_machine())
+            .await
+            .unwrap_err()
+            .into_message();
+        assert!(refused.contains("did not start this on every machine"), "{refused}");
+        assert_eq!(threads(&laptop), 0);
+        hub.go_offline().await;
+    }
+}

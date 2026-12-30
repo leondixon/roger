@@ -375,6 +375,14 @@ pub fn orchestrator_router() -> Router<AppState> {
             post(api_show_results),
         )
         .route(
+            "/api/orchestrator/tasks/{id}/machine-run/start",
+            post(super::machine_runs::api_start_machine_run),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/machine-run/{node_id}/run",
+            post(super::machine_runs::api_run_on_machine),
+        )
+        .route(
             "/api/orchestrator/decisions/{id}/chat",
             get(super::decision_chat::api_list_decision_chat)
                 .post(super::decision_chat::api_stream_decision_chat)
