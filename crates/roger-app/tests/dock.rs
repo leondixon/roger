@@ -756,6 +756,19 @@ fn a_thread_that_already_exists_can_switch_to_turbo_and_back() {
     );
     shots(&mut app, "thread-turbo");
     assert!(app.state_mut().is_turbo(&task_id));
+    let saved = app.state_mut().task_by_id(&task_id).unwrap().clone();
+    app.state_mut().apply_response(
+        &TaskCommand::SetAutonomy {
+            task_id: task_id.clone(),
+            autonomy_mode: AutonomyMode::Turbo,
+        }
+        .into(),
+        ApiResponse::Task(TaskReply::SetAutonomy(Box::new(SetTaskAutonomyResponse {
+            task: saved,
+            ..Default::default()
+        }))),
+    );
+    assert!(app.state_mut().is_turbo(&task_id));
     run(
         &mut app,
         json!([{ "op": "click", "test_id": "inspector-autonomy" }]),
