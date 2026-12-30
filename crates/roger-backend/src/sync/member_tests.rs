@@ -1,5 +1,6 @@
 use super::*;
 use crate::sync::catalog::CATALOG;
+use crate::sync::link::LONG_POLL;
 
 struct Joined {
     token: String,
@@ -229,10 +230,14 @@ async fn a_mac_joins_a_hub_with_a_code_and_syncs_with_its_own_credential() {
 
     let (revoked, _) = book.call(Method::DELETE, &format!("/api/hub/devices/{id}"), Value::Null).await;
     assert_eq!(revoked, 204);
-    until("the hub refuses the revoked credential", || async {
-        status_of(&book).await == SyncState::Refused
-    })
-    .await;
+    let deadline = tokio::time::Instant::now() + LONG_POLL + Duration::from_secs(20);
+    while status_of(&book).await != SyncState::Refused {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the hub never refused the revoked credential"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 async fn status_of(mac: &Mac) -> SyncState {
