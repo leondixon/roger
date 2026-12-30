@@ -4,7 +4,7 @@ use crate::effect::HubEffect;
 use crate::logic::integrations::dates::parse_iso_ms;
 use crate::{AppState, BackendEffect};
 use roger_core::SettingsSection;
-use roger_protocol::{HubCommand, HubInfo, HubWorkerView, SyncState, SyncStatus, TransferReport, TransferStatus};
+use roger_protocol::{HubCommand, HubInfo, HubUpdateStatus, HubWorkerView, SyncState, SyncStatus, TransferReport, TransferStatus};
 use serde::{Deserialize, Serialize};
 
 pub const ACTION_TEST: &str = "hub:test";
@@ -21,6 +21,8 @@ pub const HUB_CHECK_INTERVAL_SECS: u64 = 30;
 pub const HUB_CHECK_MAX_BACKOFF_SECS: u64 = 300;
 pub const HUB_SYNC_VISIBLE_INTERVAL_SECS: u64 = 5;
 pub const HUB_SYNC_BACKGROUND_INTERVAL_SECS: u64 = 60;
+const HUB_UPDATE_VISIBLE_POLL_MS: i64 = 5_000;
+const HUB_UPDATE_BACKGROUND_POLL_MS: i64 = 300_000;
 
 pub fn hub_check_delay_secs(consecutive_failures: u32) -> u64 {
     if consecutive_failures == 0 {
@@ -256,6 +258,7 @@ pub struct HubState {
     pub sync_refused_non_loopback: bool,
     pub workers: Vec<HubWorkerView>,
     pub no_project_work: bool,
+    pub update: Option<HubUpdateStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,7 +423,10 @@ fn address_key(raw: &str) -> String {
 impl AppState {
     pub(crate) fn restore_hub_from_prefs(&mut self) {
         if self.connection.is_demo() {
-            self.features.settings.hub = HubState::default();
+            self.features.settings.hub = HubState {
+                update: self.features.settings.hub.update.take(),
+                ..HubState::default()
+            };
             return;
         }
         let saved = &self.prefs.hub;
@@ -451,6 +457,7 @@ impl AppState {
             sync_refused_non_loopback: false,
             workers: std::mem::take(&mut self.features.settings.hub.workers),
             no_project_work: false,
+            update: self.features.settings.hub.update.take(),
         };
     }
 
@@ -481,6 +488,29 @@ impl AppState {
     pub(crate) fn load_hub_devices(&mut self) {
         if self.can_pair_phone() {
             self.enqueue(HubCommand::Devices {});
+        }
+    }
+
+    pub(crate) fn load_hub_update(&mut self) {
+        if self.connection.is_connected()
+            && (self.this_machine.hub || self.features.settings.hub.connected)
+        {
+            self.enqueue(HubCommand::UpdateStatus {});
+        }
+    }
+
+    /// why: only the hub's own windows get `hub:update_changed`, so a member has to ask again.
+    pub(crate) fn poll_hub_update(&mut self) {
+        if self.this_machine.hub || !self.features.settings.hub.connected {
+            return;
+        }
+        let every_ms = if self.is_hub_section_visible() {
+            HUB_UPDATE_VISIBLE_POLL_MS
+        } else {
+            HUB_UPDATE_BACKGROUND_POLL_MS
+        };
+        if self.poll_due("hub-update", every_ms) {
+            self.load_hub_update();
         }
     }
 
@@ -540,7 +570,7 @@ impl AppState {
         if query.is_empty() {
             return self.settings_section == SettingsSection::Workers;
         }
-        let haystack = "hub keeps this mac's threads in step with a roger that is always on each thread still runs on the mac it was started on sync remote tailscale address token connect disconnect status workers transfer always-on move mac mini pair phone app mobile site devices revoke pair mac";
+        let haystack = "hub keeps this mac's threads in step with a roger that is always on each thread still runs on the mac it was started on sync remote tailscale address token connect disconnect status workers transfer always-on move mac mini pair phone app mobile site devices revoke pair mac update follow main commit build";
         query
             .split_whitespace()
             .all(|term| haystack.contains(&term.to_ascii_lowercase()))
@@ -595,6 +625,7 @@ impl AppState {
             hub.sync_unsupported = false;
             hub.sync_refused_non_loopback = false;
             hub.no_project_work = false;
+            hub.update = None;
             if was_connected {
                 let next_addr = (!text.trim().is_empty()).then(|| text.trim().to_string());
                 self.edit_prefs(|prefs| {
@@ -704,6 +735,7 @@ impl AppState {
         hub.sync_unsupported = false;
         hub.sync_refused_non_loopback = false;
         hub.no_project_work = false;
+        hub.update = None;
         self.edit_prefs(|prefs| {
             prefs.hub.connected = false;
             prefs.hub.hub_name = None;
@@ -741,6 +773,7 @@ impl AppState {
         hub.sync_status = None;
         hub.sync_unsupported = false;
         hub.sync_refused_non_loopback = false;
+        hub.update = None;
         self.edit_prefs(|prefs| {
             prefs.hub.address = Some(address);
             prefs.hub.connected = true;
@@ -808,6 +841,7 @@ impl AppState {
                     HubProbeOutcome::Connected(info) => {
                         self.adopt_hub(address, info, saved_token, at_ms);
                         self.load_hub_devices();
+                        self.load_hub_update();
                     }
                     other => {
                         self.features.settings.hub.status = status_from_failure(other);

@@ -254,9 +254,11 @@ pub fn hold(
     store::hold_prompt(&state.db, task_id, prompt)?;
     store::set_queue_reason(&state.db, task_id, Some(reason))?;
     if !attachments.is_empty() {
+        let held = store::queued_start(&state.db, task_id)?.and_then(|start| start.held);
         let start = store::QueuedStart {
             attachments,
             restart_resume: false,
+            held,
         };
         store::set_queued_start(&state.db, task_id, &start)?;
     }

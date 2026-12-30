@@ -14,6 +14,7 @@ use super::runner::{
 };
 use super::settle::{close_task, has_unmerged_changes};
 use super::turbo;
+use super::update_hold::{HELD_MERGE_ERROR, HELD_MERGE_WAIT};
 use super::store::{self, CreateOrchDecisionParams, CreateOrchTaskParams, UpdateOrchTaskParams};
 use super::ticket_manager::start_new_thread;
 use super::types::{
@@ -776,7 +777,7 @@ pub async fn check(state: &AppState, parent_id: &str) -> Result<(), String> {
     present(state, parent_id).await
 }
 
-fn check_soon(state: &AppState, parent_id: &str) {
+pub(super) fn check_soon(state: &AppState, parent_id: &str) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
@@ -1124,6 +1125,10 @@ async fn continue_with_inner(
     let merged = if picked.is_empty() {
         Vec::new()
     } else {
+        let released = state.orchestrator.update_hold_released(false);
+        if tokio::time::timeout(HELD_MERGE_WAIT, released).await.is_err() {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, HELD_MERGE_ERROR.to_string()));
+        }
         // why: The claim keeps turns and merges out of the parent's worktree meanwhile.
         if !state.orchestrator.try_claim_active_merge(parent_id).await {
             return Err(conflict("The thread is merging. Try again when it finishes."));

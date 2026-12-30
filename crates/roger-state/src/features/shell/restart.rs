@@ -11,7 +11,7 @@ use crate::features::inspector::OpenFile;
 use crate::logic::threads::navigation_history::NavHistory;
 use crate::{AppState, OpenedCard, StickToBottomState};
 use roger_core::{
-    ArtifactViewMode, ArtifactsAction, CanvasMode, CommentFilter, DesignViewport, DocMode,
+    InspectorAction,    ArtifactViewMode, ArtifactsAction, CanvasMode, CommentFilter, DesignViewport, DocMode,
     FileBackdrop, InlinePlanViewMode, InspectorTab, SearchFilter, SettingsSection, SetupStep,
     SidePlanView, TaskFilter, TextInputTarget, ThreadsDockView, UiAction,
 };
@@ -57,6 +57,13 @@ struct Unsent {
     turbo: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum SavedTab {
+    Known(InspectorTab),
+    Retired(String),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Screen {
@@ -64,7 +71,7 @@ struct Screen {
     project: Option<String>,
     card: Option<String>,
     selected_task_id: Option<String>,
-    inspector: Option<(String, InspectorTab)>,
+    inspector: Option<(String, SavedTab)>,
     artifact: Option<String>,
     settings: Option<SettingsSection>,
     setup: Option<SetupStep>,
@@ -154,7 +161,7 @@ struct OpenFileSnapshot {
 #[serde(default)]
 struct WorkspaceSnapshot {
     open_file: Option<OpenFileSnapshot>,
-    inspector_dialogue_expanded: bool,
+    steps_open: Option<String>,
     loop_output_open: bool,
     diff: DiffState,
     collapsed_diff_files: Vec<String>,
@@ -249,7 +256,7 @@ impl AppState {
             inspector: self
                 .inspector_task_id
                 .clone()
-                .map(|task| (task, self.inspector_tab)),
+                .map(|task| (task, SavedTab::Known(self.inspector_tab))),
             artifact: self.features.artifacts.open.clone(),
             settings: self.settings_open.then_some(self.settings_section),
             setup: self.setup_open.then_some(self.setup_step),
@@ -328,7 +335,7 @@ impl AppState {
                     line: file.line,
                     line_end: file.line_end,
                 }),
-            inspector_dialogue_expanded: self.inspector_dialogue_expanded,
+            steps_open: self.features.inspector.steps_open.clone(),
             loop_output_open: self.features.inspector.loop_output_open,
             diff: self.features.diff.clone(),
             collapsed_diff_files: self.collapsed_diff_files.clone(),
@@ -458,9 +465,12 @@ impl AppState {
                 .or_else(|| self.selected_deck_card().map(|c| c.task_id))
                 .or_else(|| self.tasks.first().map(|t| t.id.clone()));
             match screen.inspector {
-                Some((task_id, tab)) if self.task_by_id(&task_id).is_some() => {
-                    self.restore_action(UiAction::OpenInspector { task_id, tab });
-                }
+                Some((task_id, tab)) if self.task_by_id(&task_id).is_some() => match tab {
+                    SavedTab::Known(tab) => {
+                        self.restore_action(UiAction::OpenInspector { task_id, tab });
+                    }
+                    SavedTab::Retired(_) => self.restore_action(UiAction::OpenThreadCard(task_id)),
+                },
                 _ => self.restore_action(UiAction::CloseInspector),
             }
             if let Some(section) = screen.settings {
@@ -543,11 +553,14 @@ impl AppState {
                 line_end: file.line_end,
                 file: None,
             });
-            if self.features.inspector.open_file.is_some() {
+            if let Some(file) = &self.features.inspector.open_file {
+                self.inspector_task_id.clone_from(&file.task_id);
                 let effect = self.read_linked_file();
                 self.pending_effects.extend(effect);
             }
-            self.inspector_dialogue_expanded = workspace.inspector_dialogue_expanded;
+            if let Some(task_id) = workspace.steps_open {
+                self.restore_action(InspectorAction::OpenSteps(task_id).into());
+            }
             self.features.inspector.loop_output_open = workspace.loop_output_open;
             self.features.diff = workspace.diff;
             self.collapsed_diff_files = workspace.collapsed_diff_files;
@@ -758,7 +771,7 @@ mod tests {
             line_end: Some(50),
             file: None,
         });
-        state.inspector_dialogue_expanded = true;
+        state.features.inspector.steps_open = Some(task_id.clone());
         state.features.inspector.loop_output_open = true;
         state.features.diff.focused = Some((task_id.clone(), "src/lib.rs".to_string()));
         state.features.diff.tier = 2;
@@ -957,7 +970,7 @@ mod tests {
                 .map(|f| (f.path.as_str(), f.line, f.line_end)),
             Some(("src/main.rs", Some(42), Some(50)))
         );
-        assert!(restored.inspector_dialogue_expanded);
+        assert_eq!(restored.features.inspector.steps_open.as_deref(), Some(task_id.as_str()));
         assert!(restored.features.inspector.loop_output_open);
         assert_eq!(restored.features.diff.tier, 2);
         assert!(restored.features.diff.wrap);

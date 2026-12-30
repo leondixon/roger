@@ -41,6 +41,7 @@ use axum::{
     routing::{delete, get, post, put},
     Json, Router,
 };
+use crate::boot_guard;
 use crate::self_update::{self, UpdateTarget};
 use base64::Engine;
 use chrono::Utc;
@@ -189,6 +190,8 @@ pub struct WorkerServerState {
     projects_root: Arc<RwLock<PathBuf>>,
     can_git_update: bool,
     git_update_lock: Arc<Mutex<()>>,
+    #[cfg(test)]
+    pub(crate) toolchain_override: Arc<std::sync::Mutex<Option<crate::git_build::Toolchain>>>,
     active_tasks: Arc<Mutex<HashMap<String, ActiveTurn>>>,
     last_turn_pause_at: Arc<Mutex<Option<Instant>>>,
     turn_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
@@ -289,6 +292,8 @@ impl WorkerServerState {
             projects_root: Arc::new(RwLock::new(resolved_projects_root)),
             can_git_update,
             git_update_lock: Arc::new(Mutex::new(())),
+            #[cfg(test)]
+            toolchain_override: Arc::default(),
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
             last_turn_pause_at: Arc::new(Mutex::new(None)),
             turn_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -305,6 +310,19 @@ impl WorkerServerState {
             agent_caps_probe_override: Arc::new(std::sync::Mutex::new(None)),
         };
         Ok((state, proxy_handle))
+    }
+
+    fn toolchain(&self) -> crate::git_build::Toolchain {
+        #[cfg(test)]
+        if let Some(tools) = self
+            .toolchain_override
+            .lock()
+            .ok()
+            .and_then(|tools| tools.clone())
+        {
+            return tools;
+        }
+        crate::git_build::Toolchain::system()
     }
 
     fn hostname() -> String {
@@ -1599,7 +1617,15 @@ async fn update_handler(
         .get(self_update::BUILD_HEADER)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    if let Err(e) = self_update::install(&target.exe, &body, build).await {
+    let running = self_update::build_commit();
+    let replacing = self_update::Replacing {
+        data_dir: &state.data_dir,
+        from_commit: running.as_deref(),
+        to_commit: None,
+    };
+    if let Err(e) =
+        self_update::install_guarded(&target.exe, &body, build, Some(replacing)).await
+    {
         return refuse(StatusCode::BAD_REQUEST, e);
     }
     spawn_restart(&state, target, query.force);
@@ -1645,17 +1671,18 @@ async fn update_from_git_handler(
         );
     }
     let payload = req.map(|Json(v)| v).unwrap_or_default();
-    match self_update::rebuild_from_git(
-        &target.exe,
-        &state.data_dir,
-        state.source_dir.as_deref(),
-        payload.branch.as_deref(),
-        payload.repo_url.as_deref(),
-        self_update::build_commit().as_deref(),
-        self_update::build_git_dirty(),
-    )
-    .await
-    {
+    let running = self_update::build_commit();
+    let request = self_update::RebuildRequest {
+        exe: &target.exe,
+        data_dir: &state.data_dir,
+        configured_source_dir: state.source_dir.as_deref(),
+        branch: payload.branch.as_deref(),
+        repo_url: payload.repo_url.as_deref(),
+        target_commit: payload.target_commit.as_deref(),
+        running_commit: running.as_deref(),
+        running_dirty: self_update::build_git_dirty(),
+    };
+    match self_update::rebuild_with(&state.toolchain(), request).await {
         Ok(self_update::GitUpdateOutcome::Updated(res)) => {
             spawn_restart(&state, target, query.force);
             Json(WorkerUpdateFromGitResp {
@@ -3473,7 +3500,13 @@ async fn worker_shutdown_signal() {
     }
 }
 
-pub async fn serve_worker(cfg: WorkerServerConfig, extra: ExtraRoutes) -> Result<(), String> {
+const CONFIRM_UPDATE_AFTER: Duration = Duration::from_secs(60);
+
+pub async fn serve_worker(
+    cfg: WorkerServerConfig,
+    extra: ExtraRoutes,
+    update_watch: Option<boot_guard::Watch>,
+) -> Result<(), String> {
     let bind_addr = SocketAddr::from((cfg.bind_ip, cfg.port));
     let worker_name = cfg.worker_name.clone();
     let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
@@ -3497,6 +3530,12 @@ pub async fn serve_worker(cfg: WorkerServerConfig, extra: ExtraRoutes) -> Result
         .await
         .map_err(|e| format!("Failed to bind worker on {bind_addr}: {e}"))?;
     println!("roger-worker '{worker_name}' listening on http://{bind_addr} (mcp-proxy :{proxy_port})");
+    let confirm_update = update_watch.map(|watch| {
+        tokio::spawn(async move {
+            tokio::time::sleep(CONFIRM_UPDATE_AFTER).await;
+            watch.confirm();
+        })
+    });
     let service = app.into_make_service_with_connect_info::<SocketAddr>();
     let res = axum::serve(listener, service)
         .with_graceful_shutdown(async move {
@@ -3505,6 +3544,9 @@ pub async fn serve_worker(cfg: WorkerServerConfig, extra: ExtraRoutes) -> Result
         })
         .await
         .map_err(|e| format!("Worker server error: {e}"));
+    if let Some(confirm) = confirm_update {
+        confirm.abort();
+    }
     execs.shutdown().await;
     load_handle.abort();
     removal_handle.abort();

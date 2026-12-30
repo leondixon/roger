@@ -10,7 +10,7 @@ use roger_kit::{hstack, label, menu, scroll_area, scroll_axis, ButtonVariant, Me
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{
     is_model_pinned, pending_model_change, ModelSwitchWhen, OrchArtifact, OrchTask, OrchTaskStatus,
-    ReviewCommand, StatusRefTone, TaskCommand,
+    ReviewCommand,
 };
 use roger_state::features::model_switch::{is_turn_running, ModelRow, MODEL_MENU, MODEL_PILL};
 use roger_state::logic::integrations::models::format_task_model_label;
@@ -24,9 +24,8 @@ use roger_state::logic::integrations::provider_limits::with_standing_in_note;
 use crate::features::routing_badge::{task_classification_badge, BadgeSize};
 use roger_state::logic::threads::routing_feedback::task_routing_escalation_note;
 use roger_state::logic::threads::shell_script::is_shell_script_artifact;
-use roger_state::logic::threads::thread_status::describe_thread_status;
 use roger_state::logic::threads::threads_hud::{
-    describe_task_loop_badge, is_compute_paused_task, LoopBadgeTone,
+    describe_task_loop_badge, LoopBadgeTone,
 };
 use roger_state::logic::threads::video::is_video_artifact;
 use roger_state::AppState;
@@ -797,13 +796,6 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         )
     };
 
-    list = list.child(view(
-        InspectorTab::Activity,
-        "inspector-tab-activity",
-        "Activity",
-        IconKind::Activity,
-    ));
-
     if !state.features.artifacts.rail {
         let open = state.features.artifacts.open.as_deref();
         let artifacts = state.artifacts.iter().filter(|a| a.task_id == task.id);
@@ -887,33 +879,6 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
 
     let tab = state.features.inspector.open_file.is_none();
     let tab = tab.then_some(state.inspector_tab);
-    if tab == Some(InspectorTab::Activity) {
-        let (text, tone) = status_badge(task);
-        let loading = [false, true].into_iter().any(|refresh| {
-            state.is_loading(TaskCommand::ActivitySummary {
-                task_id: task.id.clone(),
-                refresh,
-            })
-        });
-        middle = middle
-            .child(compact_badge(text, tone, tokens).with_test_id("inspector-status"))
-            .child(
-                xs_icon_button(
-                    ctx,
-                    "inspector-refresh-activity",
-                    "Refresh activity summary",
-                    if loading {
-                        IconKind::Loader2
-                    } else {
-                        IconKind::Refresh
-                    },
-                    12.0,
-                    InspectorAction::RefreshActivity(task.id.clone()).into(),
-                )
-                .with_disabled(loading),
-            );
-    }
-
     if tab == Some(InspectorTab::Impact) {
         let loading = state.is_loading(ReviewCommand::Diff {
             task_id: task.id.clone(),
@@ -1132,19 +1097,4 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         row = row.child(middle).child(sep(tokens));
     }
     row.child(close_button(ctx))
-}
-
-fn status_badge(task: &OrchTask) -> (String, Tone) {
-    if is_compute_paused_task(task) {
-        return ("Paused · Compute".to_string(), Tone::Warning);
-    }
-    let status = describe_thread_status(task);
-    let tone = match status.tone {
-        StatusRefTone::Live => Tone::Accent,
-        StatusRefTone::Warn => Tone::Warning,
-        StatusRefTone::Done => Tone::Success,
-        StatusRefTone::Fail => Tone::Danger,
-        StatusRefTone::Muted | StatusRefTone::Unknown => Tone::Muted,
-    };
-    (status.label.to_string(), tone)
 }

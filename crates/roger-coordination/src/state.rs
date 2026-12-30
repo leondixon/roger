@@ -97,7 +97,8 @@ impl AppState {
             crate::orchestrator::turbo::refuses_outside_actions,
         );
         let terminals = TerminalManager::new(Arc::new(events.clone()));
-        let orchestrator = OrchestratorCoordinator::new();
+        let compute = Arc::new(crate::runtime::compute_monitor::ComputeMonitor::new());
+        let orchestrator = OrchestratorCoordinator::new().waking_queue(compute.clone());
         let test_runner = TaskTestRunner::default();
         Self {
             db,
@@ -114,7 +115,7 @@ impl AppState {
             test_runner,
             auto_fix: AutoFix::default(),
             sandboxes: SandboxManager::new(),
-            compute: Arc::new(crate::runtime::compute_monitor::ComputeMonitor::new()),
+            compute,
             workers: Arc::new(crate::orchestrator::nodes::WorkerNodeManager::new()),
             worker_pair_cards,
             workspace_repo_cards,

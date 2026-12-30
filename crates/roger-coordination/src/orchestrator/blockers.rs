@@ -526,6 +526,7 @@ fn run_release<'a>(
                 let start = store::QueuedStart {
                     attachments: Vec::new(),
                     restart_resume: false,
+                    held: None,
                 };
                 store::set_queued_start(&state.db, task_id, &start)?;
                 Some(start)

@@ -701,6 +701,7 @@ fn collect_online_candidates(
                 || !n.enabled
                 || !matches!(n.status, WorkerNodeStatus::Online | WorkerNodeStatus::Degraded)
                 || protocol_mismatch_version(&n).is_some()
+                || state.workers.update_wait(&n).is_some()
             {
                 return None;
             }

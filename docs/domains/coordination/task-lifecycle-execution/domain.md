@@ -18,6 +18,7 @@ A repo is gated when `.agents/roger/merge-gate.toml` exists on its base branch; 
 - **What runs:** `affected_tests` maps the changed files to crates and adds every crate that depends on them. The gate brings the base branch into the thread's branch, runs the rule file's `prepare` steps, then `cargo nextest run` for those crates only.
 - **What counts:** a pass is stored on the thread as `merge_check` and belongs to one branch commit. `still_clear` checks it again under the repo lock. If the base branch moved, the pass holds unless the new changes affect a tested crate.
 - **Held merges:** `checks_failed` and `checks_unavailable` blockers. The user can have the agent fix the tests (`fix_checks`), run them again, or merge anyway (`override_checks`), which is recorded as `overridden`.
+- **Pushing:** a gated merge leaves a receipt (`passed` or `overridden`) for its merge commit. Before the app pushes `main`, `gate_receipts::check_base_push` looks for commits without one. If they affect any crate, the merge stays local and `merge_push_error` names them.
 - **Missing tool:** when `cargo` or cargo nextest cannot run, `merge_check.missing_tool` names the tool and the machine. The banner's Install button posts to `/api/machines/{node_id|local}/tools/{tool}/install`, which returns a Terminal Card.
 
 ## Continuing After an Install
@@ -42,8 +43,8 @@ A merge only merges. Once the thread is recorded as merged, `worktree_gc::remove
 |---|---|---|---|
 | `task_created`, `task_updated` | `OrchEvent` (P) -> `/api/ws` | `spawn`, `runner`, `task_lifecycle`, `settle`, `merging`, `decisions`, `blockers`, `linear_blockers`, `loop_runner`, `nodes`, `work_types`, `auto_fix`, MCP -> `orch_events`, `subthreads::on_event`, UI | `{ task: OrchTask }` |
 | `task_progress` | `OrchEvent` (E, 250ms throttle; instant on tool call) -> `/api/ws` | `runner.rs` -> UI WS | `{ task_id, activity, tool_call?, delta_preview? }` |
-| `task_turn_finished`, `task_completed`, `task_failed` | `OrchEvent` (P, W, S) -> `/api/ws` | `settle.rs`, `runner.rs`, MCP `task_complete` -> `wakeups`, `plan_explainer`, `activity_summary` (Immediate), UI | `{ task_id, title, summary/error, assistant_message?/artifacts[]? }` |
-| `task_cancelled`, `task_deleted` | `OrchEvent` (P; S on cancelled) -> `/api/ws` | `task_lifecycle.rs` -> `activity_summary`, `plan_explainer` (cancel on delete), UI | `{ task_id, title, merged? }` |
+| `task_turn_finished`, `task_completed`, `task_failed` | `OrchEvent` (P, W) -> `/api/ws` | `settle.rs`, `runner.rs`, MCP `task_complete` -> `wakeups`, `plan_explainer`, UI | `{ task_id, title, summary/error, assistant_message?/artifacts[]? }` |
+| `task_cancelled`, `task_deleted` | `OrchEvent` (P) -> `/api/ws` | `task_lifecycle.rs` -> `plan_explainer` (cancel on delete), UI | `{ task_id, title, merged? }` |
 | `task_merge_completed`, `task_merge_blocked` | `OrchEvent` (P) -> `/api/ws` | `merging.rs`, `settle.rs`, `routes/merges.rs` -> `orch_events`, UI | `{ task_id, title, merge }` (`merge.cleaned_worktree`, `merge.worktree_kept?`) / `{ task_id, title, error, blocker? }` |
 
 ### Internal & Wire Channels

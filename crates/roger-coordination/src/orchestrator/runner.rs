@@ -1,4 +1,3 @@
-use super::activity_summary::{self, SummaryRefreshPriority};
 use super::build_teams;
 use super::bus::{FinishTaskOutcome, SUPERSEDE_RELEASE_TIMEOUT};
 use super::checkout_queue::{
@@ -9,7 +8,7 @@ use super::fallback::{self, Retarget};
 use super::model_changes;
 use super::nodes::ReattachedRun;
 use super::outcome_text::{compact_outcome_fallback, OUTCOME_FALLBACK_MAX_CHARS};
-use super::store::{self, UpdateOrchTaskParams};
+use super::store::{self, HeldTurn, QueuedStart, UpdateOrchTaskParams};
 use super::subthreads;
 use super::vault_cards;
 use super::types::{
@@ -30,7 +29,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(250);
-const SUMMARY_MILESTONE_HINT_INTERVAL: Duration = Duration::from_secs(1);
 const DELTA_PREVIEW_CHARS: usize = 240;
 
 #[derive(Debug, Clone, Serialize)]
@@ -1247,8 +1245,13 @@ async fn start_turn(
     }
     subthreads::detach_if_over(&state.db, &existing)?;
     let existing = model_changes::apply_pending(&state, existing).await?;
-    let attachments: Vec<Attachment> = match store::queued_start(&state.db, &task_id)? {
-        Some(held) => held.attachments.into_iter().chain(attachments).collect(),
+    let queued_before = store::queued_start(&state.db, &task_id)?;
+    let held_before = queued_before.as_ref().and_then(|start| start.held);
+    let releases_held_turn = held_before.is_some()
+        && attachments.is_empty()
+        && effective_prompt == super::task_lifecycle::DEFAULT_RESUME_PROMPT;
+    let attachments: Vec<Attachment> = match queued_before {
+        Some(queued) => queued.attachments.into_iter().chain(attachments).collect(),
         None => attachments,
     };
     let effective_prompt = match store::held_prompt(&state.db, &task_id)? {
@@ -1265,20 +1268,6 @@ async fn start_turn(
             &problem.message,
         );
     }
-    let effective_prompt = match super::blockers::prompt_section(&state, &existing).await? {
-        Some(section) => format!("{effective_prompt}\n\n{section}"),
-        None => effective_prompt,
-    };
-    let effective_prompt = match push_failure_section(&existing) {
-        Some(section) => format!("{effective_prompt}\n\n{section}"),
-        None => effective_prompt,
-    };
-    let extra_repo_notes = checkout_queue::take_extra_repo_notes(&task_id);
-    let effective_prompt = if extra_repo_notes.is_empty() {
-        effective_prompt
-    } else {
-        format!("{effective_prompt}\n\n{}", extra_repo_notes.join("\n"))
-    };
 
     // Reopening a closed thread must not take its item back from the thread that has it now.
     if let Some(ref key) = existing.work_key {
@@ -1320,6 +1309,41 @@ async fn start_turn(
         task_id: task_id.clone(),
         run_id: run_id.clone(),
         disarmed: false,
+    };
+
+    if let Some(reason) = update_wait(&state, &task_id, &existing).await {
+        let turn = HeldPrompt {
+            prompt: effective_prompt,
+            reason,
+            resolution,
+            keeps_queued_merge: releases_held_turn,
+            start: QueuedStart {
+                attachments,
+                restart_resume: after_restart,
+                held: Some(HeldTurn {
+                    keeps_resolution: held_before.is_some_and(|held| held.keeps_resolution),
+                    pinned: compute_pinned || held_before.is_some_and(|held| held.pinned),
+                }),
+            },
+        };
+        let parked = park_turn(&state, &task_id, turn).await;
+        state.orchestrator.finish_active_task(&task_id, &run_id).await;
+        return parked;
+    }
+
+    let effective_prompt = match super::blockers::prompt_section(&state, &existing).await? {
+        Some(section) => format!("{effective_prompt}\n\n{section}"),
+        None => effective_prompt,
+    };
+    let effective_prompt = match push_failure_section(&existing) {
+        Some(section) => format!("{effective_prompt}\n\n{section}"),
+        None => effective_prompt,
+    };
+    let extra_repo_notes = checkout_queue::take_extra_repo_notes(&task_id);
+    let effective_prompt = if extra_repo_notes.is_empty() {
+        effective_prompt
+    } else {
+        format!("{effective_prompt}\n\n{}", extra_repo_notes.join("\n"))
     };
 
     if let Err(err) = store::add_task_message_with_attachments(
@@ -1364,7 +1388,9 @@ async fn start_turn(
             ..r
         }),
     };
-    state.orchestrator.clear_queued_merge_state(&task_id).await;
+    if !releases_held_turn {
+        state.orchestrator.clear_queued_merge_state(&task_id).await;
+    }
     let change_cause = if target.preferred.is_some() {
         ModelChangeCause::ProviderLimit
     } else {
@@ -1403,8 +1429,8 @@ async fn start_turn(
             status: Some(OrchTaskStatus::Running),
             current_activity: Some(Some("Starting…".to_string())),
             error: Some(None),
-            merge_queued: Some(false),
-            merge_queued_strategy: Some(None),
+            merge_queued: (!releases_held_turn).then_some(false),
+            merge_queued_strategy: (!releases_held_turn).then_some(None),
             merge_in_progress: Some(false),
             merged_at: Some(None),
             acknowledged_at: Some(None),
@@ -1412,7 +1438,7 @@ async fn start_turn(
             auto_resumed_at: (!after_restart).then_some(None),
             auto_resume_count: (!after_restart).then_some(0),
             merge_blocker: Some(None),
-            merge_check: Some(None),
+            merge_check: (!releases_held_turn).then_some(None),
             conflict_resolution: Some(conflict_resolution),
             loop_state: next_loop_state,
             ..Default::default()
@@ -1486,6 +1512,76 @@ async fn start_turn(
     Ok(returned_task)
 }
 
+/// why: asked after registering, so a hold set meanwhile still counts this turn or stops it.
+async fn update_wait(state: &AppState, task_id: &str, task: &OrchTask) -> Option<String> {
+    let hold = state.orchestrator.update_hold();
+    let hub_wait = |local: bool| {
+        hold.holds(local)
+            .then(|| super::update_hold::HUB_UPDATE_WAIT_REASON.to_string())
+    };
+    match task.node_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+        Some(node_id) => {
+            state.orchestrator.mark_turn_elsewhere(task_id).await;
+            hub_wait(false).or_else(|| state.workers.update_wait_reason_for(state, node_id))
+        }
+        None => hub_wait(true),
+    }
+}
+
+struct HeldPrompt {
+    prompt: String,
+    reason: String,
+    resolution: ResolutionChange,
+    keeps_queued_merge: bool,
+    start: QueuedStart,
+}
+
+async fn park_turn(state: &AppState, task_id: &str, turn: HeldPrompt) -> Result<OrchTask, String> {
+    let HeldPrompt {
+        prompt,
+        reason,
+        resolution,
+        keeps_queued_merge,
+        mut start,
+    } = turn;
+    if let Some(held) = start.held.as_mut() {
+        held.keeps_resolution |= !matches!(resolution, ResolutionChange::Clear);
+    }
+    store::abandon_remote_runs(&state.db, task_id)?;
+    store::hold_prompt(&state.db, task_id, &prompt)?;
+    if !keeps_queued_merge {
+        state.orchestrator.clear_queued_merge_state(task_id).await;
+    }
+    let conflict_resolution = match resolution {
+        ResolutionChange::Clear => Some(None),
+        ResolutionChange::Set(next) => Some(Some(next)),
+        ResolutionChange::Keep => None,
+    };
+    store::update_task(
+        &state.db,
+        task_id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Queued),
+            current_activity: Some(None),
+            error: Some(None),
+            merge_queued: (!keeps_queued_merge).then_some(false),
+            merge_queued_strategy: (!keeps_queued_merge).then_some(None),
+            acknowledged_at: Some(None),
+            conflict_resolution,
+            ..Default::default()
+        },
+    )?
+    .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+    store::set_queue_reason(&state.db, task_id, Some(&reason))?;
+    store::set_queued_start(&state.db, task_id, &start)?;
+    let task = store::get_task(&state.db, task_id)?
+        .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+    state
+        .orchestrator
+        .publish_event(state, OrchEvent::TaskUpdated { task: task.clone() });
+    Ok(task)
+}
+
 enum TurnSource {
     Prompt(String),
     Reattached(ReattachedRun),
@@ -1513,6 +1609,7 @@ pub(super) async fn reattach_remote_turn(
         run_id: run_id.clone(),
         disarmed: false,
     };
+    state.orchestrator.mark_turn_elsewhere(task_id).await;
     let still_working = matches!(
         existing.status,
         OrchTaskStatus::Queued | OrchTaskStatus::Running
@@ -1725,34 +1822,6 @@ fn spawn_turn_pipeline(
         let mut stream_err: Option<String> = None;
         let mut last_activity = String::from("Starting…");
         let mut last_progress_emit = Instant::now() - PROGRESS_THROTTLE;
-        let mut last_summary_hint = Instant::now() - SUMMARY_MILESTONE_HINT_INTERVAL;
-
-        let maybe_hint_milestone = |last_hint: &mut Instant,
-                                    accumulated: &str,
-                                    thoughts: &[String],
-                                    tool_calls: &[ToolCallRecord],
-                                    force_check: bool| {
-            if !force_check && last_hint.elapsed() < SUMMARY_MILESTONE_HINT_INTERVAL {
-                return;
-            }
-            let has_progress = tool_calls.len() >= 2
-                || thoughts.len() >= 2
-                || accumulated.trim().chars().count() >= 180
-                || tool_calls.iter().any(|tc| {
-                    matches!(
-                        tc.status.trim().to_ascii_lowercase().as_str(),
-                        "completed" | "done" | "failed" | "error"
-                    )
-                });
-            if has_progress {
-                *last_hint = Instant::now();
-                activity_summary::schedule_background_refresh(
-                    &state,
-                    &task.id,
-                    SummaryRefreshPriority::Milestone,
-                );
-            }
-        };
 
         while let Some(ev) = acp_rx.recv().await {
             match ev {
@@ -1778,13 +1847,6 @@ fn spawn_turn_pipeline(
                                 tool_call: None,
                                 delta_preview: Some(tail_preview(&accumulated, DELTA_PREVIEW_CHARS)),
                             },
-                        );
-                        maybe_hint_milestone(
-                            &mut last_summary_hint,
-                            &accumulated,
-                            &thoughts,
-                            &tool_calls,
-                            false,
                         );
                     }
                 }
@@ -1819,13 +1881,6 @@ fn spawn_turn_pipeline(
                                 },
                             },
                         );
-                        maybe_hint_milestone(
-                            &mut last_summary_hint,
-                            &accumulated,
-                            &thoughts,
-                            &tool_calls,
-                            false,
-                        );
                     }
                 }
                 AcpStreamEvent::ToolCall(tc) => {
@@ -1833,10 +1888,6 @@ fn spawn_turn_pipeline(
                         &tc.kind,
                         &tc.title,
                         tc.input.as_ref(),
-                    );
-                    let tool_settled = matches!(
-                        tc.status.trim().to_ascii_lowercase().as_str(),
-                        "completed" | "done" | "failed" | "error"
                     );
                     last_activity = act.clone();
                     upsert_tool_call(&mut tool_calls, tc.clone());
@@ -1876,13 +1927,6 @@ fn spawn_turn_pipeline(
                                 Some(tail_preview(&accumulated, DELTA_PREVIEW_CHARS))
                             },
                         },
-                    );
-                    maybe_hint_milestone(
-                        &mut last_summary_hint,
-                        &accumulated,
-                        &thoughts,
-                        &tool_calls,
-                        tool_settled,
                     );
                 }
                 AcpStreamEvent::Error(err) => {
@@ -2298,14 +2342,6 @@ fn spawn_turn_pipeline(
                         .publish_event(&state, OrchEvent::TaskUpdated { task: updated });
                 }
             }
-            // Even when the worker already called `task_complete` or `task_request_decision`
-            // mid-turn, clearing `live_transcript` and persisting the final assistant message
-            // changes the resting fingerprint — refresh immediately so the final cache is warm.
-            activity_summary::schedule_background_refresh(
-                &state,
-                &task.id,
-                SummaryRefreshPriority::Immediate,
-            );
             let should_run_loop_hook = latest_task.has_active_loop()
                 && !latest_task.is_blocked()
                 && !latest_task.is_waiting_on_subthreads()

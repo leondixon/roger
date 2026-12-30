@@ -6,6 +6,7 @@ use roger_core::{
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::approvals::{ApprovalRule, ApprovalScope};
+use roger_state::client::ApiError;
 use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
@@ -1382,4 +1383,214 @@ fn a_mac_is_paired_from_the_hub_settings() {
         ]),
     );
     shots(&mut app, "hub-mac-pairing");
+}
+
+fn on_the_hub(update: HubUpdateStatus) -> TestHarness<impl ViewRenderer> {
+    let mut state = live();
+    state.this_machine.hub = true;
+    state.apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+    state.apply_response(
+        &ApiCommand::from(HubCommand::UpdateStatus {}),
+        ApiResponse::Hub(HubReply::UpdateStatus(Box::new(update))),
+    );
+    state.take_effects();
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1440.0, 1100.0));
+    app
+}
+
+fn hub_update(state: HubUpdateState, target: Option<&str>) -> HubUpdateStatus {
+    HubUpdateStatus {
+        hub_name: "orchard".into(),
+        state,
+        running_commit: Some("9d5c1aa313f007530069".into()),
+        target_commit: target.map(str::to_string),
+        error: Some("cargo build stopped with code 101".into()),
+        detail: Some("2 threads are still running".into()),
+        ..Default::default()
+    }
+}
+
+fn api_requests(app: &mut TestHarness<impl ViewRenderer>) -> Vec<ApiCommand> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => Some(*command),
+            _ => None,
+        })
+        .collect()
+}
+
+fn update_requests(app: &mut TestHarness<impl ViewRenderer>) -> Vec<ApiCommand> {
+    api_requests(app)
+        .into_iter()
+        .filter(|command| matches!(command, ApiCommand::Hub(_)))
+        .collect()
+}
+
+#[test]
+fn each_hub_update_state_is_said_in_words_with_its_one_button() {
+    use HubUpdateAction::{Check, Retry, UpdateNow};
+    use HubUpdateState as State;
+    let newer = Some("4be21f07c9a1d35e8f6b");
+    let cases = [
+        (State::UpToDate, None, "Up to date with main", Some(("Check now", Check))),
+        (State::UpToDate, newer, "Behind main (4be21f0)", Some(("Update now", UpdateNow))),
+        (State::Building, newer, "Building 4be21f0", None),
+        (State::Rehearsing, newer, "Testing the new build", None),
+        (State::NeedsApproval, newer, "Needs your OK", Some(("Update now", UpdateNow))),
+        (State::WaitingForIdle, newer, "Waiting for work to finish", Some(("Update now", UpdateNow))),
+        (State::Restarting, newer, "Restarting", None),
+        (State::Failed, newer, "Update failed", Some(("Retry", Retry))),
+        (State::RolledBack, newer, "Went back to the previous build", Some(("Retry", Retry))),
+        (State::Offline, None, "Can't reach GitHub", Some(("Check now", Check))),
+        (State::CustomBuild, None, "Custom build, not updated automatically", Some(("Check now", Check))),
+        (State::Unsupported, newer, "Can't update itself", None),
+    ];
+    for (state, target, said, button) in cases {
+        let mut app = on_the_hub(hub_update(state, target));
+        run(
+            &mut app,
+            json!([
+                { "op": "assert_node", "test_id": "hub-update-state", "label_contains": "9d5c1aa" },
+                { "op": "assert_node", "test_id": "hub-update-state", "label_contains": said }
+            ]),
+        );
+        let note = match state {
+            State::NeedsApproval => Some("Macs stop syncing until Roger.app is updated"),
+            State::Failed | State::RolledBack => Some("cargo build stopped"),
+            State::WaitingForIdle => Some("2 threads are still running"),
+            _ => None,
+        };
+        if let Some(note) = note {
+            run(
+                &mut app,
+                json!([{ "op": "assert_node", "test_id": "hub-update-note", "label_contains": note }]),
+            );
+        }
+        let Some((name, action)) = button else {
+            run(
+                &mut app,
+                json!([{ "op": "assert_absent", "test_id": "hub-update-action" }]),
+            );
+            continue;
+        };
+        run(
+            &mut app,
+            json!([
+                { "op": "assert_node", "test_id": "hub-update-action", "label_contains": name },
+                { "op": "click", "test_id": "hub-update-action" }
+            ]),
+        );
+        assert_eq!(
+            update_requests(&mut app),
+            [ApiCommand::from(HubCommand::Update { action })],
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn the_follow_main_switch_changes_whether_the_hub_follows_main() {
+    let mut app = on_the_hub(hub_update(HubUpdateState::UpToDate, None));
+    shots(&mut app, "hub-update");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-follow-main", "checked": true },
+            { "op": "click", "test_id": "hub-follow-main" }
+        ]),
+    );
+    assert_eq!(
+        update_requests(&mut app),
+        [ApiCommand::from(HubCommand::FollowMain { follow_main: false })]
+    );
+}
+
+#[test]
+fn the_hub_is_asked_about_updates_only_with_a_hub_and_an_older_one_shows_nothing() {
+    let ask = ApiCommand::from(HubCommand::UpdateStatus {});
+    let open = |state: &mut AppState| {
+        state.apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+        state
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                BackendEffect::Api(command) => Some(*command),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(!open(&mut live()).contains(&ask));
+
+    let mut member = live();
+    member.features.settings.hub.connected = true;
+    member.now_ms = 1_000_000;
+    assert!(open(&mut member).contains(&ask));
+    member.apply_response(
+        &ask,
+        ApiResponse::Hub(HubReply::UpdateStatus(Box::new(hub_update(
+            HubUpdateState::UpToDate,
+            None,
+        )))),
+    );
+    let asked_again = |state: &mut AppState, after_ms: i64| {
+        state.tick(state.now_ms + after_ms);
+        state
+            .take_effects()
+            .iter()
+            .any(|effect| matches!(effect, BackendEffect::Api(command) if **command == ask))
+    };
+    asked_again(&mut member, 1_000);
+    assert!(asked_again(&mut member, 6_000));
+
+    member.status_toast = None;
+    member.apply_failure(
+        &ask,
+        &ApiError {
+            status: Some(404),
+            ..ApiError::local("Not Found")
+        },
+    );
+    assert_eq!(member.status_toast, None);
+    let mut app = harness(member);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-test" },
+            { "op": "assert_absent", "test_id": "hub-update-state" },
+            { "op": "assert_absent", "test_id": "hub-follow-main" }
+        ]),
+    );
+}
+
+#[test]
+fn a_hub_whose_update_needs_someone_raises_the_worker_alert() {
+    const CHECKED_MS: i64 = 1_800_000_000_000;
+    let hour = 3_600_000;
+    let alert = |update: HubUpdateStatus, now_ms: i64| {
+        let mut state = live();
+        state.now_ms = now_ms;
+        state.this_machine.hub = true;
+        state.apply_server_event(ServerEvent::HubUpdateChanged(update));
+        state.worker_mismatch_alert().map(|alert| alert.title)
+    };
+    let with = |state| HubUpdateStatus {
+        last_checked_at: Some("2027-01-15T08:00:00Z".into()),
+        ..hub_update(state, None)
+    };
+    for (state, title) in [
+        (HubUpdateState::Failed, "Hub update failed"),
+        (HubUpdateState::RolledBack, "Hub update rolled back"),
+        (HubUpdateState::NeedsApproval, "Hub update needs your OK"),
+    ] {
+        assert_eq!(alert(with(state), CHECKED_MS).as_deref(), Some(title));
+    }
+    assert_eq!(alert(with(HubUpdateState::WaitingForIdle), CHECKED_MS), None);
+    let offline = with(HubUpdateState::Offline);
+    assert_eq!(alert(offline.clone(), CHECKED_MS + hour / 2), None);
+    assert_eq!(
+        alert(offline, CHECKED_MS + 2 * hour).as_deref(),
+        Some("Hub can't reach GitHub")
+    );
 }

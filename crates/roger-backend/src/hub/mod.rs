@@ -3,16 +3,25 @@ pub mod cli;
 pub mod phone_app;
 pub(crate) mod project_work;
 pub mod transfer;
+pub mod updater;
+#[cfg(test)]
+mod updater_tests;
 
-use crate::app::ServerState;
+use crate::app::{AuthContext, ServerState};
+use crate::http::err_resp;
 use crate::mcp::secrets::write_private;
-use axum::{extract::State, routing::get, Json, Router};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::{routing::get, Extension, Json, Router};
+use roger_protocol::{HubUpdateAsk, HubUpdateSettings};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+const UPDATE_ROUTE: &str = "/api/hub/update";
 pub const MACHINE_ID_FILE: &str = "machine_id";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -142,6 +151,63 @@ pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/hub", get(get_hub))
         .route("/api/hub/workers", get(get_hub_workers))
+        .route(
+            UPDATE_ROUTE,
+            get(update_status).post(ask_for_update).put(change_update_settings),
+        )
+}
+
+fn owner_only(auth: &AuthContext) -> Result<(), Response> {
+    if matches!(auth, AuthContext::UiClient) {
+        return Ok(());
+    }
+    Err(err_resp(
+        StatusCode::FORBIDDEN,
+        "Only Roger's window can update the hub.".to_string(),
+    ))
+}
+
+async fn update_status(State(state): State<ServerState>) -> Response {
+    if state.hub_identity.hub {
+        return Json(state.hub_updater.status(&state)).into_response();
+    }
+    crate::sync::forward_to_hub(&state, reqwest::Method::GET, UPDATE_ROUTE, None).await
+}
+
+async fn ask_for_update(
+    State(state): State<ServerState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(ask): Json<HubUpdateAsk>,
+) -> Response {
+    if let Err(resp) = owner_only(&auth) {
+        return resp;
+    }
+    if !state.hub_identity.hub {
+        let body = serde_json::json!(ask);
+        return crate::sync::forward_to_hub(&state, reqwest::Method::POST, UPDATE_ROUTE, Some(body))
+            .await;
+    }
+    state.hub_updater.ask(ask.action);
+    Json(state.hub_updater.status(&state)).into_response()
+}
+
+async fn change_update_settings(
+    State(state): State<ServerState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(settings): Json<HubUpdateSettings>,
+) -> Response {
+    if let Err(resp) = owner_only(&auth) {
+        return resp;
+    }
+    if !state.hub_identity.hub {
+        let body = serde_json::json!(settings);
+        return crate::sync::forward_to_hub(&state, reqwest::Method::PUT, UPDATE_ROUTE, Some(body))
+            .await;
+    }
+    match state.hub_updater.set_follow_main(&state, settings.follow_main) {
+        Ok(()) => Json(state.hub_updater.status(&state)).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }
 
 async fn get_hub_workers(
@@ -178,7 +244,6 @@ mod tests {
     use crate::build_app;
     use crate::db::Database;
     use crate::runtime::agent_registry::AgentRegistry;
-    use axum::http::StatusCode;
     use serde_json::Value;
     use std::sync::Arc;
     use tokio::net::TcpListener;

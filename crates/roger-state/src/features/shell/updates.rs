@@ -1,4 +1,5 @@
 use crate::features::settings::HubStatus;
+use crate::logic::integrations::dates::parse_iso_ms;
 use crate::logic::threads::agent_updates::{
     derive_agent_update_display, summarize_update_outcomes, AgentUpdateDisplay,
 };
@@ -6,11 +7,18 @@ use crate::logic::threads::toast::ToastVariant as NoticeVariant;
 use crate::{AppState, BackendEffect};
 use roger_core::{AppUpdateState, NativeAction, ShellAction, ToastVariant, UiAction};
 use roger_protocol::{
-    AgentUpdateOutcome, SettingsCommand, SyncState, WorkerMismatchKind, WorkerNodeStatus,
-    WorkerNodeView, WorkerUpdateState,
+    AgentUpdateOutcome, HubUpdateState, SettingsCommand, SyncState, WorkerMismatchKind,
+    WorkerNodeStatus, WorkerNodeView, WorkerUpdateState,
 };
 
 pub const WORKER_ALERT_AUTO_MINIMIZE_MS: i64 = 5_000;
+const HUB_OFFLINE_ALERT_MS: i64 = 3_600_000;
+
+struct HubUpdateProblem {
+    title: &'static str,
+    detail: String,
+    failed: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct WorkerAlertTray {
@@ -134,12 +142,16 @@ impl AppState {
                 || (hub.connected && hub.sync_unsupported)
                 || matches!(hub.status, HubStatus::OlderBackend));
 
-        let count = affected_workers.len() + usize::from(hub_needs_update);
+        let update_problem = self.hub_update_problem();
+        let hub_affected = hub_needs_update || update_problem.is_some();
+
+        let count = affected_workers.len() + usize::from(hub_affected);
         if count == 0 {
             return None;
         }
 
-        let has_danger = affected_workers.iter().any(|w| worker_is_danger(w));
+        let has_danger = affected_workers.iter().any(|w| worker_is_danger(w))
+            || update_problem.as_ref().is_some_and(|problem| problem.failed);
         let severity = if has_danger {
             WorkerAlertSeverity::Danger
         } else {
@@ -160,12 +172,30 @@ impl AppState {
             "Hub is running an older Roger backend without hub support.".to_string()
         };
 
+        let (hub_title, hub_detail) = match update_problem {
+            Some(problem) if !hub_needs_update => (problem.title, problem.detail),
+            _ => ("Hub version mismatch", hub_detail),
+        };
+
         let (title, detail) = if affected_workers.is_empty() {
-            ("Hub version mismatch".to_string(), hub_detail)
-        } else if affected_workers.len() == 1 && !hub_needs_update {
+            (hub_title.to_string(), hub_detail)
+        } else if affected_workers.len() == 1 && !hub_affected {
             single_worker_alert_copy(affected_workers[0])
         } else {
-            multi_alert_copy(&affected_workers, hub_needs_update, &hub_detail)
+            let (title, detail) = multi_alert_copy(&affected_workers, hub_affected, &hub_detail);
+            if hub_affected && !hub_needs_update {
+                let noun = if affected_workers.len() == 1 {
+                    "worker"
+                } else {
+                    "workers"
+                };
+                (
+                    format!("{} {noun} and hub need attention", affected_workers.len()),
+                    detail,
+                )
+            } else {
+                (title, detail)
+            }
         };
 
         Some(WorkerMismatchAlert {
@@ -174,6 +204,60 @@ impl AppState {
             title,
             detail,
         })
+    }
+
+    fn hub_update_problem(&self) -> Option<HubUpdateProblem> {
+        if self.connection.is_demo() {
+            return None;
+        }
+        let hub = &self.features.settings.hub;
+        let update = hub.update.as_ref()?;
+        let said = |fallback: &str| {
+            update
+                .error
+                .as_deref()
+                .map(str::trim)
+                .filter(|error| !error.is_empty())
+                .unwrap_or(fallback)
+                .to_string()
+        };
+        let problem = |title, detail, failed| {
+            Some(HubUpdateProblem {
+                title,
+                detail,
+                failed,
+            })
+        };
+        match update.state {
+            HubUpdateState::Failed => problem(
+                "Hub update failed",
+                said("Open Workers to see why and retry."),
+                true,
+            ),
+            HubUpdateState::RolledBack => problem(
+                "Hub update rolled back",
+                said("The hub went back to the previous build."),
+                false,
+            ),
+            HubUpdateState::NeedsApproval => problem(
+                "Hub update needs your OK",
+                "It changes the sync tables, so Macs stop syncing until Roger.app is updated on them. Open Workers to approve it."
+                    .to_string(),
+                false,
+            ),
+            HubUpdateState::Offline => {
+                let checked = parse_iso_ms(update.last_checked_at.as_deref()?)?;
+                if self.now_ms - checked <= HUB_OFFLINE_ALERT_MS {
+                    return None;
+                }
+                problem(
+                    "Hub can't reach GitHub",
+                    "The hub has not been able to check for updates for over an hour.".to_string(),
+                    false,
+                )
+            }
+            _ => None,
+        }
     }
 
     pub fn worker_alert_minimized(&self) -> bool {

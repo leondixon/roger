@@ -1,17 +1,22 @@
 use super::{link_button, small_button, Dock};
+use crate::features::settings::widgets::{BtnSize, View};
+use crate::features::settings::{
+    is_busy, is_manual_only, manual_only_reason, run, threads_on, Search,
+};
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, Color, CursorKind, DockAction, Ease, Edges, FontKind, FontWeight, IconKind,
-    PerfDisplayStyle, PerfProcessUsage, Role, SettingsSection, Shadow, TextAlign, TextStyle,
-    ThemeMode, UiAction, UiCommand,
+    PerfDisplayStyle, PerfProcessUsage, Role, SettingsAction, SettingsSection, Shadow, TextAlign,
+    TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    button, divider, label, paragraph, popover, spacer, split_wrapping_row, wrapping_row,
-    ButtonVariant,
+    button, divider, label, paragraph, popover, scroll_area, spacer, split_wrapping_row,
+    wrapping_row, ButtonVariant,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{
-    ComputeSnapshot, LoadStage, NodeRoutingMode, OrchTaskStatus, WorkerNodeStatus, WorkerNodeView,
+    ComputeSnapshot, LoadStage, NodeRoutingMode, OrchTaskStatus, WorkerCommand, WorkerNodeStatus,
+    WorkerNodeView, WorkerUpdateState,
 };
 use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::provider_usage::{
@@ -20,6 +25,7 @@ use roger_state::logic::integrations::provider_usage::{
 
 const COMPUTE_POPOVER: &str = "dock-compute";
 const COMPUTE_STRIP: &str = "dock-compute-strip";
+const FORCE_UPDATE_KEY: &str = "dock-force-update:";
 
 fn brand_icon_and_color(ctx: &RenderCtx<'_>, provider: UsageProvider) -> (IconKind, Color) {
     let dark = ctx.tokens.theme == ThemeMode::Dark;
@@ -902,6 +908,7 @@ fn is_worker_online(worker: &WorkerNodeView) -> bool {
 
 fn worker_has_version_mismatch(worker: &WorkerNodeView) -> bool {
     worker.update_available
+        || worker.mismatch.is_some()
         || worker
             .capabilities
             .worker_version
@@ -1260,10 +1267,11 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
     section.children(popover(
         ctx.ui,
         COMPUTE_POPOVER,
+        // why: beside the dock the panel gets the window's full height, which its workers need.
         Placement {
-            side: Side::Top,
+            side: Side::Left,
             align: Align::End,
-            offset: 6.0,
+            offset: 10.0,
         },
         tokens,
         || compute_panel(ctx, compute, &metrics),
@@ -1328,9 +1336,8 @@ fn compute_panel(
             text
         },
     );
-    let mut panel = Element::column(Role::Dialog)
-        .with_label("Performance and compute caps")
-        .with_style(LayoutStyle::column().w(268.0).p(10.0).gap(10.0))
+    let mut panel = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().p(10.0).gap(10.0).shrink(0.0))
         .child(
             split_wrapping_row(6.0)
                 .child(
@@ -1671,6 +1678,7 @@ fn compute_panel(
                 .with_border(Border::new(1.0, tokens.border_subtle))
                 .with_radius(tokens.radius_sm)
                 .child(head);
+            let mut update = worker_update(ctx, worker);
             if online {
                 if let Some(load) = telemetry.load.as_ref() {
                     if matches!(load.stage, LoadStage::Holding | LoadStage::Pausing) {
@@ -1690,6 +1698,7 @@ fn compute_panel(
                         }
                     }
                 }
+                card = card.children(update.take());
                 let load_caps = telemetry.load.as_ref().map(|l| l.caps);
                 let cap_or = |val: Option<u8>, default: u8| val.filter(|v| *v > 0).unwrap_or(default);
                 let cpu_cap = cap_or(load_caps.map(|c| c.cpu_pct), 90);
@@ -1726,6 +1735,7 @@ fn compute_panel(
                     caps_active,
                 ));
             }
+            card = card.children(update);
             worker_inner = worker_inner.child(card);
         }
         workers_block = workers_block.child(worker_inner);
@@ -1850,7 +1860,7 @@ fn compute_panel(
     } else {
         tokens.text_secondary
     };
-    panel.child(
+    let panel = panel.child(
         Element::column(Role::Region)
             .with_style(LayoutStyle::column().w_full().gap(6.0))
             .child(divider(tokens))
@@ -1876,7 +1886,165 @@ fn compute_panel(
                             .child(label("Settings", 10.0, FontWeight::Medium, settings_ink)),
                     ),
             ),
-    )
+    );
+    Element::column(Role::Dialog)
+        .with_label("Performance and compute caps")
+        .with_style(LayoutStyle::column().w(268.0).min_h(0.0))
+        .child(
+            scroll_area(ctx.ui, "dock-compute-scroll", tokens)
+                .with_style(LayoutStyle::column().w_full().min_h(0.0).clip())
+                .child(panel),
+        )
+}
+
+fn worker_update(ctx: &RenderCtx<'_>, worker: &WorkerNodeView) -> Option<Element> {
+    let tokens = ctx.tokens;
+    let id = &worker.id;
+    let status = &worker.update_status;
+    let line = |text: &str, color: Color| {
+        label(text, 9.5, FontWeight::Medium, color)
+            .ellipsis()
+            .with_test_id(format!("dock-worker-update-state-{id}"))
+            .with_label(text)
+            .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0))
+    };
+    let row = || {
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().w_full().min_w(0.0).gap(6.0).align(Align::Center))
+    };
+    let progress = match status.state {
+        WorkerUpdateState::Uploading => Some("Uploading the new build…"),
+        WorkerUpdateState::Building => Some("Building the new version…"),
+        WorkerUpdateState::Restarting => Some("Restarting…"),
+        _ => None,
+    };
+    if let Some(progress) = progress {
+        return Some(row().child(line(progress, tokens.accent_text)));
+    }
+    if !is_worker_online(worker) {
+        return None;
+    }
+    let failed = status.state == WorkerUpdateState::Failed;
+    let waiting = status.state == WorkerUpdateState::WaitingForIdle;
+    let unsupported = status.state == WorkerUpdateState::Unsupported;
+    if !(failed || waiting || unsupported || worker_has_version_mismatch(worker)) {
+        return None;
+    }
+    if is_manual_only(worker) {
+        return Some(
+            row().child(
+                line("Update by hand", tokens.warning)
+                    .with_tooltip(manual_only_reason(worker)),
+            ),
+        );
+    }
+    let busy = waiting || is_busy(ctx.state, worker);
+    let locked = ctx.state.hub_transfer_locked();
+    let view = View {
+        ctx,
+        state: ctx.state,
+        tokens,
+        search: Search::default(),
+    };
+    let key = format!("{FORCE_UPDATE_KEY}{id}");
+    let confirming = ctx.state.features.settings.draft.confirming.as_deref() == Some(&key);
+    if busy && confirming && !locked {
+        return Some(force_update_confirm(&view, worker));
+    }
+    let upgrade = WorkerCommand::Upgrade { id: id.clone() };
+    let pending = ctx.state.is_loading(upgrade.clone())
+        || ctx
+            .state
+            .is_loading(WorkerCommand::ForceUpgrade { id: id.clone() });
+    let (button_id, text) = if busy {
+        (format!("dock-worker-force-{id}"), "Force update")
+    } else {
+        (format!("dock-worker-update-{id}"), "Update")
+    };
+    let action_button = if pending || locked {
+        view.disabled_button_sized(
+            &button_id,
+            if pending { "Starting…" } else { text },
+            ButtonVariant::Secondary,
+            BtnSize::Xs,
+            true,
+        )
+    } else {
+        let action = if busy {
+            SettingsAction::Confirm(Some(key)).into()
+        } else {
+            run(upgrade)
+        };
+        view.card_button_xs(&button_id, text, ButtonVariant::Secondary, None, action)
+    };
+    let note = if failed {
+        let error = status
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|error| !error.is_empty())
+            .unwrap_or("The update failed.");
+        line(error, tokens.danger).with_tooltip(error)
+    } else if waiting {
+        line("Waiting for idle", tokens.warning)
+    } else {
+        spacer()
+    };
+    Some(row().child(note).child(action_button))
+}
+
+fn force_update_confirm(view: &View<'_>, worker: &WorkerNodeView) -> Element {
+    let tokens = view.tokens;
+    let id = &worker.id;
+    let threads = threads_on(view.state, id)
+        .len()
+        .max(worker.telemetry.active_slots);
+    let terminals = worker.telemetry.open_terminals as usize;
+    let counted = |count: usize, noun: &str| {
+        format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+    };
+    let effect = match (threads, terminals) {
+        (0, 0) => "Restarts this worker now".to_string(),
+        (0, terminals) => format!("Closes {}", counted(terminals, "open terminal")),
+        (threads, 0) => format!("Interrupts {}", counted(threads, "running thread")),
+        (threads, terminals) => format!(
+            "Interrupts {} and closes {}",
+            counted(threads, "running thread"),
+            counted(terminals, "terminal")
+        ),
+    };
+    Element::column(Role::Region)
+        .with_test_id(format!("dock-worker-confirm-{id}"))
+        .with_label(effect.clone())
+        .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
+        .child(paragraph(effect, 10.0, tokens.warning, 1.35))
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .justify(Justify::End),
+                )
+                .child(view.card_button_xs(
+                    &format!("dock-worker-force-confirm-{id}"),
+                    "Force update",
+                    ButtonVariant::Danger,
+                    None,
+                    SettingsAction::UpdateBusyWorker {
+                        id: id.clone(),
+                        force: true,
+                    },
+                ))
+                .child(view.card_button_xs(
+                    &format!("dock-worker-force-cancel-{id}"),
+                    "Cancel",
+                    ButtonVariant::Secondary,
+                    None,
+                    SettingsAction::Confirm(None),
+                )),
+        )
 }
 
 pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {

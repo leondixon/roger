@@ -751,7 +751,6 @@ export type OrchEvent =
       approval: ApprovalRequestRecord;
     }
   | { kind: 'approval_resolved'; task_id: string; approval: ApprovalRequestRecord }
-  | { kind: 'task_activity_summary_updated'; summary: OrchActivitySummary }
   | { kind: 'plan_reply_updated'; reply: OrchPlanReply }
   | { kind: 'plan_side_chat_updated'; side_chat: OrchPlanSideChat }
   | { kind: 'artifact_side_chat_updated'; side_chat: OrchArtifactSideChat }
@@ -1037,26 +1036,6 @@ export interface OrchTaskDetailResponse {
   decisions: OrchDecision[];
   artifacts: OrchArtifact[];
   model_changes: ModelChange[];
-}
-
-export interface OrchActivityStep {
-  phase: string;
-  summary: string;
-  status: 'done' | 'in_progress' | 'blocked' | 'failed' | string;
-}
-
-export interface OrchActivitySummary {
-  task_id: string;
-  headline: string;
-  current_focus: string | null;
-  steps: OrchActivityStep[];
-  source: 'helium' | 'gemini_flash' | 'claude_haiku' | 'deterministic' | string;
-  model: string | null;
-  cached: boolean;
-  fingerprint: string;
-  message_count: number;
-  tool_call_count: number;
-  updated_at: string;
 }
 
 export interface OrchestratorResetResponse {

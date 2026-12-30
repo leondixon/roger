@@ -92,6 +92,9 @@ impl AppState {
                 HubReply::Info(info) => self.this_machine = *info,
                 HubReply::Workers(roster) => self.features.settings.hub.workers = roster.workers,
                 HubReply::OpenPhoneApp(app) => self.features.settings.phone_app = Some(*app),
+                HubReply::UpdateStatus(status) | HubReply::Update(status) | HubReply::FollowMain(status) => {
+                    self.features.settings.hub.update = Some(*status);
+                }
                 HubReply::Devices(list) => self.devices = list.devices,
                 HubReply::PairMac(code) => {
                     self.features.settings.mac_pairing = Some(*code);
@@ -128,10 +131,6 @@ impl AppState {
                 }
             }
             TaskReply::Detail(detail) => self.apply_task_detail(*detail),
-            TaskReply::ActivitySummary(summary) => {
-                let summaries = &mut self.features.inspector.summaries;
-                summaries.insert(summary.task_id.clone(), *summary);
-            }
             TaskReply::CatchUp(catch_up) => {
                 if let TaskCommand::CatchUp { task_id, .. } = command {
                     self.apply_catch_up_reply(task_id, *catch_up);
@@ -1311,6 +1310,13 @@ impl AppState {
             if self.mcp_failed(command, error.status) {
                 return true;
             }
+        }
+        // why: it is read again and again, and an older hub has no such route.
+        if let ApiCommand::Hub(HubCommand::UpdateStatus {}) = command {
+            if error.status == Some(404) {
+                self.features.settings.hub.update = None;
+            }
+            return true;
         }
         if let ApiCommand::Worker(command) = command {
             if self.worker_pair_failed(command, &error.message) {

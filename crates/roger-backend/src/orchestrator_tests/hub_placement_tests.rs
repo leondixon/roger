@@ -2,7 +2,9 @@ use super::lifecycle_fixture::{fixture, git, within_deadline, Fixture};
 use super::node_routing::WAIT_FOR_NODE_OPTION_ID;
 use super::spawn::{spawn_orchestrator_task, SpawnTaskRequest};
 use super::store::{self, UpdateOrchTaskParams};
-use super::ticket_manager::{force_start_queued_task, start_new_thread};
+use super::ticket_manager::{
+    force_start_queued_task, start_new_thread, start_retargeted_queued_task,
+};
 use super::turbo::switch_refusal;
 use super::turbo_tests::{
     in_lead_branch, keep_releasing, pair_worker, release, start_slices, wait_until,
@@ -460,6 +462,37 @@ async fn an_action_on_every_machine_runs_on_a_hub_without_project_work() {
         assert_eq!(subs.len(), 1);
         assert_eq!(subs[0].node_id, None);
         assert!(store::has_run_here(&f.state.db, &subs[0].id).unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_turn_held_for_an_update_waits_for_a_worker_once_the_hub_is_unpicked() {
+    within_deadline(async {
+        let f = hub().await;
+        let task = f.bare_thread("Picked the hub, then changed to Auto", None);
+        store::hold_prompt(&f.state.db, &task.id, "writefile: done.txt").unwrap();
+        store::set_queued_start(
+            &f.state.db,
+            &task.id,
+            &store::QueuedStart {
+                attachments: Vec::new(),
+                restart_resume: false,
+                held: Some(store::HeldTurn::default()),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(start_retargeted_queued_task(&f.state, &task.id).await, Ok(false));
+        let waiting = f.get(&task.id);
+        assert_eq!(waiting.status, OrchTaskStatus::Queued);
+        assert_eq!(waiting.queue_reason.as_deref(), Some(WAITS));
+
+        let node = pair_worker(&f, "mini", 4, None).await;
+        let releasing = keep_releasing(&f);
+        let done = f.wait_for(&task.id, "the held turn to run", at_rest).await;
+        releasing.abort();
+        assert_eq!((done.node_id, done.error), (Some(node), None));
     })
     .await;
 }

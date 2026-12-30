@@ -232,6 +232,72 @@ async fn an_override_covers_one_commit_only() {
     .await;
 }
 
+fn receipt(f: &Fixture, sha: &str) -> serde_json::Value {
+    let path = f.repo.join(format!(".git/roger/gate/{sha}.json"));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn the_app_pushes_main_only_when_every_commit_on_it_was_tested() {
+    within_deadline(async {
+        let f = gated(RULES).await;
+        let remote = f.tmp.join("remote.git");
+        let remote_main = || git(&remote, &["rev-parse", "main"]);
+        git(&f.tmp, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        git(&f.repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        git(&f.repo, &["push", "-q", "-u", "origin", "main"]);
+        let hook = f.repo.join(".githooks/pre-push");
+        write(&f.repo, ".githooks/pre-push", "#!/bin/sh\nexit 1\n");
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::write(f.repo.join(".git/info/exclude"), ".githooks\n").unwrap();
+        git(&f.repo, &["config", "core.hooksPath", ".githooks"]);
+
+        let (task, dir) = ready(&f, "tested").await;
+        commit(&dir, "base/src/extra.rs", "");
+        f.merge(&task.id, None).await;
+        let merged = settled(&f, &task.id).await;
+        assert!(merged.merged_at.is_some(), "{merged:?}");
+        assert_eq!(merged.merge_push_error, None);
+        let landed = git(&f.repo, &["rev-parse", "main"]);
+        assert_eq!(remote_main(), landed);
+        let passed = receipt(&f, &landed);
+        assert_eq!(passed["state"], "passed");
+        assert_eq!(passed["source"], "app");
+        assert_eq!(passed["crates"], json!(["base", "user"]));
+
+        let (task, dir) = ready(&f, "overridden").await;
+        commit(&dir, "other/src/lib.rs", "#[test]\nfn still_wrong() {\n    panic!();\n}\n");
+        f.merge(&task.id, None).await;
+        assert_eq!(code(&settled(&f, &task.id).await), Some(MergeBlockerCode::ChecksFailed));
+        f.merge(&task.id, Some(json!({ "override_checks": true }))).await;
+        f.wait_for(&task.id, "the overridden merge", |t| t.merged_at.is_some())
+            .await;
+        let landed = git(&f.repo, &["rev-parse", "main"]);
+        assert_eq!(remote_main(), landed);
+        assert_eq!(receipt(&f, &landed)["state"], "overridden");
+
+        commit(&f.repo, "docs/direct.md", "words\n");
+        let (task, dir) = ready(&f, "after a document").await;
+        commit(&dir, "docs/note.md", "words\n");
+        f.merge(&task.id, None).await;
+        assert_eq!(settled(&f, &task.id).await.merge_push_error, None);
+        let pushed = remote_main();
+        assert_eq!(pushed, git(&f.repo, &["rev-parse", "main"]));
+
+        commit(&f.repo, "base/src/direct.rs", "");
+        let (task, dir) = ready(&f, "after a direct commit").await;
+        commit(&dir, "docs/more.md", "words\n");
+        f.merge(&task.id, None).await;
+        let held = settled(&f, &task.id).await;
+        assert!(held.merged_at.is_some(), "{held:?}");
+        let error = held.merge_push_error.unwrap_or_default();
+        assert!(error.contains("base/src/direct.rs"), "{error}");
+        assert!(error.contains("git push origin main"), "{error}");
+        assert_eq!(remote_main(), pushed);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_branch_behind_main_is_tested_with_main_and_main_can_break_it() {
     within_deadline(async {

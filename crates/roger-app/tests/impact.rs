@@ -234,7 +234,7 @@ fn a_domain_filters_the_diff_until_the_filter_is_cleared() {
         &mut app,
         json!([{ "op": "assert_node", "test_id": "diff-filter-bar", "label_contains": "Filtered to Other repo files · 1 of 4 files" }]),
     );
-    click(&mut app, "inspector-tab-activity");
+    click(&mut app, "inspector-tab-guide");
     click(&mut app, "inspector-tab-diff");
     run(
         &mut app,
