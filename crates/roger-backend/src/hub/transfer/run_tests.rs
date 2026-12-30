@@ -108,7 +108,7 @@ struct World {
     host: Arc<FakeHost>,
     mini: FakeWorker,
     other: FakeWorker,
-    state: AppState,
+    state: ServerState,
     local_thread: String,
     worker_thread: String,
 }
@@ -119,7 +119,7 @@ impl Drop for World {
     }
 }
 
-fn thread(state: &AppState, title: &str, node: Option<&str>) -> String {
+fn thread(state: &ServerState, title: &str, node: Option<&str>) -> String {
     let id = store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -165,7 +165,7 @@ async fn world(faults: Option<Faults>) -> World {
     fs::create_dir_all(&dir).unwrap();
     let db = Database::open(&dir).unwrap();
     let agents = AgentRegistry::open(&dir).unwrap();
-    let mut state = AppState::new_with_data_dir(db, agents, dir, 0);
+    let mut state = ServerState::new_with_data_dir(db, agents, dir, 0);
     state.hub_identity.name = "MacBook".to_string();
     state.hub_transfer = Arc::new(TransferService::new(surroundings(faults)));
     drop(build_app(
@@ -199,7 +199,7 @@ async fn world(faults: Option<Faults>) -> World {
     source::restore_settings(&state, true, false).unwrap();
     state
         .workers
-        .ensure_connection(state.clone(), OTHER.to_string())
+        .ensure_connection(state.app.clone(), OTHER.to_string())
         .await;
     until("this Mac drives the worker", || {
         other.sessions.open.load(Ordering::SeqCst) == 1
@@ -247,11 +247,11 @@ impl World {
         status(&self.state).unwrap().unwrap()
     }
 
-    fn hub(&self) -> Option<AppState> {
+    fn hub(&self) -> Option<ServerState> {
         self.host.running.lock().unwrap().clone()
     }
 
-    fn home(state: &AppState, id: &str) -> Option<String> {
+    fn home(state: &ServerState, id: &str) -> Option<String> {
         state
             .db
             .with_conn(|conn| {
@@ -265,11 +265,11 @@ impl World {
             .unwrap()
     }
 
-    fn enabled(state: &AppState, id: &str) -> Option<bool> {
+    fn enabled(state: &ServerState, id: &str) -> Option<bool> {
         state.db.get_worker_node(id).unwrap().map(|n| n.enabled)
     }
 
-    fn autopilot_and_pause(state: &AppState) -> (bool, bool) {
+    fn autopilot_and_pause(state: &ServerState) -> (bool, bool) {
         let settings = state.db.get_settings().unwrap();
         (
             settings.ticket_manager_autopilot,
@@ -537,7 +537,7 @@ async fn pi_world(size: Size) -> World {
     fs::create_dir_all(&dir).unwrap();
     let db = Database::open(&dir).unwrap();
     let agents = AgentRegistry::open(&dir).unwrap();
-    let mut state = AppState::new_with_data_dir(db, agents, dir, 0);
+    let mut state = ServerState::new_with_data_dir(db, agents, dir, 0);
     state.hub_identity.name = "MacBook".to_string();
     state.hub_transfer = Arc::new(TransferService::new(surroundings(None)));
     drop(build_app(
@@ -574,7 +574,7 @@ async fn pi_world(size: Size) -> World {
     source::restore_settings(&state, true, false).unwrap();
     state
         .workers
-        .ensure_connection(state.clone(), OTHER.to_string())
+        .ensure_connection(state.app.clone(), OTHER.to_string())
         .await;
     until("this Mac drives the worker", || {
         other.sessions.open.load(Ordering::SeqCst) == 1

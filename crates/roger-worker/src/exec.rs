@@ -1,0 +1,508 @@
+use roger_runtime::build_slots;
+use roger_runtime::process_tree::{self, ProcessSnapshot};
+use crate::git_sync;
+use crate::protocol::{WorkerExecReq, WorkerExecState, WorkerExecStatus};
+use crate::server::WorkerServerState;
+use roger_workspace::git_diff::{run_git_with_timeout, slugify_worktree_segment};
+use axum::{
+    extract::{Path as AxumPath, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use base64::Engine;
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::Command;
+use tokio::sync::watch;
+
+const MAX_STDOUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TAIL_BYTES: usize = 64 * 1024;
+const MAX_COLLECT_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_COLLECT_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ID_LEN: usize = 128;
+const FINISHED_TTL: Duration = Duration::from_secs(60 * 60);
+const MAX_FINISHED: usize = 32;
+const GIT_TIMEOUT_SECS: u64 = 120;
+const PIPE_DRAIN: Duration = Duration::from_secs(2);
+
+struct Entry {
+    status: WorkerExecStatus,
+    finished_at: Option<Instant>,
+    cancel: watch::Sender<bool>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[derive(Clone)]
+pub struct ExecStore {
+    root: PathBuf,
+    entries: Arc<Mutex<HashMap<String, Entry>>>,
+    repo_turns: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+impl ExecStore {
+    pub fn new(data_dir: &Path) -> Self {
+        let root = data_dir.join("exec");
+        // why: nothing remembers runs across a restart, so their worktrees would pile up.
+        let _ = std::fs::remove_dir_all(root.join("runs"));
+        Self {
+            root,
+            entries: Arc::default(),
+            repo_turns: Arc::default(),
+        }
+    }
+
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn has_running(&self) -> bool {
+        self.entries().values().any(|e| e.finished_at.is_none())
+    }
+
+    fn repo_turn(&self, slug: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.repo_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(slug.to_string())
+            .or_default()
+            .clone()
+    }
+
+    fn sweep(&self) {
+        let mut entries = self.entries();
+        entries.retain(|_, e| e.finished_at.is_none_or(|at| at.elapsed() < FINISHED_TTL));
+        let mut finished: Vec<(Instant, String)> = entries
+            .iter()
+            .filter_map(|(id, e)| Some((e.finished_at?, id.clone())))
+            .collect();
+        finished.sort();
+        let excess = finished.len().saturating_sub(MAX_FINISHED);
+        for (_, id) in finished.into_iter().take(excess) {
+            entries.remove(&id);
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        let tasks: Vec<_> = self
+            .entries()
+            .drain()
+            .filter_map(|(_, entry)| {
+                let _ = entry.cancel.send(true);
+                entry.task
+            })
+            .collect();
+        for task in tasks {
+            let _ = task.await;
+        }
+    }
+}
+
+fn valid_name(raw: &str) -> bool {
+    raw.len() <= MAX_ID_LEN && git_sync::validate_project_id(raw).is_ok_and(|v| v == raw)
+}
+
+fn error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": message.into() }))).into_response()
+}
+
+fn accepted() -> Response {
+    StatusCode::ACCEPTED.into_response()
+}
+
+fn validate(req: &WorkerExecReq) -> Result<(), String> {
+    if !valid_name(&req.exec_id) {
+        return Err("Invalid exec_id".to_string());
+    }
+    if !(7..=64).contains(&req.head_sha.len())
+        || !req.head_sha.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("Invalid head_sha".to_string());
+    }
+    for name in req.inputs.keys().chain(&req.collect) {
+        if !valid_name(name) {
+            return Err(format!("Invalid file name '{name}'"));
+        }
+    }
+    Ok(())
+}
+
+struct Run {
+    exec_id: String,
+    dir: PathBuf,
+    checkout: PathBuf,
+}
+
+impl Run {
+    fn tree(&self) -> PathBuf {
+        self.dir.join("tree")
+    }
+
+    fn scratch(&self) -> PathBuf {
+        self.dir.join("scratch")
+    }
+
+    async fn remove(&self, state: &WorkerServerState) {
+        let lock = state
+            .repo_write_lock(&format!("checkout:{}", self.checkout.display()))
+            .await;
+        let _writing = lock.lock().await;
+        let tree = self.tree().to_string_lossy().to_string();
+        if self.tree().exists() {
+            let _ = run_git_with_timeout(
+                &self.checkout,
+                &["worktree", "remove", "--force", &tree],
+                GIT_TIMEOUT_SECS,
+            )
+            .await;
+        }
+        let _ = tokio::fs::remove_dir_all(&self.dir).await;
+        let _ = run_git_with_timeout(&self.checkout, &["worktree", "prune"], GIT_TIMEOUT_SECS).await;
+    }
+
+    async fn prepare(
+        &self,
+        state: &WorkerServerState,
+        req: &WorkerExecReq,
+    ) -> Result<(), (StatusCode, String)> {
+        let internal = |e: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        let scratch = self.scratch();
+        tokio::fs::create_dir_all(&scratch).await.map_err(internal)?;
+        let lock = state
+            .repo_write_lock(&format!("checkout:{}", self.checkout.display()))
+            .await;
+        let _writing = lock.lock().await;
+        if let Some(encoded) = req.bundle_b64.as_deref().filter(|b| !b.is_empty()) {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid bundle_b64: {e}")))?;
+            let bundle = self.dir.join("commits.bundle");
+            tokio::fs::write(&bundle, bytes).await.map_err(internal)?;
+            run_git_with_timeout(
+                &self.checkout,
+                &["bundle", "unbundle", &bundle.to_string_lossy()],
+                GIT_TIMEOUT_SECS,
+            )
+            .await
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("Could not read bundle: {e}")))?;
+        }
+        let commit = format!("{}^{{commit}}", req.head_sha);
+        run_git_with_timeout(&self.checkout, &["cat-file", "-e", &commit], GIT_TIMEOUT_SECS)
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::CONFLICT,
+                    format!("Commit {} is not on this worker", req.head_sha),
+                )
+            })?;
+        let tree = self.tree().to_string_lossy().to_string();
+        run_git_with_timeout(
+            &self.checkout,
+            &["worktree", "add", "--detach", &tree, &req.head_sha],
+            GIT_TIMEOUT_SECS,
+        )
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        for (name, contents) in &req.inputs {
+            tokio::fs::write(scratch.join(name), contents)
+                .await
+                .map_err(internal)?;
+        }
+        Ok(())
+    }
+}
+
+pub async fn start_handler(
+    State(state): State<WorkerServerState>,
+    Json(req): Json<WorkerExecReq>,
+) -> Response {
+    if let Err(e) = validate(&req) {
+        return error(StatusCode::BAD_REQUEST, e);
+    }
+    // why: a client that hangs up drops the handler, which must not leave the exec half set up.
+    tokio::spawn(start(state, req))
+        .await
+        .unwrap_or_else(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn start(state: WorkerServerState, req: WorkerExecReq) -> Response {
+    let store = state.execs.clone();
+    store.sweep();
+    let (cancel, cancelled) = watch::channel(false);
+    {
+        let mut entries = store.entries();
+        if entries.contains_key(&req.exec_id) {
+            return accepted();
+        }
+        entries.insert(
+            req.exec_id.clone(),
+            Entry {
+                status: WorkerExecStatus::default(),
+                finished_at: None,
+                cancel,
+                task: None,
+            },
+        );
+    }
+    let keys: Vec<&str> = req
+        .repo_id
+        .as_deref()
+        .into_iter()
+        .chain(std::iter::once(req.project_id.as_str()))
+        .collect();
+    let Some(checkout) = state.resolve_checkout_path_for_keys(&keys) else {
+        store.entries().remove(&req.exec_id);
+        return error(
+            StatusCode::CONFLICT,
+            "This worker has no checkout of the repository",
+        );
+    };
+    let run = Run {
+        exec_id: req.exec_id.clone(),
+        dir: store.root.join("runs").join(&req.exec_id),
+        checkout,
+    };
+    if let Err((status, message)) = run.prepare(&state, &req).await {
+        run.remove(&state).await;
+        store.entries().remove(&req.exec_id);
+        return error(status, message);
+    }
+    let exec_id = req.exec_id.clone();
+    let task = {
+        let state = state.clone();
+        async move { execute(state, run, req, cancelled).await }
+    };
+    let mut entries = store.entries();
+    let task = tokio::spawn(task);
+    if let Some(entry) = entries.get_mut(&exec_id) {
+        entry.task = Some(task);
+    }
+    accepted()
+}
+
+pub async fn status_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(exec_id): AxumPath<String>,
+) -> Response {
+    state.execs.sweep();
+    match state.execs.entries().get(&exec_id) {
+        Some(entry) => Json(entry.status.clone()).into_response(),
+        None => error(StatusCode::NOT_FOUND, "Unknown exec_id"),
+    }
+}
+
+pub async fn delete_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(exec_id): AxumPath<String>,
+) -> Response {
+    let Some(entry) = state.execs.entries().remove(&exec_id) else {
+        return error(StatusCode::NOT_FOUND, "Unknown exec_id");
+    };
+    let _ = entry.cancel.send(true);
+    if let Some(task) = entry.task {
+        let _ = task.await;
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn execute(
+    state: WorkerServerState,
+    run: Run,
+    req: WorkerExecReq,
+    mut cancelled: watch::Receiver<bool>,
+) {
+    let slug = slugify_worktree_segment(&req.repo_slug, "repo", 40);
+    let turn = state.execs.repo_turn(&slug);
+    let one_exec = tokio::select! {
+        biased;
+        // why: a dropped sender means the exec was deleted while it was being set up.
+        _ = cancelled.wait_for(|c| *c) => None,
+        guard = turn.lock() => Some(guard),
+    };
+    let status = match one_exec {
+        Some(_one_exec) => {
+            let target_dir = state.execs.root.join("targets").join(&slug);
+            run_script(&target_dir, &run, &req, cancelled).await
+        }
+        None => None,
+    };
+    run.remove(&state).await;
+    if let Some(status) = status {
+        if let Some(entry) = state.execs.entries().get_mut(&run.exec_id) {
+            entry.status = status;
+            entry.finished_at = Some(Instant::now());
+        }
+    }
+}
+
+fn login_shell() -> (String, &'static [&'static str]) {
+    let preferred = std::env::var("SHELL")
+        .ok()
+        .filter(|s| Path::new(s).is_file());
+    let shell = preferred.unwrap_or_else(|| {
+        if Path::new("/bin/bash").is_file() {
+            "/bin/bash".to_string()
+        } else {
+            "/bin/sh".to_string()
+        }
+    });
+    let is_sh = Path::new(&shell).file_name().is_some_and(|n| n == "sh");
+    (shell, if is_sh { &["-c"] } else { &["-l", "-c"] })
+}
+
+fn script_command(run: &Run, script: &str, target_dir: &Path, tag: &str) -> Command {
+    let (shell, args) = login_shell();
+    let mut cmd = Command::new(shell);
+    cmd.args(args)
+        .arg(script)
+        .current_dir(run.tree())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env_remove("ROGER_BACKEND_TOKEN")
+        .env_remove("ROGER_SESSION_TOKEN")
+        .env(process_tree::CHAT_ID_ENV, tag)
+        .env("ROGER_EXEC_SCRATCH", run.scratch())
+        .env("CARGO_TARGET_DIR", target_dir);
+    build_slots::forget_inherited_slot(&mut cmd);
+    if let Some(shims) = build_slots::shim_dir() {
+        cmd.env(
+            "PATH",
+            build_slots::path_with_shims(shims, std::env::var_os("PATH")),
+        );
+    }
+    cmd
+}
+
+#[derive(Default)]
+struct Captured {
+    stdout: Vec<u8>,
+    tail: Vec<u8>,
+}
+
+impl Captured {
+    fn push(&mut self, chunk: &[u8], is_stdout: bool) {
+        if is_stdout {
+            let room = MAX_STDOUT_BYTES.saturating_sub(self.stdout.len());
+            self.stdout.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        }
+        self.tail.extend_from_slice(chunk);
+        if self.tail.len() > MAX_TAIL_BYTES * 2 {
+            self.tail.drain(..self.tail.len() - MAX_TAIL_BYTES);
+        }
+    }
+
+    fn output(&self) -> String {
+        let start = self.tail.len().saturating_sub(MAX_TAIL_BYTES);
+        String::from_utf8_lossy(&self.tail[start..]).to_string()
+    }
+}
+
+async fn collect_pipe(
+    pipe: Option<impl AsyncRead + Unpin>,
+    into: Arc<Mutex<Captured>>,
+    is_stdout: bool,
+) {
+    let Some(mut pipe) = pipe else { return };
+    let mut chunk = [0u8; 8192];
+    while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
+        into.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(&chunk[..n], is_stdout);
+    }
+}
+
+async fn kill_tree(child: &mut tokio::process::Child, tag: &str) {
+    let mut snapshot = match child.id() {
+        Some(pid) => process_tree::snapshot_descendants(&[pid]).await,
+        None => ProcessSnapshot::default(),
+    };
+    snapshot.include_tagged(tag).await;
+    // why: the shell goes first, or it runs its next command while its children are stopping.
+    let _ = child.start_kill();
+    snapshot.terminate().await;
+    let _ = tokio::time::timeout(PIPE_DRAIN, child.wait()).await;
+}
+
+async fn run_script(
+    target_dir: &Path,
+    run: &Run,
+    req: &WorkerExecReq,
+    mut cancelled: watch::Receiver<bool>,
+) -> Option<WorkerExecStatus> {
+    let tag = format!("exec-{}", run.exec_id);
+    let spawned = std::fs::create_dir_all(target_dir)
+        .and_then(|()| script_command(run, &req.script, target_dir, &tag).spawn());
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            return Some(WorkerExecStatus {
+                state: WorkerExecState::Finished,
+                output: format!("Failed to start script: {e}"),
+                ..Default::default()
+            });
+        }
+    };
+    let captured = Arc::new(Mutex::new(Captured::default()));
+    let stdout = tokio::spawn(collect_pipe(child.stdout.take(), captured.clone(), true));
+    let stderr = tokio::spawn(collect_pipe(child.stderr.take(), captured.clone(), false));
+
+    let waited = tokio::select! {
+        waited = tokio::time::timeout(Duration::from_secs(req.timeout_secs), child.wait()) => Some(waited),
+        _ = cancelled.wait_for(|c| *c) => None,
+    };
+    // why: also after a clean exit, as a background child would outlive the worktree.
+    kill_tree(&mut child, &tag).await;
+    for mut pipe in [stdout, stderr] {
+        if tokio::time::timeout(PIPE_DRAIN, &mut pipe).await.is_err() {
+            pipe.abort();
+        }
+    }
+
+    let (state, exit_code) = match waited? {
+        Ok(status) => (
+            WorkerExecState::Finished,
+            status.ok().and_then(|s| s.code()),
+        ),
+        Err(_) => (WorkerExecState::TimedOut, None),
+    };
+    let files = collect_files(&run.scratch(), &req.collect).await;
+    let captured = captured.lock().unwrap_or_else(|e| e.into_inner());
+    Some(WorkerExecStatus {
+        state,
+        exit_code,
+        stdout: String::from_utf8_lossy(&captured.stdout).to_string(),
+        output: captured.output(),
+        files,
+    })
+}
+
+async fn collect_files(scratch: &Path, names: &[String]) -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    let mut room = MAX_COLLECT_TOTAL_BYTES;
+    for name in names {
+        let path = scratch.join(name);
+        let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(file) = tokio::fs::File::open(&path).await else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let limit = room.min(MAX_COLLECT_FILE_BYTES);
+        if file.take(limit).read_to_end(&mut bytes).await.is_ok() {
+            room -= bytes.len() as u64;
+            files.insert(name.clone(), String::from_utf8_lossy(&bytes).to_string());
+        }
+    }
+    files
+}

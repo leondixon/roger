@@ -1,10 +1,10 @@
 //! The one agent a sandbox offers, its Claude settings, and the pins that keep it on Haiku.
 
+use crate::coordination::sandbox::inside::SANDBOX_MODEL;
 use crate::models::AgentConfig;
 use std::collections::HashMap;
 use std::path::Path;
 
-pub const SANDBOX_MODEL: &str = "haiku";
 const SANDBOX_MODEL_ID: &str = "claude-haiku-5-5";
 
 /// Stands in for the adapter's command when the launcher found none, so a prompt says why.
@@ -50,11 +50,6 @@ pub fn pin_cheap_models() {
     for (key, value) in model_env() {
         std::env::set_var(key, value);
     }
-}
-
-/// The model a turn must use instead of whatever was asked for.
-pub fn model_override() -> Option<&'static str> {
-    super::enabled().then_some(SANDBOX_MODEL)
 }
 
 /// The only agent a sandbox offers. `None` outside sandbox mode.

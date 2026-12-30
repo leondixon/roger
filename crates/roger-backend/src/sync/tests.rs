@@ -1,6 +1,6 @@
 use super::wire::{Outcome, OutcomeState, Request, SyncState};
 use super::{requests, status};
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::coordination::orchestrator::store::{
     self, CreateOrchArtifactParams, CreateOrchDecisionParams, CreateOrchTaskParams,
     UpdateOrchTaskParams,
@@ -32,7 +32,7 @@ mod start_tests;
 const HUB_TOKEN: &str = "hub-token-for-tests";
 
 struct Mac {
-    state: AppState,
+    state: ServerState,
     dir: PathBuf,
     port: u16,
     token: String,
@@ -45,7 +45,7 @@ impl Mac {
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open(&dir).unwrap();
         let agents = AgentRegistry::open(&dir).unwrap();
-        let mut state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        let mut state = ServerState::new_with_data_dir(db, agents, dir.clone(), 0);
         state.hub_identity.hub = hub;
         state.hub_identity.name = name.to_string();
         let token = if hub {
@@ -776,7 +776,7 @@ async fn nothing_on_this_mac_starts_a_thread_that_runs_on_another() {
     );
 
     let started =
-        runner::continue_task_turn(book.state.clone(), task.clone(), "Go".into(), vec![]).await;
+        runner::continue_task_turn(book.state.app.clone(), task.clone(), "Go".into(), vec![]).await;
     assert!(started.unwrap_err().contains("runs on mini"));
     let args = json!({ "task_id": task });
     let refused = super::away_tool(&book.state, "task_cancel", &args).await;

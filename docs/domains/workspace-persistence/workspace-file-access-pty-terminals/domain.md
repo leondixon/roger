@@ -4,7 +4,7 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 
 ## Owning Paths
 
-`crates/roger-backend/src/workspace/{locate,markdown_files,terminal}.rs`
+`crates/roger-coordination/src/workspace/markdown_files.rs`, `crates/roger-runtime/src/{locate,terminal}.rs`
 
 ## Core Types
 

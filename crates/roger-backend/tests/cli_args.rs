@@ -34,6 +34,9 @@ fn version_help_and_unknown_args_exit_before_opening_data_dir() {
     assert_eq!(version_out.status.code(), Some(0));
     let version_stdout = String::from_utf8_lossy(&version_out.stdout);
     assert!(version_stdout.contains(env!("CARGO_PKG_VERSION")));
+    if let Some(commit) = option_env!("ROGER_GIT_COMMIT") {
+        assert!(version_stdout.contains(commit.trim()), "{version_stdout}");
+    }
     assert!(!untouched.exists());
 
     let help_out = backend_cmd(&home, &untouched)

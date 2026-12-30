@@ -1,4 +1,4 @@
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::auth::devices::{
     fill_random, hash_token, now_unix, PairError, DEVICE_COOKIE_MAX_AGE_SECS,
 };
@@ -37,13 +37,13 @@ fn view_of(rec: DeviceRecord) -> DeviceView {
     }
 }
 
-fn list_response(state: &AppState) -> Result<DevicesResponse, String> {
+fn list_response(state: &ServerState) -> Result<DevicesResponse, String> {
     Ok(DevicesResponse {
         devices: state.db.list_devices()?.into_iter().map(view_of).collect(),
     })
 }
 
-fn publish_devices(state: &AppState) {
+fn publish_devices(state: &ServerState) {
     if let Ok(list) = list_response(state) {
         state.events.publish(ServerEvent::DevicesUpdated(list));
     }
@@ -60,7 +60,7 @@ fn master_only(auth: &Option<Extension<AuthContext>>) -> Result<(), Response> {
 }
 
 async fn create_pairing(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Response {
     if let Err(resp) = master_only(&auth) {
@@ -69,7 +69,7 @@ async fn create_pairing(
     issue_pairing(&state)
 }
 
-fn issue_pairing(state: &AppState) -> Response {
+fn issue_pairing(state: &ServerState) -> Response {
     let (code, expires_at) = state.devices.issue_code();
     Json(PairingCodeResponse {
         code,
@@ -80,7 +80,7 @@ fn issue_pairing(state: &AppState) -> Response {
 }
 
 async fn list_devices(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Response {
     if let Err(resp) = master_only(&auth) {
@@ -89,7 +89,7 @@ async fn list_devices(
     list_local(&state)
 }
 
-fn list_local(state: &AppState) -> Response {
+fn list_local(state: &ServerState) -> Response {
     match list_response(state) {
         Ok(list) => Json(list).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -97,7 +97,7 @@ fn list_local(state: &AppState) -> Response {
 }
 
 async fn revoke_device(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
 ) -> Response {
@@ -107,7 +107,7 @@ async fn revoke_device(
     revoke_local(&state, &id)
 }
 
-fn revoke_local(state: &AppState, id: &str) -> Response {
+fn revoke_local(state: &ServerState, id: &str) -> Response {
     match state.db.revoke_device(id, now_unix()) {
         Ok(true) => {
             state.devices.close_sockets(id);
@@ -120,7 +120,7 @@ fn revoke_local(state: &AppState, id: &str) -> Response {
 }
 
 async fn current_device(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Response {
     let Some(Extension(AuthContext::Device(id))) = auth else {
@@ -138,7 +138,7 @@ fn pair_failed(status: StatusCode) -> Response {
 }
 
 pub(crate) async fn pair_device(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(req): Json<PairDeviceRequest>,
 ) -> Response {
     match state.devices.redeem(&req.code) {
@@ -183,7 +183,7 @@ fn device_name(raw: &str, fallback: &str) -> String {
 }
 
 pub(crate) async fn join_hub(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(req): Json<JoinHubRequest>,
 ) -> Response {
     if !state.hub_identity.hub {
@@ -233,7 +233,7 @@ fn hub_device_id(id: &str) -> bool {
 }
 
 async fn hub_devices(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Response {
     if let Err(resp) = master_only(&auth) {
@@ -246,7 +246,7 @@ async fn hub_devices(
 }
 
 async fn hub_pairing(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Response {
     if let Err(resp) = master_only(&auth) {
@@ -259,7 +259,7 @@ async fn hub_pairing(
 }
 
 async fn hub_revoke(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
 ) -> Response {
@@ -280,7 +280,7 @@ async fn hub_revoke(
     .await
 }
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/devices/pairings", post(create_pairing))
         .route("/api/devices", get(list_devices))

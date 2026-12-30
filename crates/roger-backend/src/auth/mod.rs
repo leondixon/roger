@@ -1,5 +1,6 @@
 use crate::db::Database;
 use devices::DeviceService;
+use crate::worker::bearer::{constant_time_eq, extract_bearer};
 use crate::runtime::acp_manager::{SessionTokenInfo, SessionTokenStore};
 use axum::{
     extract::Request,
@@ -16,35 +17,12 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 pub(crate) mod devices;
 
+pub(crate) use crate::coordination::access::compute_artifact_preview_token;
+pub use crate::coordination::access::{AuthContext, PreviewSigner};
+
 #[derive(Clone, Debug)]
 pub(crate) struct MemberDevice {
     pub(crate) machine: String,
-}
-
-#[derive(Debug, Clone)]
-pub enum AuthContext {
-    UiClient,
-    AgentSession(SessionTokenInfo),
-    Device(String),
-}
-
-pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-pub(crate) fn extract_bearer(auth_header: Option<&str>) -> Option<&str> {
-    let h = auth_header?;
-    h.strip_prefix("Bearer ")
-        .or_else(|| h.strip_prefix("bearer "))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
 }
 
 fn check_auth_token(
@@ -71,30 +49,6 @@ fn check_auth_token(
         }
     }
     false
-}
-
-/// why: Lets a route open its own previews without handing it the master token.
-#[derive(Clone)]
-pub(crate) struct PreviewSigner(pub(crate) Arc<String>);
-
-impl PreviewSigner {
-    pub(crate) fn sign(&self, artifact_id: &str) -> String {
-        compute_artifact_preview_token(&self.0, artifact_id)
-    }
-}
-
-/// why: mockup preview iframes get a single-artifact HMAC-SHA256 capability token so that their
-/// `src` URL never contains the master `ROGER_AUTH_TOKEN`.
-pub(crate) fn compute_artifact_preview_token(expected: &str, artifact_id: &str) -> String {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, expected.as_bytes());
-    let msg = format!("orchestrator-artifact-preview:{artifact_id}");
-    let tag = ring::hmac::sign(&key, msg.as_bytes());
-    let mut out = String::with_capacity(tag.as_ref().len() * 2);
-    for byte in tag.as_ref() {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
 }
 
 fn extract_orchestrator_artifact_preview_id(path: &str) -> Option<&str> {

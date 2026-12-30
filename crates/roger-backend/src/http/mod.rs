@@ -13,8 +13,8 @@ pub mod web;
 pub mod workspace;
 pub mod ws;
 
-use crate::app::AppState;
-use crate::coordination::{auto_fix, sandbox};
+use crate::app::ServerState;
+use crate::coordination;
 use crate::sandbox_mode;
 use axum::{
     http::StatusCode,
@@ -28,7 +28,8 @@ pub(crate) use chats::{hand_off_threads_for_shutdown, resume_after_restart};
 
 pub(super) const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
-pub fn build_router(state: AppState) -> Router {
+pub fn build_router(state: impl Into<ServerState>) -> Router {
+    let state = state.into();
     Router::new()
         .route("/api/ws", get(ws::ws_handler))
         .merge(settings::router())
@@ -41,21 +42,16 @@ pub fn build_router(state: AppState) -> Router {
         .merge(system::router())
         .merge(workers::router())
         .merge(vault::router())
-        .merge(crate::coordination::orchestrator::pair_card::router())
-        .merge(crate::coordination::orchestrator::repo_card::router())
-        .merge(crate::coordination::orchestrator::terminal_card::router())
         .merge(chats::router())
         .merge(github::router())
         .merge(projects::router())
         .merge(workspace::router())
         .merge(integrations::router())
         .merge(crate::mcp::setup::routes::router())
-        .merge(crate::coordination::orchestrator::orchestrator_router())
         .merge(crate::mcp::server::router())
         .merge(crate::mcp::relay::router())
-        .merge(auto_fix::router(&state.auto_fix))
-        .merge(sandbox::router())
         .merge(sandbox_mode::stand_in_router())
+        .merge(coordination::router(state.app.clone()))
         .with_state(state)
 }
 

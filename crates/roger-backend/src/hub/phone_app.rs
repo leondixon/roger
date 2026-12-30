@@ -1,4 +1,4 @@
-use crate::app::{AppState, AuthContext};
+use crate::app::{AuthContext, ServerState};
 use crate::hub::cli::{load_config, publish_https, save_config};
 use crate::hub::transfer::HUB_HTTPS_PORT;
 use crate::http::web;
@@ -63,7 +63,7 @@ impl PhoneAppService {
         }
     }
 
-    pub async fn open_tool(&self, state: &AppState, auth: &AuthContext) -> ToolOutput {
+    pub async fn open_tool(&self, state: &ServerState, auth: &AuthContext) -> ToolOutput {
         if let AuthContext::AgentSession(info) = auth {
             if let Err(refused) = agent_may_pair(state, &info.chat_id) {
                 return ToolOutput::err(refused);
@@ -76,7 +76,7 @@ impl PhoneAppService {
     }
 }
 
-fn agent_may_pair(state: &AppState, chat_id: &str) -> Result<(), String> {
+fn agent_may_pair(state: &ServerState, chat_id: &str) -> Result<(), String> {
     if turbo::refuses_outside_actions(&state.db, chat_id)? {
         return Err(
             "Turbo threads run unattended, so nobody would be there to pair the phone.".to_string(),
@@ -95,7 +95,7 @@ fn agent_may_pair(state: &AppState, chat_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new().route("/api/hub/phone-app", post(open_route))
         .route(
             PHONE_APP_ROUTE,
@@ -104,7 +104,7 @@ pub fn router() -> Router<AppState> {
 }
 
 async fn open_route(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
     let refuse = |status: StatusCode, error: String| {
@@ -123,7 +123,7 @@ async fn open_route(
 }
 
 async fn serve_for_member(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     member: Option<Extension<crate::app::MemberDevice>>,
     Json(ask): Json<PhoneAppAsk>,
@@ -138,7 +138,7 @@ async fn serve_for_member(
 }
 
 /// why: the hub serves the phone app, so any other Roger asks it and brings the files it may lack.
-pub async fn open(state: &AppState) -> Result<PhoneApp, String> {
+pub async fn open(state: &ServerState) -> Result<PhoneApp, String> {
     if state.hub_identity.hub {
         return serve_here(state, ClientFiles::new()).await;
     }
@@ -152,7 +152,7 @@ pub async fn open(state: &AppState) -> Result<PhoneApp, String> {
     state.sync.ask_for_phone_app(state, files).await
 }
 
-pub(crate) async fn serve_here(state: &AppState, files: ClientFiles) -> Result<PhoneApp, String> {
+pub(crate) async fn serve_here(state: &ServerState, files: ClientFiles) -> Result<PhoneApp, String> {
     let service = state.phone_app.clone();
     let _one_at_a_time = service.serving.lock().await;
     let site = service

@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::ServerState;
 use super::devices::{join_hub, pair_device};
 use axum::{
     extract::{Request, State},
@@ -42,19 +42,19 @@ pub(crate) fn resolve_web_dir() -> Option<PathBuf> {
         .find(|d| d.is_dir())
 }
 
-pub(crate) fn installed_client_dir(state: &AppState) -> PathBuf {
+pub(crate) fn installed_client_dir(state: &ServerState) -> PathBuf {
     state.data_dir.join("phone-app")
 }
 
 /// why: a client shipped with this Roger matches its version, so it wins over one another Mac sent.
-pub(crate) fn own_client_dir(state: &AppState) -> Option<PathBuf> {
+pub(crate) fn own_client_dir(state: &ServerState) -> Option<PathBuf> {
     match &state.web_dir {
         Some(dir) => dir.is_dir().then(|| dir.clone()),
         None => resolve_web_dir(),
     }
 }
 
-pub(crate) fn client_dir(state: &AppState) -> Option<PathBuf> {
+pub(crate) fn client_dir(state: &ServerState) -> Option<PathBuf> {
     own_client_dir(state).or_else(|| Some(installed_client_dir(state)).filter(|dir| dir.is_dir()))
 }
 
@@ -74,7 +74,7 @@ fn not_built() -> Response {
     (StatusCode::NOT_FOUND, "Roger web client not built").into_response()
 }
 
-async fn serve_web(State(state): State<AppState>, req: Request) -> Response {
+async fn serve_web(State(state): State<ServerState>, req: Request) -> Response {
     let Some(dir) = client_dir(&state) else {
         return not_built();
     };
@@ -151,7 +151,7 @@ async fn web_headers(req: Request, next: Next) -> Response {
     resp
 }
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/m", get(|| async { Redirect::permanent("/m/") }))
         .route("/m/pair", post(pair_device))

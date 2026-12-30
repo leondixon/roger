@@ -2,7 +2,7 @@ use super::arrivals::{finish_joining, give_way, Arrivals};
 use super::link::{Link, LinkError};
 use super::wire::{Marks, PullAsk, SyncState};
 use super::{arrived, caller, files, hold, take_asks};
-use crate::app::AppState;
+use crate::app::ServerState;
 use roger_sync::{Applied, Audience, Journal, Mark};
 use rusqlite::Connection;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +15,7 @@ const RETRY: [u64; 5] = [1, 2, 5, 15, 30];
 pub const PAGE_ROWS: usize = 400;
 pub const PAGE_BYTES: usize = 6 * 1024 * 1024;
 
-pub fn start(state: &AppState, link: Link) -> Vec<JoinHandle<()>> {
+pub fn start(state: &ServerState, link: Link) -> Vec<JoinHandle<()>> {
     // why: until everything at the hub has arrived, numbers and projects here may still have to move.
     let caught_up = Arc::new(AtomicBool::new(false));
     vec![
@@ -24,7 +24,7 @@ pub fn start(state: &AppState, link: Link) -> Vec<JoinHandle<()>> {
     ]
 }
 
-async fn keep_pulling(state: AppState, link: Link, caught_up: Arc<AtomicBool>) {
+async fn keep_pulling(state: ServerState, link: Link, caught_up: Arc<AtomicBool>) {
     let mut failures = 0;
     loop {
         match pull_once(&state, &link, caught_up.load(Ordering::SeqCst)).await {
@@ -63,7 +63,7 @@ fn marks(journal: &Journal, conn: &Connection) -> roger_sync::Result<Marks> {
 }
 
 /// why: everything is sent and fetched again, because nobody knows what the hub has lost.
-fn start_over(state: &AppState, journal: &Journal) -> Result<(), LinkError> {
+fn start_over(state: &ServerState, journal: &Journal) -> Result<(), LinkError> {
     state.sync.forget_shared_files();
     state
         .db
@@ -77,7 +77,7 @@ fn start_over(state: &AppState, journal: &Journal) -> Result<(), LinkError> {
 }
 
 /// why: the wait happens outside the lock, so changes made here still go out during it.
-async fn pull_once(state: &AppState, link: &Link, wait: bool) -> Result<bool, LinkError> {
+async fn pull_once(state: &ServerState, link: &Link, wait: bool) -> Result<bool, LinkError> {
     let journal = state.sync.journal().map_err(internal)?;
     let (since, marks) = state
         .db
@@ -204,7 +204,7 @@ async fn pull_once(state: &AppState, link: &Link, wait: bool) -> Result<bool, Li
     Ok(reply.page.more || reply.page.restart)
 }
 
-async fn keep_pushing(state: AppState, link: Link, caught_up: Arc<AtomicBool>) {
+async fn keep_pushing(state: ServerState, link: Link, caught_up: Arc<AtomicBool>) {
     let mut failures = 0;
     loop {
         tokio::select! {
@@ -231,7 +231,7 @@ async fn keep_pushing(state: AppState, link: Link, caught_up: Arc<AtomicBool>) {
 }
 
 /// why: returns whether anything was refused, so the next try waits for the hub's version to arrive.
-async fn push_once(state: &AppState, link: &Link) -> Result<bool, LinkError> {
+async fn push_once(state: &ServerState, link: &Link) -> Result<bool, LinkError> {
     let journal = state.sync.journal().map_err(internal)?;
     let _step = state.sync.exchanging.lock().await;
     let (page, pulled, marks) = state

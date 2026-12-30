@@ -158,6 +158,12 @@ impl Receiver {
     }
 }
 
+pub fn worker_routes(projects_root: Arc<RwLock<PathBuf>>) -> Router {
+    let receiver = Receiver::system();
+    receiver.follow_projects_root(projects_root);
+    router(receiver)
+}
+
 /// why: carries no auth of its own; the caller puts it behind the worker token.
 pub fn router(receiver: Arc<Receiver>) -> Router {
     Router::new()

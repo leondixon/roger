@@ -2,7 +2,7 @@ use super::catalog::Subject;
 use super::clashes::{self, Step};
 use super::wire::{Outcome, OutcomeState, Request, REQUEST_HEADER};
 use super::SyncService;
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request as HttpRequest};
 use chrono::Utc;
@@ -35,7 +35,7 @@ pub fn target_of(method: &str, path: &str) -> Option<(Subject, String)> {
 }
 
 pub fn new_request(
-    state: &AppState,
+    state: &ServerState,
     task_id: &str,
     method: &str,
     path: &str,
@@ -223,7 +223,7 @@ fn waiting_for_us(conn: &Connection, is_hub: bool) -> Result<Vec<Request>, Strin
     .map_err(|e| e.to_string())
 }
 
-pub async fn run_waiting(state: &AppState) -> Result<(), String> {
+pub async fn run_waiting(state: &ServerState) -> Result<(), String> {
     let _one = state.sync.running_requests.lock().await;
     let is_hub = state.hub_identity.hub;
     let (waiting, untold) = state
@@ -385,7 +385,7 @@ pub fn finish(conn: &Connection, request: &Request, outcome: &Outcome) -> Result
 }
 
 /// why: `live` means the person is waiting for this answer, so a plain refusal needs no card.
-pub async fn run(state: &AppState, request: &Request, live: bool) -> Result<Outcome, String> {
+pub async fn run(state: &ServerState, request: &Request, live: bool) -> Result<Outcome, String> {
     if !state
         .db
         .with_conn(|conn| claim(&state.sync, conn, request))?
@@ -431,7 +431,7 @@ pub async fn run(state: &AppState, request: &Request, live: bool) -> Result<Outc
 }
 
 /// why: an error from here means nothing was done; anything the routes answered is an outcome.
-async fn carry_out(state: &AppState, request: &Request, live: bool) -> Result<Outcome, String> {
+async fn carry_out(state: &ServerState, request: &Request, live: bool) -> Result<Outcome, String> {
     let gone = clashes::is_gone(state, request)?;
     if !live && !gone && is_old(request) {
         let reason =
@@ -494,7 +494,7 @@ fn is_old(request: &Request) -> bool {
 
 /// why: goes through the same routes as the window, so a synced action follows every normal rule.
 pub async fn dispatch(
-    state: &AppState,
+    state: &ServerState,
     request: &Request,
     body: &Value,
 ) -> Result<(u16, Value), String> {
@@ -521,7 +521,7 @@ pub async fn dispatch(
 }
 
 /// why: Roger stopped part way, so nobody knows whether it happened; asking beats doing it twice.
-pub async fn recover_interrupted(state: &AppState) -> Result<(), String> {
+pub async fn recover_interrupted(state: &ServerState) -> Result<(), String> {
     let interrupted: Vec<Request> = state.db.with_conn(|conn| {
         conn.prepare(
             "SELECT q.id,q.home_machine_id,q.task_id,q.method,q.path,q.body_json,q.seen_json,q.created_at
@@ -563,14 +563,14 @@ pub fn prune(conn: &Connection, before: &str) -> Result<(), String> {
 }
 
 /// why: a caller could name any thread beside any path, so both must be the same thread here.
-pub async fn run_checked(state: &AppState, request: &Request) -> Result<Outcome, String> {
+pub async fn run_checked(state: &ServerState, request: &Request) -> Result<Outcome, String> {
     if let Some(refused) = misdirected(state, request)? {
         return Ok(refused);
     }
     run(state, request, true).await
 }
 
-fn misdirected(state: &AppState, request: &Request) -> Result<Option<Outcome>, String> {
+fn misdirected(state: &ServerState, request: &Request) -> Result<Option<Outcome>, String> {
     let Some((subject, id)) = target_of(&request.method, &request.path) else {
         return Ok(Some(refusal("That can't be done from another Mac.")));
     };

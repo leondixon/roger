@@ -2,7 +2,7 @@ use super::hub_side::welcome;
 use super::link::{Link, StartError};
 use super::wire::StartAsk;
 use super::{caller, files, refuse, SyncService};
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::coordination::orchestrator::spawn::{
     spawn_orchestrator_task, HubStart, SpawnTaskError, SpawnTaskRequest,
 };
@@ -21,7 +21,7 @@ impl SyncService {
     /// why: a thread stays on the Mac it starts on, so one made on the hub outlives this Mac sleeping.
     pub(crate) async fn start_on_hub(
         &self,
-        state: &AppState,
+        state: &ServerState,
         thread: SpawnTaskRequest,
     ) -> Result<HubStart, SpawnTaskError> {
         let declined = |why: &str| Ok(HubStart::Declined(why.to_string()));
@@ -59,7 +59,7 @@ impl SyncService {
 
     async fn arrived_from_hub(
         &self,
-        state: &AppState,
+        state: &ServerState,
         task_id: &str,
     ) -> Result<Option<crate::coordination::orchestrator::types::OrchTask>, SpawnTaskError> {
         self.nudge();
@@ -93,7 +93,7 @@ async fn ask_hub(link: &Link, ask: &StartAsk) -> Result<HubStart, SpawnTaskError
 
 /// why: finished even if the caller goes away, so a repeated ask finds the thread.
 pub(super) async fn take(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     member: Option<Extension<crate::app::MemberDevice>>,
     Json(ask): Json<StartAsk>,
