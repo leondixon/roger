@@ -19,6 +19,10 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 - **What is tested:** the pushed commit, in a temporary worktree unless the checkout is clean and already on it.
 - **Blocked:** failing tests, a run over the time limit, or a check that cannot run.
 
+## Removing a Worktree
+
+`remove_git_worktree` renames the folder into `worktrees/.trash/<uuid>`, prunes git's record, deletes the thread branch, then deletes the files in the background. The rename is atomic, so an interrupted removal never leaves a half-deleted worktree. Leftover trash is emptied at startup and on every sweep.
+
 ## Events
 
 No events of its own.
