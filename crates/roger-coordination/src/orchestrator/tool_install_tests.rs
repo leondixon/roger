@@ -74,10 +74,12 @@ impl Bench {
         let data = f.tmp.join("worker-data");
         std::fs::create_dir_all(&data).unwrap();
         let (addr, handle) =
-            crate::worker::server::spawn_worker_server_for_test(data, TOKEN.to_string(), false)
+            crate::worker::server::spawn_worker_server_for_test(data.clone(), TOKEN.to_string(), false)
                 .await
                 .unwrap();
         bench.worker = Some(handle);
+        // why: the worker's build queue would start this test program in place of Roger.
+        std::fs::remove_dir_all(data.join("build-slots/bin")).unwrap();
         let url = format!("http://{addr}");
         let repo_id = f
             .state
