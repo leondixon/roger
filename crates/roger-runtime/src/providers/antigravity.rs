@@ -3,6 +3,7 @@ use super::cli::{
     jsonrpc_id_matches, read_acp_response, resolve_antigravity_cli, run_version_check,
     validate_explicit_working_dir,
 };
+use roger_backend_models::worker_types::AgentProblemKind;
 use roger_backend_models::models::{AppSettings, IntegrationCheck};
 use crate::acp_transport::strip_integration_credentials;
 use crate::agent_registry::default_agents;
@@ -20,27 +21,40 @@ use tokio::sync::{mpsc, Mutex};
 pub(super) const ACP_IDLE_TIMEOUT_SECS: u64 = 300;
 
 
-pub(super) async fn check_antigravity_acp(settings: &AppSettings) -> Result<IntegrationCheck, String> {
+pub(super) async fn check_antigravity_acp(
+    settings: &AppSettings,
+) -> Result<IntegrationCheck, (AgentProblemKind, String)> {
     let Some(bin) = resolve_antigravity_cli(settings) else {
-        return Err(
+        return Err((
+            AgentProblemKind::NotInstalled,
             "Antigravity CLI (`agy`) not found. Install it and run `agy acp --login` to use your subscription."
                 .to_string(),
-        );
+        ));
     };
 
     let agent = default_agents()
         .into_iter()
         .find(|a| a.id == "agy")
-        .ok_or_else(|| "Built-in Antigravity agent is missing".to_string())?;
+        .ok_or_else(|| {
+            (
+                AgentProblemKind::Unknown,
+                "Built-in Antigravity agent is missing".to_string(),
+            )
+        })?;
     let session = probe_session(&agent, settings).await.map_err(|e| match e {
-        ProbeError::AuthRequired => {
+        ProbeError::AuthRequired => (
+            AgentProblemKind::SignedOut,
             "Antigravity is signed out. Run `agy acp --login` to authenticate your subscription."
-                .to_string()
-        }
-        ProbeError::Failed(msg) => format!("Antigravity ACP error: {msg}"),
-        ProbeError::NotInstalled | ProbeError::NeedsRuntime | ProbeError::CommandMissing => {
-            format!("Antigravity CLI could not be run: {}", bin.display())
-        }
+                .to_string(),
+        ),
+        ProbeError::Failed(msg) => (
+            AgentProblemKind::FailedToRun,
+            format!("Antigravity ACP error: {msg}"),
+        ),
+        ProbeError::NotInstalled | ProbeError::NeedsRuntime | ProbeError::CommandMissing => (
+            AgentProblemKind::FailedToRun,
+            format!("Antigravity CLI could not be run: {}", bin.display()),
+        ),
     })?;
 
     let version = match session.agent_version {
@@ -56,6 +70,7 @@ pub(super) async fn check_antigravity_acp(settings: &AppSettings) -> Result<Inte
         version,
         detail: "Antigravity ACP ready (subscription via agy acp)".to_string(),
         binary_path: Some(bin.to_string_lossy().to_string()),
+        problem: None,
     })
 }
 
@@ -63,7 +78,7 @@ pub(super) async fn check_antigravity_acp(settings: &AppSettings) -> Result<Inte
 pub async fn check_antigravity(settings: &AppSettings) -> IntegrationCheck {
     match check_antigravity_acp(settings).await {
         Ok(c) => c,
-        Err(detail) => IntegrationCheck {
+        Err((problem, detail)) => IntegrationCheck {
             id: "antigravity".to_string(),
             name: "Antigravity".to_string(),
             available: false,
@@ -71,6 +86,7 @@ pub async fn check_antigravity(settings: &AppSettings) -> IntegrationCheck {
             version: None,
             detail,
             binary_path: resolve_antigravity_cli(settings).map(|p| p.to_string_lossy().to_string()),
+            problem: Some(problem),
         },
     }
 }

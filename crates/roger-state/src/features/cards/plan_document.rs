@@ -595,6 +595,17 @@ pub struct PlanReading {
     pub all_sections: bool,
 }
 
+fn default_section(visible: &[PlanDisplaySection], view: &PlanDocumentView) -> Option<String> {
+    let revised = view.previous_version.is_some();
+    pick_default_plan_section_id(visible, revised).map(str::to_string)
+}
+
+impl PlanReading {
+    pub fn chose_section(&self) -> bool {
+        self.section.is_some()
+    }
+}
+
 impl AppState {
     pub fn plan_reading(&self, decision_id: &str) -> PlanReading {
         self.features
@@ -707,10 +718,20 @@ impl AppState {
                 self.plan_side_chat_section_id(decision_id, view)
                     .filter(|id| visible.iter().any(|section| section.id == *id))
             })
-            .or_else(|| {
-                let revised = view.previous_version.is_some();
-                pick_default_plan_section_id(&visible, revised).map(str::to_string)
-            })
+            .or_else(|| default_section(&visible, view))
+    }
+
+    pub fn plan_default_section(
+        &self,
+        decision_id: &str,
+        view: &PlanDocumentView,
+    ) -> Option<String> {
+        let visible: Vec<PlanDisplaySection> = self
+            .plan_visible_sections(decision_id, view)
+            .into_iter()
+            .cloned()
+            .collect();
+        default_section(&visible, view)
     }
 
     pub(crate) fn refresh_plan_view_if_active(&mut self, decision_id: &str) {

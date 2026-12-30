@@ -453,6 +453,10 @@ pub(super) fn shell_command(script: &str, dir: &std::path::Path, tag: &str) -> C
         .env_remove("ROGER_SESSION_TOKEN")
         .env(process_tree::CHAT_ID_ENV, tag);
     build_slots::forget_inherited_slot(&mut cmd);
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("PATH") {
+        cmd.env("PATH", build_slots::path_without_shims(&path));
+    }
     if let Some(shims) = build_slots::shim_dir() {
         cmd.env(
             "PATH",
