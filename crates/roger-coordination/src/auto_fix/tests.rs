@@ -883,6 +883,66 @@ async fn merging_ui_autofix_revives_immediately_and_backend_autofix_waits_for_re
     );
 }
 
+fn crates_linked_into_the_backend() -> Vec<String> {
+    let lock = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"),
+    )
+    .unwrap();
+    let mut linked = vec!["roger-backend".to_string()];
+    let mut next = 0;
+    while next < linked.len() {
+        let header = format!("name = \"{}\"\n", linked[next]);
+        let package = lock
+            .split("[[package]]\n")
+            .find(|package| package.starts_with(&header))
+            .unwrap();
+        for line in package.lines() {
+            let name = line.trim().trim_matches(|c| c == '"' || c == ',');
+            if name.starts_with("roger-") && !linked.iter().any(|known| known == name) {
+                linked.push(name.to_string());
+            }
+        }
+        next += 1;
+    }
+    linked
+}
+
+#[tokio::test]
+async fn autofix_in_any_crate_the_backend_links_waits_for_reload() {
+    use crate::orchestrator::types::AutofixLinkState;
+    use crate::orchestrator::waits::{self, WaitRule};
+
+    let f = fixture(Setup::GitProject).await;
+    let linked = crates_linked_into_the_backend();
+    assert!(linked.iter().any(|name| name == "roger-worker"), "{linked:?}");
+
+    for name in linked {
+        let broken = seed_failed_thread(&f, &name, "Worker sync-origin failed");
+        let fix = seed_failed_thread(&f, "Fix: earlier", "");
+        waits::add_waits(
+            &f.state.db,
+            &broken.id,
+            std::slice::from_ref(&fix.id),
+            WaitRule::AutofixMerged,
+        )
+        .unwrap();
+
+        let file = format!("crates/{name}/src/fix.rs");
+        std::fs::create_dir_all(f.repo.join(&file).parent().unwrap()).unwrap();
+        std::fs::write(f.repo.join(&file), "").unwrap();
+        git(&f.repo, &["add", &file]);
+        git(&f.repo, &["commit", "-m", "fix"]);
+        super::on_task_merged(&f.state, &fix, "main").await;
+
+        let held = store::get_task(&f.state.db, &broken.id).unwrap().unwrap();
+        assert_eq!(
+            held.autofix_link.map(|link| link.state),
+            Some(AutofixLinkState::PendingReload),
+            "a fix in {name} must not resume the thread on the old backend"
+        );
+    }
+}
+
 #[tokio::test]
 async fn backend_autofix_waits_for_the_threads_worker_to_run_the_fix() {
     use crate::orchestrator::types::AutofixLinkState;

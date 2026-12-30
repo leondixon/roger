@@ -11,6 +11,7 @@ pub mod deck_card;
 pub mod design_canvas;
 pub mod failed_cards;
 pub mod merge_recovery;
+pub mod model_switch;
 pub mod navigation_history;
 pub mod restart_resume;
 pub mod routing_feedback;

@@ -33,6 +33,9 @@ fn is_backend_reloaded_path(path: &str) -> bool {
     matches!(p, "Cargo.toml" | "Cargo.lock")
         || [
             "crates/roger-backend/",
+            "crates/roger-coordination/",
+            "crates/roger-worker/",
+            "crates/roger-mcp/",
             "crates/roger-db/",
             "crates/roger-workspace/",
             "crates/roger-runtime/",

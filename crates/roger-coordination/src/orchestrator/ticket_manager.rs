@@ -646,6 +646,7 @@ async fn can_leave_queue_avoiding_paused_nodes(
         && !checkout_queue::is_checkout_in_flight(&task.id)
         && !state.orchestrator.is_task_busy(&task.id).await
         && !state.orchestrator.is_merge_active(&task.id).await
+        && !super::model_changes::waits_for_provider(state, task).await
 }
 
 async fn can_leave_queue(state: &AppState, task: &OrchTask, local_err: Option<&str>) -> bool {

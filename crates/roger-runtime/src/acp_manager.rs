@@ -1606,6 +1606,7 @@ impl AcpSessionManager {
             let base_prompt = build_acp_prompt(
                 &req.history,
                 &session.sent_message_ids,
+                &effective_model,
                 &req.context_block,
                 &req.attachments_dir,
                 req.project.as_ref(),
@@ -2927,6 +2928,7 @@ pub fn build_orchestration_note(
 fn build_acp_prompt(
     history: &[ChatMessage],
     sent_message_ids: &HashSet<String>,
+    model: &str,
     context_block: &str,
     attachments_dir: &Path,
     project: Option<&Project>,
@@ -2982,10 +2984,20 @@ fn build_acp_prompt(
         // Skip any leading unseen assistant reply produced by this session right after its last
         // seen user turn, then forward everything after that — including any intervening
         // user + assistant turns handled by another agent mid-chat.
+        let provider_of = |model: &str| build_team::agent_for_model(&build_team::lead_model(model));
+        let written_elsewhere: HashSet<&str> = history
+            .iter()
+            .filter(|m| {
+                m.model
+                    .as_deref()
+                    .is_some_and(|author| provider_of(author) != provider_of(model))
+            })
+            .map(|m| m.id.as_str())
+            .collect();
         let unseen: Vec<&providers::AcpHistoryTurn> = turns
             .iter()
             .filter(|t| !sent_message_ids.contains(&t.id))
-            .skip_while(|t| t.is_self_assistant)
+            .skip_while(|t| t.is_self_assistant && !written_elsewhere.contains(t.id.as_str()))
             .collect();
         let has_intervening_assistant = unseen.iter().any(|t| t.is_self_assistant);
 
@@ -3753,27 +3765,27 @@ mod tests {
         // Fresh agent session (e.g. switching from Gemini to Claude): receives entire chat history
         let fresh_sent = HashSet::new();
         let fresh_prompt =
-            build_acp_prompt(&history[..3], &fresh_sent, "", tmp, None, tmp, None, None);
+            build_acp_prompt(&history[..3], &fresh_sent, "", "", tmp, None, tmp, None, None);
         assert!(fresh_prompt.contains("Working directory: /tmp (no git repository — general computer task; scratch workspace for temporary files)"));
         assert!(fresh_prompt.contains("User: First question"));
         assert!(fresh_prompt.contains("Assistant: Gemini answer"));
         assert!(fresh_prompt.contains("User: Follow up for Claude"));
 
         let empty_ws_prompt =
-            build_acp_prompt(&history[..1], &fresh_sent, "", tmp, None, Path::new(""), None, None);
+            build_acp_prompt(&history[..1], &fresh_sent, "", "", tmp, None, Path::new(""), None, None);
         assert!(!empty_ws_prompt.contains("Working directory:"));
 
         // Normal same-agent next turn: skips only its own prior reply (a1) and sends u2
         let mut same_agent_sent = HashSet::new();
         same_agent_sent.insert("u1".to_string());
         let same_prompt =
-            build_acp_prompt(&history[..3], &same_agent_sent, "", tmp, None, tmp, None, None);
+            build_acp_prompt(&history[..3], &same_agent_sent, "", "", tmp, None, tmp, None, None);
         assert_eq!(same_prompt, "Follow up for Claude");
 
         // Switching back to original agent after another agent answered u2 -> a2:
         // skips its own a1, but includes the unseen u2 + a2 exchange plus u3
         let back_prompt =
-            build_acp_prompt(&history, &same_agent_sent, "", tmp, None, tmp, None, None);
+            build_acp_prompt(&history, &same_agent_sent, "", "", tmp, None, tmp, None, None);
         assert!(!back_prompt.contains("Gemini answer"));
         assert!(back_prompt.contains("User: Follow up for Claude"));
         assert!(back_prompt.contains("Assistant: Claude answer"));
@@ -3817,6 +3829,7 @@ mod tests {
             &history[..1],
             &fresh_sent,
             "",
+            "",
             tmp,
             None,
             tmp,
@@ -3857,7 +3870,7 @@ mod tests {
         let tmp = Path::new("/tmp");
         let prompt = |history: &[ChatMessage], sent: &[&str]| {
             let sent: HashSet<String> = sent.iter().map(|id| id.to_string()).collect();
-            build_acp_prompt(history, &sent, "", tmp, None, tmp, None, None)
+            build_acp_prompt(history, &sent, "", "", tmp, None, tmp, None, None)
         };
 
         let answered = [

@@ -295,9 +295,14 @@ pub(super) async fn resolve_decision_locked(
                         )
                         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
                         if let Some(updated) = updated {
-                            if agent_changed {
-                                let _ = state.acp_manager.evict_chat_sessions(&updated.id).await;
-                            }
+                            super::model_changes::follow(
+                                state,
+                                t,
+                                &updated,
+                                super::types::ModelChangeCause::PlanApproval,
+                            )
+                            .await
+                            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
                             state.orchestrator.publish_event(
                                 state,
                                 OrchEvent::TaskUpdated {

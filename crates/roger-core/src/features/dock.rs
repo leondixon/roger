@@ -36,6 +36,16 @@ pub enum DockAction {
     FlagToggleSwitch,
     FlagSubmit,
     CloseFlag,
+    ModelMenu(String),
+    ModelMenuBack,
+    PickModel {
+        task_id: String,
+        choice: Option<String>,
+    },
+    ApplyModel {
+        when: roger_protocol::ModelSwitchWhen,
+        continue_last: bool,
+    },
     RefreshUsage(String),
     TogglePerfReadout,
     SetStripStyle(String),
