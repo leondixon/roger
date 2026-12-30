@@ -467,6 +467,14 @@ impl ManagedSource {
         })
     }
 
+    pub async fn has_commit(&self, commit: &str) -> bool {
+        let _guard = self.lock.lock().await;
+        self.tools()
+            .pinned_commit(&self.dir, &self.branch, commit)
+            .await
+            .is_ok()
+    }
+
     pub async fn build(&self, commit: &str) -> Result<PathBuf, String> {
         let commit = validate_commit(commit)?;
         let _guard = self.lock.lock().await;

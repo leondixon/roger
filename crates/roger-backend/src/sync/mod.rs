@@ -568,15 +568,18 @@ pub(crate) async fn forward_to_hub(
     state: &ServerState,
     method: reqwest::Method,
     path: &str,
+    body: Option<serde_json::Value>,
 ) -> Response {
     let Some(link) = state.sync.link() else {
         return refuse(StatusCode::CONFLICT, "Connect this Mac to a hub first.");
     };
-    let sent = link
+    let mut request = link
         .request(method, path)
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await;
+        .timeout(std::time::Duration::from_secs(15));
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let sent = request.send().await;
     let Ok(response) = sent else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "The hub can't be reached.");
     };

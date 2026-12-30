@@ -4,11 +4,11 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 ## Owning Paths
 
-`crates/roger-backend/src/hub/{mod,cli,backup,phone_app,project_work}.rs`
+`crates/roger-backend/src/hub/{mod,cli,backup,phone_app,project_work,updater}.rs`
 
 ## Core Types
 
-`HubIdentity`, `HubConfigFile`, `ResolvedHubServe`, `HubCliError`, `InstallOutcome`, `PhoneAppService`, `HubSite`
+`HubIdentity`, `HubConfigFile`, `ResolvedHubServe`, `HubCliError`, `InstallOutcome`, `PhoneAppService`, `HubSite`, `HubUpdater`, `HubUpdateStatus`
 
 ## Phone App
 
@@ -22,6 +22,14 @@ The first `hub serve` on a machine picks `settings.local_no_project_work`: on be
 
 `GET /api/hub/workers` returns `HubWorkersResponse { hub_name, reachable, as_of, workers: [HubWorkerView] }`, built by `WorkerNodeManager::roster()`. Each worker carries only `id, name, status, enabled, no_project_work, active_slots, max_slots, providers, last_seen_at`, so paired phones may read it while `/api/workers*` stays forbidden to them. `hub:workers_updated` carries the same shape to every socket, phones included. A window with no local workers lists these in the new-thread picker and pins the thread by the hub's node id.
 
+## Following main
+
+`HubUpdater` checks `origin/main` every 60s, builds the newest commit that touches `build-inputs.txt` with `ManagedSource`, rehearses it (`hub rehearse --data-dir <copy>` prints the schema fingerprint), waits for local turns and merges with `UpdateHold`, then arms `boot_guard`, swaps the program and exits `75`. A changed fingerprint needs `update_now`. Workers are held until the new build is confirmed after 60s.
+
+`GET|POST|PUT /api/hub/update` returns `HubUpdateStatus`; `POST` takes `{ action: check | update_now | retry }`, `PUT` takes `{ follow_main }`. Agents may not write. A member Mac forwards all three to its hub. Kept in `<data_dir>/hub-update.json`, `update-pending.json` and `update-rolled-back.json`; backups in `backups/before-update/` (3 kept).
+
 ## Events
+
+`hub:update_changed` (`HubUpdateStatus`), sent when the hub's update state changes.
 
 `hub:workers_updated` (`HubWorkersResponse`), sent with every `workers:updated`.
