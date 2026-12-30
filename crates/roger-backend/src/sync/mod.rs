@@ -262,23 +262,28 @@ impl SyncService {
     }
 }
 
+pub(crate) fn install(db: &crate::db::Database, machine: &str) -> Result<Journal, String> {
+    db.with_conn(|conn| {
+        catalog::init_tables(conn)?;
+        Journal::install(conn, CATALOG, machine).map_err(|e| e.to_string())
+    })
+}
+
 /// why: nothing in the database watches for changes until syncing is first turned on.
 fn turn_on(state: &ServerState) -> Result<Arc<Journal>, String> {
     if let Ok(journal) = state.sync.journal() {
         return Ok(journal);
     }
-    let journal = state.db.with_conn(|conn| {
-        catalog::init_tables(conn)?;
-        let journal =
-            Journal::install(conn, CATALOG, state.sync.machine()).map_err(|e| e.to_string())?;
+    let journal = install(&state.db, state.sync.machine())?;
+    state.db.with_conn(|conn| {
         conn.execute(
             "INSERT INTO sync_machines(id,name) VALUES(?1,?2)
              ON CONFLICT(id) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",
             [state.sync.machine(), &state.hub_identity.name],
         )
-        .map_err(|e| format!("save this machine's name: {e}"))?;
-        Ok(Arc::new(journal))
+        .map_err(|e| format!("save this machine's name: {e}"))
     })?;
+    let journal = Arc::new(journal);
     *hold(&state.sync.journal) = Some(journal.clone());
     Ok(journal)
 }

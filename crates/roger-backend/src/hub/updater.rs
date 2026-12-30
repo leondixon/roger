@@ -1,5 +1,6 @@
 use super::backup::{backups_dir, create_backup, prune_old_backups};
 use super::cli::HUB_LAUNCHD_LABEL;
+use super::{load_or_create_machine_id, machine_id_path};
 use crate::app::ServerState;
 use crate::coordination::orchestrator::bus::OrchestratorCoordinator;
 use crate::coordination::orchestrator::UpdateHold;
@@ -77,7 +78,10 @@ pub fn rehearse(data_dir: &Path) -> Result<String, String> {
     if !data_dir.join("clankers.db").is_file() {
         return Err(format!("{} has no database to try", data_dir.display()));
     }
-    let schema = schema_of(&Database::open(data_dir)?)?;
+    let db = Database::open(data_dir)?;
+    // why: a starting hub also changes the synced tables here, so stopping at `open` would miss that.
+    crate::sync::install(&db, &load_or_create_machine_id(data_dir)?)?;
+    let schema = schema_of(&db)?;
     serde_json::to_string(&Rehearsal { schema }).map_err(|e| e.to_string())
 }
 
@@ -573,7 +577,7 @@ impl Run {
     async fn rehearse_with(&self, binary: &Path) -> Result<String, String> {
         let backup = self.back_up().await?;
         let dir = self.state.data_dir.join("hub-update-rehearsal");
-        let result = rehearse_in(&dir, &backup, binary).await;
+        let result = rehearse_in(&dir, &backup, &machine_id_path(&self.state.data_dir), binary).await;
         if let Err(e) = fs::remove_dir_all(&dir) {
             eprintln!("[hub-update] cannot remove {}: {e}", dir.display());
         }
@@ -667,13 +671,19 @@ impl Run {
     }
 }
 
-async fn rehearse_in(dir: &Path, backup: &Path, binary: &Path) -> Result<String, String> {
+async fn rehearse_in(
+    dir: &Path,
+    backup: &Path,
+    machine_id: &Path,
+    binary: &Path,
+) -> Result<String, String> {
     let at = |e: std::io::Error| format!("{}: {e}", dir.display());
     if dir.exists() {
         fs::remove_dir_all(dir).map_err(at)?;
     }
     fs::create_dir_all(dir).map_err(at)?;
     fs::copy(backup, dir.join("clankers.db")).map_err(at)?;
+    fs::copy(machine_id, machine_id_path(dir)).map_err(at)?;
     let run = tokio::process::Command::new(binary)
         .args(["hub", REHEARSE_COMMAND, "--data-dir"])
         .arg(dir)

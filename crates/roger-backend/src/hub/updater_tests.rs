@@ -57,9 +57,11 @@ impl Hub {
         }
         let db = Database::open(&data).unwrap();
         let agents = AgentRegistry::open(&data).unwrap();
+        agents.register_fast_mock();
         let mut state = ServerState::new_with_data_dir(db, agents, data, 0);
         state.hub_identity.hub = true;
         state.hub_identity.name = "mini".to_string();
+        crate::sync::resume(&state).unwrap();
         let hub = Self { root, state };
 
         git(&hub.remote(), &["init", "--bare", "--initial-branch=main"]);
@@ -164,7 +166,11 @@ chmod +x "$out/roger-backend""##,
     }
 
     async fn until_state(&self, state: HubUpdateState) -> HubUpdateStatus {
-        self.until(&format!("{state:?}"), |status| status.state == state).await
+        self.until(&format!("{state:?}"), |status| {
+            let checked = status.last_checked_at.is_some() || state != HubUpdateState::UpToDate;
+            checked && status.state == state
+        })
+        .await
     }
 
     async fn until_restart(&self) {
