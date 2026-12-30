@@ -5,7 +5,7 @@ use crate::models::{
 use crate::workspace::git_diff::{MergeBlockerInfo, MergeWorktreeResult};
 pub use roger_protocol::{
     AfterResolve, ConflictResolution, DecisionTerminalAction, MergeCheck, MergeCheckState,
-    OrchActivityStep, OrchActivitySummary, OrchArtifact,
+    OrchArtifact,
     OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
     OrchPlanQuestionUpdate, OrchPlanSideChatEdit, OrchRoutingFeedback, OrchSideChatQuote,
@@ -872,9 +872,6 @@ pub enum OrchEvent {
         task_id: String,
         approval: ApprovalRequestRecord,
     },
-    TaskActivitySummaryUpdated {
-        summary: OrchActivitySummary,
-    },
     TaskMergeCompleted {
         task_id: String,
         title: String,
@@ -992,7 +989,6 @@ impl OrchEvent {
             Self::PermissionResolved { .. } => "permission_resolved",
             Self::ApprovalRequested { .. } => "approval_requested",
             Self::ApprovalResolved { .. } => "approval_resolved",
-            Self::TaskActivitySummaryUpdated { .. } => "task_activity_summary_updated",
             Self::TaskMergeCompleted { .. } => "task_merge_completed",
             Self::TaskMergeBlocked { .. } => "task_merge_blocked",
             Self::PlanReplyUpdated { .. } => "plan_reply_updated",
@@ -1044,7 +1040,6 @@ impl OrchEvent {
             | Self::DecisionResolved { decision, .. } => Some(decision.task_id.as_str()),
             Self::ArtifactPublished { artifact, .. }
             | Self::ArtifactUpdated { artifact, .. } => Some(artifact.task_id.as_str()),
-            Self::TaskActivitySummaryUpdated { summary } => Some(summary.task_id.as_str()),
             Self::ThreadProposalUpdated { proposal } => proposal.spawned_task_id.as_deref(),
             Self::McpSetupUpdated { .. }
             | Self::WorkerPairCardUpdated { .. }
@@ -1062,7 +1057,6 @@ impl OrchEvent {
         matches!(
             self,
             Self::TaskProgress { .. }
-                | Self::TaskActivitySummaryUpdated { .. }
                 | Self::PlanReplyUpdated { .. }
                 | Self::PlanReplyProgress { .. }
                 | Self::PlanSideChatUpdated { .. }

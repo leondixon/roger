@@ -61,7 +61,6 @@ import type {
   MergeOrchestratorTaskRequest,
   SummarizeOrchPlanChangesInput,
   AcceptOrchestratorTaskRequest,
-  OrchActivitySummary,
   OrchArtifact,
   OrchArtifactAnnotation,
   OrchArtifactContentResponse,
@@ -1145,12 +1144,6 @@ export const api = {
       `/api/orchestrator/tasks/${encodeURIComponent(id)}/guide/generate`,
       { method: 'POST' }
     ),
-  getOrchestratorTaskActivitySummary: (id: string, opts?: { refresh?: boolean }) => {
-    const suffix = opts?.refresh ? '?refresh=true' : '';
-    return req<OrchActivitySummary>(
-      `/api/orchestrator/tasks/${encodeURIComponent(id)}/activity-summary${suffix}`
-    );
-  },
   resolveOrchestratorDecision: (
     id: string,
     answer: string,

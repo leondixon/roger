@@ -566,7 +566,7 @@ mod tests {
         ));
         assert!(!is_empty_titlebar_hit(
             &inspector_frame,
-            center_of(&inspector_frame, "inspector-tab-activity")
+            center_of(&inspector_frame, "inspector-tab-diff")
         ));
         assert!(!is_empty_titlebar_hit(
             &inspector_frame,
@@ -579,7 +579,7 @@ mod tests {
             .bounds;
         let tab_bounds = inspector_frame
             .ui_tree
-            .find_by_test_id("inspector-tab-activity")
+            .find_by_test_id("inspector-tab-diff")
             .unwrap()
             .bounds;
         let y = header_bounds.y + header_bounds.height * 0.5;

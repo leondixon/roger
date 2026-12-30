@@ -798,7 +798,7 @@ fn a_turbo_thread_says_so_and_its_slices_say_where_they_run() {
 }
 
 #[test]
-fn clicking_failed_or_inactive_thread_in_dock_opens_card_view_and_keeps_activity_reachable() {
+fn clicking_failed_or_inactive_thread_in_dock_opens_a_card_that_keeps_its_steps_reachable() {
     let mut state = loaded();
     state.failed_tasks[0].acknowledged_at = Some(RECENT.into());
     let mut app = harness(state);
@@ -809,7 +809,6 @@ fn clicking_failed_or_inactive_thread_in_dock_opens_card_view_and_keeps_activity
         json!([
             { "op": "click", "test_id": "task-row-t2" },
             { "op": "assert_node", "test_id": "thread-card" },
-            { "op": "assert_node", "test_id": "thread-open-activity" },
             { "op": "assert_node", "test_id": "thread-start-now" }
         ]),
     );
@@ -820,15 +819,15 @@ fn clicking_failed_or_inactive_thread_in_dock_opens_card_view_and_keeps_activity
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "thread-open-activity" }
+            { "op": "click", "test_id": "card-steps-toggle-t2" }
         ]),
     );
-    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t2"));
+    assert!(app.state().steps_shown("t2"));
+    assert_eq!(app.state().inspector_task_id, None);
 
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "inspector-close" },
             { "op": "click", "test_id": "thread-dismiss" },
             { "op": "assert_absent", "test_id": "thread-card" }
         ]),
@@ -840,8 +839,7 @@ fn clicking_failed_or_inactive_thread_in_dock_opens_card_view_and_keeps_activity
         json!([
             { "op": "click", "test_id": "dock-view-failed" },
             { "op": "click", "test_id": "task-row-t4" },
-            { "op": "assert_node", "test_id": "failed-card" },
-            { "op": "assert_node", "test_id": "failed-open-activity" }
+            { "op": "assert_node", "test_id": "failed-card" }
         ]),
     );
     assert_eq!(app.state().canvas_mode, roger_core::CanvasMode::Cards);
@@ -851,10 +849,10 @@ fn clicking_failed_or_inactive_thread_in_dock_opens_card_view_and_keeps_activity
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "failed-open-activity" }
+            { "op": "click", "test_id": "card-steps-toggle-t4" }
         ]),
     );
-    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t4"));
+    assert!(app.state().steps_shown("t4"));
 }
 
 #[test]
@@ -1040,7 +1038,6 @@ fn a_paused_thread_opens_a_fleeting_card_that_closes_back_to_the_threads_list() 
             { "op": "assert_node", "test_id": "paused-resume" },
             { "op": "assert_node", "test_id": "paused-cancel" },
             { "op": "assert_absent", "test_id": "thread-card" },
-            { "op": "assert_absent", "test_id": "thread-open-activity" },
             { "op": "assert_absent", "test_id": "inspector-close" }
         ]),
     );
@@ -1405,7 +1402,7 @@ fn thread_open_entry_points_route_to_card_deck_instead_of_inspector() {
     app.state_mut()
         .apply_action(roger_core::UiAction::OpenInspector {
             task_id: "t_follow".into(),
-            tab: roger_core::InspectorTab::Activity,
+            tab: roger_core::InspectorTab::Diff,
         });
     assert_eq!(app.state().inspector_task_id.as_deref(), Some("t_follow"));
     run(

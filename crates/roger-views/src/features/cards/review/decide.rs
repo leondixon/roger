@@ -779,9 +779,6 @@ fn leading(card: &Card) -> Element {
         left = left.child(card.act(close));
     }
     let open = |tab| card.open(&card.task.id, tab);
-    let activity = Act::new("review-activity", "Activity", open(InspectorTab::Activity))
-        .icon(IconKind::Activity);
-    left = left.child(card.act(activity));
     let artifacts = card.artifact_count();
     if artifacts > 0 {
         let all_text = format!("All artifacts ({artifacts})");

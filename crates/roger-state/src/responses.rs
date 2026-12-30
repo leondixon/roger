@@ -128,10 +128,6 @@ impl AppState {
                 }
             }
             TaskReply::Detail(detail) => self.apply_task_detail(*detail),
-            TaskReply::ActivitySummary(summary) => {
-                let summaries = &mut self.features.inspector.summaries;
-                summaries.insert(summary.task_id.clone(), *summary);
-            }
             TaskReply::CatchUp(catch_up) => {
                 if let TaskCommand::CatchUp { task_id, .. } = command {
                     self.apply_catch_up_reply(task_id, *catch_up);

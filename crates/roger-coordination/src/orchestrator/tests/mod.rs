@@ -1,4 +1,3 @@
-mod activity_summary;
 mod artifacts;
 mod bootstrap;
 mod decisions;

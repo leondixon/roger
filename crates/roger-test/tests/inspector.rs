@@ -7,7 +7,7 @@ use roger_core::{
 use roger_kit::Interaction;
 use roger_protocol::{
     ChangeGuideResponse, GitDiffResponse, HunkReview, HunkVerdict, LoopMode, LoopPhase,
-    OrchActivityStep, OrchActivitySummary, OrchArtifact, OrchLoopCheckResult, OrchLoopConfig,
+    OrchArtifact, OrchLoopCheckResult, OrchLoopConfig,
     OrchLoopState, OrchQueuedMessage, OrchTask, OrchTaskStatus, ReviewHunk, ReviewLevel,
     ReviewStory,
 };
@@ -113,28 +113,6 @@ fn task() -> OrchTask {
     }
 }
 
-fn summary() -> OrchActivitySummary {
-    OrchActivitySummary {
-        task_id: "t1".into(),
-        headline: "Adding a time-based cache in front of the weather client".into(),
-        current_focus: Some("Running the expiry tests".into()),
-        steps: vec![
-            OrchActivityStep {
-                phase: "Research".into(),
-                summary: "Read the client and found three call sites.".into(),
-                status: "done".into(),
-            },
-            OrchActivityStep {
-                phase: "Implement".into(),
-                summary: "Writing the cache and its expiry rule.".into(),
-                status: "in_progress".into(),
-            },
-        ],
-        source: "helium".into(),
-        ..Default::default()
-    }
-}
-
 fn diff() -> GitDiffResponse {
     let raw = (0..18)
         .map(|i| {
@@ -219,8 +197,6 @@ fn seeded() -> AppState {
         ..task()
     };
     state.tasks = vec![task(), other];
-    let inspector = &mut state.features.inspector;
-    inspector.summaries.insert("t1".into(), summary());
     state.task_diffs.insert("t1".into(), diff());
     state.features.guide.guides.insert("t1".into(), guide());
     state.artifacts = vec![
@@ -270,15 +246,13 @@ fn page_says(harness: &mut Harness, surface_id: &str, message: serde_json::Value
 }
 
 #[test]
-fn the_activity_diff_and_guide_tabs_render_and_take_keys() {
+fn the_diff_and_guide_tabs_render_and_take_keys() {
     let mut harness = harness(seeded());
-    open(&mut harness, InspectorTab::Activity);
+    open(&mut harness, InspectorTab::Diff);
     run(
         &mut harness,
         r#"[{"op":"assert_node","test_id":"inspector-tabs","label_contains":"Thread views"}]"#,
     );
-    shoot(&mut harness, "inspector-activity");
-
     run(
         &mut harness,
         r#"[{"op":"click","test_id":"inspector-tab-diff"},{"op":"type_text","text":"j"}]"#,
@@ -325,7 +299,7 @@ fn text_in_the_diff_and_guide_can_be_selected_without_line_numbers() {
 #[test]
 fn artifacts_are_listed_and_each_kind_gets_its_view() {
     let mut harness = harness(seeded());
-    open(&mut harness, InspectorTab::Activity);
+    open(&mut harness, InspectorTab::Diff);
     run(
         &mut harness,
         r#"[
@@ -356,7 +330,7 @@ fn artifacts_are_listed_and_each_kind_gets_its_view() {
 #[test]
 fn the_design_canvas_loads_the_preview_and_pins_what_was_clicked() {
     let mut harness = harness(seeded());
-    open(&mut harness, InspectorTab::Activity);
+    open(&mut harness, InspectorTab::Diff);
     run(
         &mut harness,
         r#"[
@@ -439,7 +413,7 @@ fn queued_follow_ups_are_edited_removed_and_sent_from_the_tray() {
     }))
     .unwrap()];
     let mut harness = harness(state);
-    open(&mut harness, InspectorTab::Activity);
+    open(&mut harness, InspectorTab::Diff);
     run(
         &mut harness,
         r#"[
@@ -518,7 +492,7 @@ fn an_at_mention_shows_the_highlighted_issue_beside_the_list() {
     }))
     .unwrap()];
     let mut harness = harness(state);
-    open(&mut harness, InspectorTab::Activity);
+    open(&mut harness, InspectorTab::Diff);
     run(
         &mut harness,
         r#"[
@@ -559,7 +533,7 @@ fn view_in_artifact_scrolls_from_the_side_chat_to_its_passage() {
     .expect("a side chat");
     state.features.chats.artifact_side_chats = vec![chat];
     let mut harness = harness(state);
-    open(&mut harness, InspectorTab::Activity);
+    open(&mut harness, InspectorTab::Diff);
     run(
         &mut harness,
         r#"[{"op":"click","test_id":"inspector-artifact-tab-plan"}]"#,
@@ -591,7 +565,7 @@ fn picking_a_comment_scrolls_the_document_to_its_passage() {
     .unwrap();
     state.features.chats.artifact_side_chats = vec![chat];
     let mut harness = harness(state);
-    open(&mut harness, InspectorTab::Activity);
+    open(&mut harness, InspectorTab::Diff);
     run(
         &mut harness,
         r#"[{"op":"click","test_id":"inspector-artifact-tab-plan"}]"#,

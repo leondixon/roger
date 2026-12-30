@@ -116,9 +116,6 @@ pub enum OrchEvent {
         task_id: String,
         approval: ApprovalRequestRecord,
     },
-    TaskActivitySummaryUpdated {
-        summary: OrchActivitySummary,
-    },
     TaskMergeCompleted {
         task_id: String,
         #[serde(default)]

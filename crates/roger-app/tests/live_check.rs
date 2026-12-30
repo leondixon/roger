@@ -127,13 +127,13 @@ fn long_diff_stats_leave_every_view_tab_in_view() {
     let branch = tree.find_by_test_id("inspector-diff-branch").unwrap().bounds;
     let summary = tree.find_by_test_id("inspector-diff-summary").unwrap().bounds;
     assert!(summary.x + summary.width - branch.x <= 222.0);
-    for tab in ["activity", "diff", "impact", "guide"] {
+    for tab in ["diff", "impact", "guide"] {
         assert!(tree.find_by_test_id(&format!("inspector-tab-{tab}")).is_some());
     }
     app.set_viewport(Size::new(SIZES[1].0, SIZES[1].1));
     let wide = app.render_frame().unwrap().ui_tree;
     let list = right(&wide, "inspector-tabs");
-    for tab in ["activity", "diff", "impact", "guide"] {
+    for tab in ["diff", "impact", "guide"] {
         assert!(
             right(&wide, &format!("inspector-tab-{tab}")) <= list + 1.0,
             "{tab} is cut off at wide viewport"
@@ -142,30 +142,6 @@ fn long_diff_stats_leave_every_view_tab_in_view() {
     assert!(right(&wide, "inspector-close") <= SIZES[1].0);
     app.set_viewport(Size::new(SIZES[0].0, SIZES[0].1));
     shots(&mut app, "header");
-}
-
-#[test]
-fn inline_code_in_the_activity_headline_is_set_as_code() {
-    let mut state = workspace();
-    state.features.inspector.summaries.insert(
-        "otask_0".into(),
-        OrchActivitySummary {
-            task_id: "otask_0".into(),
-            headline: "Charging `lateFee()` on `receipts.js` and checking `npm test`".into(),
-            ..Default::default()
-        },
-    );
-    state.apply_action(UiAction::OpenInspector {
-        task_id: "otask_0".into(),
-        tab: InspectorTab::Activity,
-    });
-    let mut app = harness(state);
-    let tree = app.render_frame().unwrap().ui_tree;
-    assert_eq!(
-        tree.find_by_test_id("inspector-headline").unwrap().label,
-        "Charging `lateFee()` on `receipts.js` and checking `npm test`"
-    );
-    shots(&mut app, "headline");
 }
 
 #[test]

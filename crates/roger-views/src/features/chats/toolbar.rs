@@ -8,6 +8,7 @@ use roger_core::{
 use roger_kit::{ButtonVariant, Selected};
 use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchDecision, OrchStandaloneChatStatus, StreamTarget};
+use roger_state::features::composer::composer_field;
 use roger_state::features::cards::reply::reply_field;
 use roger_state::features::chats::discussion_target;
 use roger_state::features::diff::DIFF_LIST;
@@ -66,6 +67,7 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
             })
         }),
         DeckCardKind::Reply => card.id.strip_prefix("reply:").map(reply_field),
+        DeckCardKind::Thread => Some(composer_field(&card.task_id)),
         DeckCardKind::Results => decision.map(note_field),
         DeckCardKind::Review | DeckCardKind::Audit => Some(review_field(&card.task_id)),
         DeckCardKind::Plan => {
@@ -109,8 +111,7 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
         | DeckCardKind::Permission
         | DeckCardKind::Approval
         | DeckCardKind::Failed
-        | DeckCardKind::Blocked
-        | DeckCardKind::Thread => None,
+        | DeckCardKind::Blocked => None,
     }
 }
 

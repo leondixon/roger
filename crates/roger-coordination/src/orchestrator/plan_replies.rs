@@ -365,7 +365,7 @@ async fn ask_sorting_agent(state: &AppState, task: &OrchTask, user_prompt: &str)
     let workspace = super::runner::resolve_task_workspace(state, task, &settings);
     tokio::time::timeout(
         SPLIT_TIMEOUT,
-        super::activity_summary::run_fast_summarizer(
+        crate::runtime::oneshot::run_fast_summarizer(
             &workspace,
             SORT_SYSTEM_PROMPT,
             user_prompt,

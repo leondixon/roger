@@ -1,7 +1,7 @@
 use crate::{AppState, BackendEffect, UiAction};
 use roger_core::{ArtifactsAction, InspectorAction, InspectorTab};
 use roger_protocol::{
-    ClientWsMessage, MergeStrategy, MergeTaskBody, OrchActivitySummary,
+    ClientWsMessage, MergeStrategy, MergeTaskBody,
     OrchQueuedMessage, OrchTask, ReviewCommand, RunCommand, TaskCommand, TaskFileResponse,
     TaskRunTargetsResponse, TaskTestRun, ToolCallRecord, UpdateQueuedMessageBody,
 };
@@ -28,7 +28,6 @@ pub struct OpenFile {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InspectorState {
-    pub summaries: HashMap<String, OrchActivitySummary>,
     pub tool_calls: HashMap<String, Vec<ToolCallRecord>>,
     pub previews: HashMap<String, String>,
     pub modified_files: HashMap<String, Vec<String>>,
@@ -37,6 +36,7 @@ pub struct InspectorState {
     pub open_file: Option<OpenFile>,
     pub drafts: HashMap<String, String>,
     pub loop_output_open: bool,
+    pub steps_open: Option<String>,
     pub queued_edit: Option<String>,
 }
 
@@ -135,14 +135,18 @@ impl AppState {
                 }
                 self.request(command)
             }
-            InspectorAction::RefreshActivity(task_id) => {
-                self.enqueue(TaskCommand::Detail {
-                    task_id: task_id.clone(),
-                });
-                self.request(TaskCommand::ActivitySummary {
-                    task_id,
-                    refresh: true,
-                })
+            InspectorAction::ToggleSteps(task_id) => {
+                if self.steps_shown(&task_id) {
+                    self.features.inspector.steps_open = None;
+                    return None;
+                }
+                self.open_steps(task_id)
+            }
+            InspectorAction::OpenSteps(task_id) => {
+                if self.steps_shown(&task_id) {
+                    return None;
+                }
+                self.open_steps(task_id)
             }
             InspectorAction::EditQueued {
                 task_id,
@@ -277,7 +281,7 @@ impl AppState {
         self.apply_artifacts(ArtifactsAction::Open(artifact_id))
     }
 
-    /// why: summary, diff and guide are only read while they are on screen.
+    /// why: diff and guide are only read while they are on screen.
     pub(crate) fn reload_task(&mut self, task_id: &str) {
         let task_id = task_id.to_string();
         self.enqueue(TaskCommand::Detail {
@@ -288,13 +292,42 @@ impl AppState {
         }
     }
 
+    pub fn steps_shown(&self, task_id: &str) -> bool {
+        self.features.inspector.steps_open.as_deref() == Some(task_id)
+    }
+
+    fn open_steps(&mut self, task_id: String) -> Option<BackendEffect> {
+        self.features.inspector.steps_open = Some(task_id.clone());
+        self.request(TaskCommand::Detail { task_id })
+    }
+
+    pub(crate) fn close_left_steps(&mut self) {
+        let Some(open) = self.features.inspector.steps_open.clone() else {
+            return;
+        };
+        let still_viewed = self
+            .selected_deck_card()
+            .is_some_and(|card| card.task_ids().any(|id| id == open));
+        if !still_viewed {
+            self.features.inspector.steps_open = None;
+        }
+    }
+
+    pub(crate) fn tab_for_thread(&self, task_id: &str, tab: InspectorTab) -> InspectorTab {
+        let needs_repo = matches!(
+            tab,
+            InspectorTab::Diff | InspectorTab::Impact | InspectorTab::ReviewGuide
+        );
+        if needs_repo && self.task_by_id(task_id).is_some_and(OrchTask::is_repoless) {
+            InspectorTab::Artifacts
+        } else {
+            tab
+        }
+    }
+
     pub(crate) fn load_inspector_tab(&mut self, task_id: String) {
         let repoless = self.task_by_id(&task_id).is_some_and(OrchTask::is_repoless);
         match self.inspector_tab {
-            InspectorTab::Activity => self.enqueue(TaskCommand::ActivitySummary {
-                task_id,
-                refresh: false,
-            }),
             InspectorTab::Diff if !repoless => {
                 self.enqueue(ReviewCommand::Diff {
                     task_id: task_id.clone(),

@@ -974,7 +974,7 @@ fn an_error_toast_does_not_cover_the_cards_buttons() {
     );
     assert_eq!(bounds("active-deck-card"), card_before);
     assert_eq!(bounds("launcher"), launcher_before);
-    for id in ["task-merge-otask_till", "review-activity"] {
+    for id in ["task-merge-otask_till", "card-steps-toggle-otask_till"] {
         let button = bounds(id);
         let overlaps = toast.x < button.x + button.width
             && toast.x + toast.width > button.x

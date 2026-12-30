@@ -10,6 +10,10 @@ Part of [Desktop UI & Shell](../domain.md). Global maps: [domain.md](../../../do
 
 `render_view()`, `render_view_with()`, `render_request()`, `RenderCtx`, C exports `roger_views_{abi_version,warmup,render_json,free_buf}` (`SNAPSHOT_CACHE` keyed by `snapshot_key`)
 
+## Thread card
+
+The card is the only view of what a thread is doing. `AppState::live_status` picks one line of text (merge state, then waits, then the latest tool label) and the card shows it under the title. A closed Steps section loads the recorded prompts, replies and tool calls when opened (`InspectorAction::ToggleSteps`). The inspector holds only what the thread produced: Diff, Impact, Review guide, Artifacts and Run. Saved screens and history entries that name the retired `Activity` tab open the card.
+
 ## Chat card
 
 `features/chats/side_panel.rs` owns the Chat card's side panel: a Chat | Terminal toggle (`ChatPane`) above either the open-chat list (`AppState::side_chat_rows`, with an Archived section) or the terminal machine list. Chat and terminal rows linked to a thread show its `ThreadBadge`. At viewport width 780 or less the panel collapses to an icon strip and the list opens as an overlay.

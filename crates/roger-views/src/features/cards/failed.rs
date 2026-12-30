@@ -1,13 +1,16 @@
+use super::controls::thread_controls;
+use super::live::parent_line;
 use super::model_flag;
 use super::shell::{
     body, checkout_progress_section, footer, head, heading, markdown, CardButton,
 };
+use super::steps::steps;
 use crate::features::status_chips::{relations_strip, status_chip};
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab, Role,
-    Selectable, SetupStep, TextAlign, TextStyle, UiAction,
+    BlockBreak, Border, DockAction, Edges, FontKind, FontWeight, IconKind, Role, Selectable,
+    SetupStep, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{badge, divider, hstack, label, mono_line, wrapping_row, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
@@ -135,6 +138,7 @@ pub fn build_failed_card(
                 ..Selectable::default()
             }),
         )
+        .children(parent_line(ctx, task))
         .child(banner(
             ctx,
             "failed-card-error",
@@ -189,6 +193,10 @@ pub fn build_failed_card(
         content = content.child(markdown(ctx, &key, task.goal.trim(), Some(id)));
     }
 
+    content = content
+        .children(thread_controls(ctx, task, |_| true))
+        .child(steps(ctx, task));
+
     let retrying = ctx.state.is_loading(TaskCommand::Resume {
         task_id: id.to_string(),
         prompt: None,
@@ -203,17 +211,6 @@ pub fn build_failed_card(
             .variant(ButtonVariant::Ghost)
             .icon(IconKind::X)
             .kbd("⌘2")
-            .build(ctx),
-            CardButton::new(
-                "failed-open-activity",
-                "Open activity",
-                UiAction::OpenInspector {
-                    task_id: id.to_string(),
-                    tab: InspectorTab::Activity,
-                },
-            )
-            .variant(ButtonVariant::Ghost)
-            .icon(IconKind::Activity)
             .build(ctx),
         ],
         vec![CardButton::new(
@@ -238,7 +235,7 @@ pub fn build_failed_card(
         .child(actions)
 }
 
-fn autofix_link_row(
+pub(crate) fn autofix_link_row(
     ctx: &RenderCtx<'_>,
     test_id: &str,
     chip_prefix: &str,

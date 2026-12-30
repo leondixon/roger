@@ -1,10 +1,13 @@
+use super::controls::thread_controls;
+use super::live::parent_line;
 use super::shell::{body, footer, head_with_controls, heading, markdown, prose, row, CardButton};
+use super::steps::steps;
 use crate::features::composer::hover_preview;
 use crate::features::status_chips::relations_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorTab,
-    NativeAction, Role, Selectable, TextAlign, TextStyle, UiAction,
+    BlockBreak, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, NativeAction, Role,
+    Selectable, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{divider, label, mode_toggle, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
@@ -129,6 +132,7 @@ pub fn build_blocked_card(
                 ..Selectable::default()
             }),
         )
+        .children(parent_line(ctx, task))
         .child(section(ctx, "What this thread will do").child({
             let mut area = roger_kit::scroll_area(ctx.ui, &format!("blocked-goal:{id}"), tokens)
                 .child(markdown(ctx, &format!("blocked:{id}"), goal, Some(id)));
@@ -146,22 +150,16 @@ pub fn build_blocked_card(
         )));
     }
 
+    content = content
+        .children(thread_controls(ctx, task, |_| true))
+        .child(steps(ctx, task));
+
     let starting = ctx.state.is_loading(TaskCommand::Unblock {
         task_id: id.to_string(),
         body: UnblockTaskBody::default(),
     });
     let mut actions = footer(
-        vec![CardButton::new(
-            "blocked-open-activity",
-            "Open activity",
-            UiAction::OpenInspector {
-                task_id: id.to_string(),
-                tab: InspectorTab::Activity,
-            },
-        )
-        .variant(ButtonVariant::Ghost)
-        .icon(IconKind::Activity)
-        .build(ctx)],
+        Vec::new(),
         vec![
             CardButton::new(
                 "blocked-start-anyway",

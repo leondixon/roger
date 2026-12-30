@@ -1,4 +1,4 @@
-use super::activity_summary;
+use crate::runtime::oneshot;
 use super::media_snapshot;
 use super::runner::resolve_task_workspace;
 use super::store::{self, UpdateOrchArtifactParams};
@@ -978,7 +978,7 @@ pub(super) async fn infer_script_cwd_with_helium(
         snippet
     );
 
-    let raw = activity_summary::run_helium_quick_prompt(
+    let raw = oneshot::run_helium_quick_prompt(
         workspace,
         system_prompt,
         &user_prompt,

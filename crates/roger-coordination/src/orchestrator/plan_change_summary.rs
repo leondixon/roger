@@ -1,4 +1,4 @@
-use super::activity_summary;
+use crate::runtime::oneshot;
 use super::store;
 use super::types::OrchTask;
 use crate::state::AppState;
@@ -316,7 +316,7 @@ async fn run_model(
         Runner::Claude(bin) => {
             let mut args = vec!["--strict-mcp-config".to_string()];
             args.extend(claude_model_args(&choice.model));
-            activity_summary::run_claude_oneshot(
+            oneshot::run_claude_oneshot(
                 &bin,
                 workspace,
                 SYSTEM_PROMPT,
@@ -330,7 +330,7 @@ async fn run_model(
                 model: choice.model.clone(),
             })
         }
-        Runner::Antigravity => activity_summary::run_antigravity_oneshot(
+        Runner::Antigravity => oneshot::run_antigravity_oneshot(
             workspace,
             SYSTEM_PROMPT,
             user_prompt,
@@ -345,7 +345,7 @@ async fn run_model(
         }),
         Runner::FastSummarizer => tokio::time::timeout(
             timeout,
-            activity_summary::run_fast_summarizer(workspace, SYSTEM_PROMPT, user_prompt, settings),
+            oneshot::run_fast_summarizer(workspace, SYSTEM_PROMPT, user_prompt, settings),
         )
         .await
         .map_err(|_| format!("the model timed out after {MODEL_TIMEOUT_SECS}s"))

@@ -42,7 +42,8 @@ pub enum ModalTarget {
     Diff { task_id: String },
     Guide { task_id: String },
     Impact { task_id: String },
-    Activity { task_id: String },
+    #[serde(rename = "activity")]
+    Thread { task_id: String },
     Run { task_id: String },
     File(FileTarget),
 }
