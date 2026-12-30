@@ -1483,11 +1483,23 @@ async fn spawn_own_subthreads(
 async fn run_writers(state: &AppState, task_id: &str, args: &Value) -> Result<Value, String> {
     let slices = serde_json::from_value(args.get("items").cloned().unwrap_or_default())
         .map_err(|e| format!("Invalid 'items' array: {e}"))?;
-    let writers = build_teams::run_writers(state, task_id, slices).await?;
-    Ok(json!({
-        "writers": writers,
-        "next": "End your turn now. You are resumed when all writers have finished, with their branches merged into yours.",
-    }))
+    Ok(match build_teams::run_writers_or_clank(state, task_id, slices).await? {
+        build_teams::WritersRun::Writers(writers) => json!({
+            "writers": writers,
+            "next": "End your turn now. You are resumed when all writers have finished, with their branches merged into yours.",
+        }),
+        build_teams::WritersRun::Accepted(ledger) => json!({
+            "accepted": true,
+            "ledger": ledger,
+            "next": "End your turn now. Roger runs the slices in parallel, merges each as it finishes and resumes you when all are merged or handed back.",
+        }),
+        build_teams::WritersRun::Refused(refusal) => json!({
+            "accepted": false,
+            "refusal": refusal,
+            "message": refusal.to_string(),
+            "next": "Do this work in this thread yourself, or fix the plan and call task_run_writers again.",
+        }),
+    })
 }
 
 async fn group_threads(state: &AppState, args: &Value) -> Result<Value, String> {

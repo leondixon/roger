@@ -8,6 +8,7 @@ mod fallback_fixture;
 
 mod autonomy_tests;
 mod blocker_tests;
+mod clank_tests;
 mod fallback_tests;
 mod handoff_tests;
 mod lifecycle_tests;

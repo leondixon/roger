@@ -1,3 +1,4 @@
+use super::clank::{plan, schedule, ClankMode, ClankSlice, ClankSliceSpec, SplitRefusal};
 use super::runner::{continue_task_turn, ensure_task_worktree};
 use super::store;
 use super::subthreads::{self, SubthreadSpec};
@@ -147,13 +148,93 @@ pub fn lead_context(
     ))
 }
 
+pub enum WritersRun {
+    Writers(Vec<OrchTask>),
+    Accepted(Vec<ClankSlice>),
+    Refused(SplitRefusal),
+}
+
 pub async fn run_writers(
     state: &AppState,
     parent_id: &str,
     slices: Vec<Slice>,
 ) -> Result<Vec<OrchTask>, String> {
+    match run_writers_or_clank(state, parent_id, slices).await? {
+        WritersRun::Writers(writers) => Ok(writers),
+        WritersRun::Accepted(ledger) => ledger
+            .iter()
+            .filter_map(|slice| slice.task_id.as_deref())
+            .filter_map(|id| store::get_task(&state.db, id).transpose())
+            .collect(),
+        WritersRun::Refused(refusal) => Err(refusal.to_string()),
+    }
+}
+
+pub(super) fn writer_spec(
+    parent: &OrchTask,
+    resolved: super::work_types::ResolvedRouting,
+    title: String,
+    goal: String,
+    prompt: String,
+) -> SubthreadSpec {
+    let custom_parent_agent =
+        !matches!(parent.agent_id.as_str(), "claude" | "claude-cli" | "agy");
+    let (agent_id, model) = if custom_parent_agent {
+        (parent.agent_id.clone(), parent.model.clone())
+    } else {
+        (resolved.agent_id, resolved.model)
+    };
+    SubthreadSpec {
+        title,
+        goal,
+        prompt,
+        agent_id,
+        model,
+        work_type: Some(resolved.work_type),
+        routing_slot: Some(resolved.slot),
+        base_routing_slot: Some(resolved.base_slot),
+        slot_escalation_reason: resolved.escalation_reason,
+        is_writer: true,
+    }
+}
+
+fn clank_specs(slices: &[Slice]) -> Result<Vec<ClankSliceSpec>, String> {
+    slices
+        .iter()
+        .map(|slice| {
+            let key = slice
+                .key
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| "Every item of a Clank plan needs a 'key'".to_string())?;
+            Ok(ClankSliceSpec {
+                key: key.to_string(),
+                title: slice.title.clone(),
+                prompt: slice.prompt.clone(),
+                work_type: slice
+                    .work_type
+                    .clone()
+                    .unwrap_or_else(|| "bounded_feature".to_string()),
+                owns: slice.owns.clone(),
+                depends_on: slice.depends_on.clone(),
+                checks: slice.checks.clone(),
+            })
+        })
+        .collect()
+}
+
+pub async fn run_writers_or_clank(
+    state: &AppState,
+    parent_id: &str,
+    slices: Vec<Slice>,
+) -> Result<WritersRun, String> {
     let parent = store::get_task(&state.db, parent_id)?
         .ok_or_else(|| format!("Task '{parent_id}' not found"))?;
+    let clank = slices.iter().any(|s| s.key.is_some());
+    if clank && parent.clank_mode == ClankMode::Off {
+        return Ok(WritersRun::Refused(SplitRefusal::ClankOff));
+    }
     let turbo = parent.is_turbo_lead();
     let plan_high = is_plan_high_work_type(parent.work_type.as_deref(), parent.routing_slot);
     if !turbo && !plan_high {
@@ -162,6 +243,9 @@ pub async fn run_writers(
     let open = subthreads::open_subthreads(&state.db, parent_id)?;
     if open.iter().any(|t| !is_writer(t)) {
         return Err("This thread has open sub-threads. Writers can start once those are closed.".to_string());
+    }
+    if clank && (!open.is_empty() || subthreads::is_waiting(&state.db, parent_id)?) {
+        return Err("Your writers are still working. End your turn now: you are resumed when all of them have finished.".to_string());
     }
     if turbo {
         let room = turbo::MAX_OPEN_SLICES.saturating_sub(open.len());
@@ -198,8 +282,28 @@ pub async fn run_writers(
             return Err("Commit your changes first, writers start from your branch".to_string());
         }
     }
-    let custom_parent_agent =
-        !matches!(parent.agent_id.as_str(), "claude" | "claude-cli" | "agy");
+    if clank {
+        let specs = clank_specs(&slices)?;
+        let slot_of = |work_type: &str| {
+            super::work_types::resolve_work_type_routing(
+                &state.db,
+                Some(work_type),
+                false,
+                None,
+                None,
+                None,
+                None,
+                "bounded_feature",
+            )
+            .map(|resolved| resolved.slot)
+        };
+        if let Err(refusal) = plan::validate(&specs, &slot_of) {
+            return Ok(WritersRun::Refused(refusal));
+        }
+        return schedule::submit(state, &parent, specs)
+            .await
+            .map(WritersRun::Accepted);
+    }
     let mut specs = Vec::with_capacity(slices.len());
     for slice in slices {
         let resolved = super::work_types::resolve_work_type_routing(
@@ -212,25 +316,12 @@ pub async fn run_writers(
             None,
             "bounded_feature",
         )?;
-        let (agent_id, model) = if custom_parent_agent {
-            (parent.agent_id.clone(), parent.model.clone())
-        } else {
-            (resolved.agent_id, resolved.model)
-        };
-        specs.push(SubthreadSpec {
-            title: slice.title,
-            goal: slice.prompt.clone(),
-            prompt: slice.prompt,
-            agent_id,
-            model,
-            work_type: Some(resolved.work_type),
-            routing_slot: Some(resolved.slot),
-            base_routing_slot: Some(resolved.base_slot),
-            slot_escalation_reason: resolved.escalation_reason,
-            is_writer: true,
-        });
+        let goal = slice.prompt.clone();
+        specs.push(writer_spec(&parent, resolved, slice.title, goal, slice.prompt));
     }
-    subthreads::spawn_subthreads(state, parent_id, specs).await
+    subthreads::spawn_subthreads(state, parent_id, specs)
+        .await
+        .map(WritersRun::Writers)
 }
 
 struct Round {
@@ -358,7 +449,7 @@ fn still_working(db: &Database, parent_id: &str) -> Result<bool, String> {
         .any(|t| !subthreads::is_finished(t.status)))
 }
 
-fn succeeded(writer: &OrchTask) -> bool {
+pub(super) fn succeeded(writer: &OrchTask) -> bool {
     matches!(
         writer.status,
         OrchTaskStatus::Completed | OrchTaskStatus::ReadyToShip
