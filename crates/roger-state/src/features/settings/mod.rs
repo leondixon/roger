@@ -34,6 +34,7 @@ use roger_core::{
     ShellAction, UiAction,
 };
 use roger_protocol::{
+    PhoneApp,
     AgentUpdateOutcome, AgentUpdatesStatusResponse, AntigravityUsageResponse, DiscoveredMcpServer,
     ExternalIntegrationsStatus, IntegrationCheck, IntegrationsModelsResponse,
     IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot, OrchRoutingFeedback,
@@ -80,6 +81,7 @@ pub struct SettingsState {
     pub worker_sync_results: Vec<WorkerSyncOutcome>,
     pub worker_github_tokens: Vec<WorkerGithubTokenView>,
     pub hub: HubState,
+    pub phone_app: Option<PhoneApp>,
     pub transfer: TransferView,
     pub draft: SettingsDraft,
     checking_update: bool,

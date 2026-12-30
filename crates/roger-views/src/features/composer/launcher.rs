@@ -1,4 +1,5 @@
 use super::{composer, icon_button, Composer, Stop};
+use crate::features::cards::head::{new_thread_node_items, node_label, node_status_color};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Anchor, AnchorTo, Border, Color, ComposerAction, CursorKind, Edges, FontKind, FontWeight,
@@ -14,12 +15,13 @@ use roger_layout::{
 };
 use roger_protocol::{
     AutonomyMode, GithubDiscoveryState, LoopMode, Project, ProjectCommand, SettingsCommand,
-    WorkerNodeStatus, WorkspaceRepo, NO_REPO_PROJECT_ID,
+    WorkspaceRepo, NO_REPO_PROJECT_ID,
 };
 use roger_state::features::composer::{
     LAUNCHER_DRAFT, LAUNCHER_REPO_FIELD, LOOP_COMMAND_FIELD, LOOP_CRITERIA_FIELD, LOOP_POPOVER,
     LOOP_TIMEOUT_FIELD, LOOP_TOGGLE,
 };
+use roger_state::features::settings::hub::HUB_NODE;
 use roger_state::features::shell::ProjectForm;
 use roger_state::logic::integrations::engine_setup::saved_tier_choices;
 use roger_state::logic::integrations::model_presets::find_matching_preset;
@@ -1053,23 +1055,14 @@ pub(crate) fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
     )
 }
 
-fn node_name<'a>(ctx: &RenderCtx<'a>) -> &'a str {
-    match ctx.state.features.composer.node_id.as_deref() {
-        None => "Auto",
-        Some(LOCAL_NODE) => "This Mac",
-        Some(id) => {
-            let worker = ctx.state.workers.iter().find(|worker| worker.id == id);
-            worker.map_or("Auto", |worker| worker.name.as_str())
-        }
-    }
-}
-
-fn worker_status_color(status: WorkerNodeStatus, tokens: &roger_core::ResolvedTokens) -> Color {
-    match status {
-        WorkerNodeStatus::Online => tokens.success,
-        WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => tokens.warning,
-        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => tokens.text_muted,
-    }
+fn node_name(ctx: &RenderCtx<'_>) -> String {
+    let chosen = ctx.state.features.composer.node_id.as_deref();
+    let known = chosen.is_none_or(|id| {
+        matches!(id, LOCAL_NODE | HUB_NODE)
+            || ctx.state.workers.iter().any(|w| w.id == id)
+            || ctx.state.features.settings.hub.workers.iter().any(|w| w.id == id)
+    });
+    node_label(ctx, chosen.filter(|_| known))
 }
 
 fn active_preset_label(ctx: &RenderCtx<'_>) -> String {
@@ -1139,20 +1132,12 @@ fn preset_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
 }
 
 pub(crate) fn node_chip(ctx: &RenderCtx<'_>) -> Element {
-    let selected_worker = ctx
-        .state
-        .features
-        .composer
-        .node_id
-        .as_deref()
-        .filter(|id| *id != LOCAL_NODE)
-        .and_then(|id| ctx.state.workers.iter().find(|worker| worker.id == id));
-    let dot = selected_worker.map(|worker| worker_status_color(worker.status, ctx.tokens));
+    let dot = node_status_color(ctx, ctx.state.features.composer.node_id.as_deref());
     chip(
         ctx,
         Chip {
             id: NODE_CHIP,
-            text: node_name(ctx).to_string(),
+            text: node_name(ctx),
             icon: if dot.is_some() {
                 None
             } else {
@@ -1170,7 +1155,7 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>) -> Element {
 }
 
 fn node_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
-    let items = crate::features::cards::head::node_menu_items(
+    let items = new_thread_node_items(
         ctx,
         "launcher-node",
         ctx.state.features.composer.node_id.as_deref(),
@@ -1795,7 +1780,7 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         .child(loop_chip(ctx))
         .child(repo_chip(ctx))
         .child(preset_chip(ctx));
-    if !ctx.state.workers.is_empty() || ctx.state.features.settings.hub.connected {
+    if ctx.state.can_choose_machine() {
         options = options.child(node_chip(ctx));
     }
     options.style = options
@@ -1836,7 +1821,7 @@ mod tests {
     use crate::render_view_with;
     use roger_core::{AccentName, Size, ThemeMode, ViewMode};
     use roger_kit::Interaction;
-    use roger_protocol::{AppSettings, NodeRoutingMode, WorkerNodeView};
+    use roger_protocol::{AppSettings, NodeRoutingMode, WorkerNodeStatus, WorkerNodeView};
     use roger_state::{AppState, ConnectionStatus};
     use roger_text::FontEngine;
     use roger_tokens::TokenBundle;

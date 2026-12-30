@@ -42,6 +42,22 @@ pub(crate) fn resolve_web_dir() -> Option<PathBuf> {
         .find(|d| d.is_dir())
 }
 
+pub(crate) fn installed_client_dir(state: &AppState) -> PathBuf {
+    state.data_dir.join("phone-app")
+}
+
+/// why: a client shipped with this Roger matches its version, so it wins over one another Mac sent.
+pub(crate) fn own_client_dir(state: &AppState) -> Option<PathBuf> {
+    match &state.web_dir {
+        Some(dir) => dir.is_dir().then(|| dir.clone()),
+        None => resolve_web_dir(),
+    }
+}
+
+pub(crate) fn client_dir(state: &AppState) -> Option<PathBuf> {
+    own_client_dir(state).or_else(|| Some(installed_client_dir(state)).filter(|dir| dir.is_dir()))
+}
+
 fn extension_content_type(path: &str) -> Option<&'static str> {
     match path.rsplit('.').next()? {
         "wasm" => Some("application/wasm"),
@@ -59,11 +75,7 @@ fn not_built() -> Response {
 }
 
 async fn serve_web(State(state): State<AppState>, req: Request) -> Response {
-    let dir = match state.web_dir.clone() {
-        Some(dir) => dir.is_dir().then_some(dir),
-        None => resolve_web_dir(),
-    };
-    let Some(dir) = dir else {
+    let Some(dir) = client_dir(&state) else {
         return not_built();
     };
     let rest = req

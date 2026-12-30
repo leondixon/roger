@@ -6,6 +6,7 @@ use crate::prefs::UiPrefs;
 use crate::{AppState, ConnectionStatus};
 use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, ViewMode};
 use roger_protocol::{
+    HubInfo,
     builtin_preset_binding, AppSettings, AutonomyMode, BaseSyncOutcome, CatchUpPoint,
     CatchUpSource, Chat, ExternalIntegrationsStatus, IntegrationCheck, IntegrationsStatusResponse,
     LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState, LoadCaps, LoadStage,
@@ -894,6 +895,7 @@ pub fn build_demo_state() -> AppState {
         active_standalone_chat_id: Some("schat_demo_fruit_shop".to_string()),
         settings: Some(demo_settings()),
         workers: demo_workers(),
+        this_machine: HubInfo::default(),
         ..AppState::default()
     }
 }

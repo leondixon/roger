@@ -21,6 +21,19 @@ use roger_protocol::UNCLASSIFIED_WORK_TYPE;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// why: a Mac on a hub calls it "hub", and the hub itself is simply local.
+pub(crate) const HUB_NODE: &str = "hub";
+
+pub(crate) fn is_hub_node(node_id: &str) -> bool {
+    node_id.trim().eq_ignore_ascii_case(HUB_NODE)
+}
+
+/// why: declined means the hub certainly made nothing, so an unpinned thread may start here.
+pub(crate) enum HubStart {
+    Started(Box<SpawnTaskOutcome>),
+    Declined(String),
+}
+
 const GENERIC_REPLY_TITLES: &[&str] = &[
     "y",
     "yes",
@@ -353,7 +366,14 @@ pub async fn spawn_orchestrator_task(
         Some(pin) if !pin.eq_ignore_ascii_case("auto") => Some(pin),
         pending => req_node.or(pending),
     };
-    if requested_node_id.is_some() {
+    let wants_hub = requested_node_id.as_deref().is_some_and(is_hub_node);
+    let requested_node_id = if wants_hub {
+        Some("local".to_string())
+    } else {
+        requested_node_id
+    };
+    let on_away_hub = wants_hub && !state.hub_identity.hub;
+    if requested_node_id.is_some() && !on_away_hub {
         refuse_if_excluded(state, requested_node_id.as_deref()).map_err(SpawnTaskError::Conflict)?;
     }
 
@@ -382,16 +402,22 @@ pub async fn spawn_orchestrator_task(
                 .any(|n| n.enabled));
 
     let unpinned = effective_node_target.is_none_or(|raw| raw.eq_ignore_ascii_case("auto"));
-    if unpinned {
+    if unpinned || on_away_hub {
         let away = SpawnTaskRequest {
             source_task_ids: source_task_ids.clone(),
             repo_id: repo_id.clone(),
-            requested_node_id: None,
+            requested_node_id: on_away_hub.then(|| "local".to_string()),
             consume_pending_launcher_node: false,
             ..asked
         };
-        if let Some(outcome) = state.sync.start_on_hub(state, away).await? {
-            return Ok(outcome);
+        match state.sync.start_on_hub(state, away).await? {
+            HubStart::Started(outcome) => return Ok(*outcome),
+            HubStart::Declined(why) if on_away_hub => {
+                return Err(SpawnTaskError::Conflict(format!(
+                    "The hub did not start this thread: {why}"
+                )));
+            }
+            HubStart::Declined(_) => {}
         }
     }
 

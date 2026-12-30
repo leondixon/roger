@@ -1200,3 +1200,44 @@ fn worker_card_controls_stay_inside_the_card_at_the_narrowest_window() {
         shots(&mut app, &format!("worker-card-narrow-{update:?}"));
     }
 }
+
+#[test]
+fn a_phone_is_paired_from_the_hub_settings() {
+    let mut state = live();
+    state.this_machine = HubInfo {
+        hub: true,
+        name: "Mac Mini".into(),
+        ..Default::default()
+    };
+    state.now_ms = 1_000_000;
+    let mut app = harness(state);
+    app.state_mut()
+        .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+
+    let UiAction::Custom(pair) = clicked(&mut app, "hub-pair-phone") else {
+        panic!("the button pairs a phone");
+    };
+    assert_eq!(pair, "hub:pair-phone");
+    let command: ApiCommand = HubCommand::OpenPhoneApp {}.into();
+    app.state_mut().apply_response(
+        &command,
+        ApiResponse::Hub(HubReply::OpenPhoneApp(Box::new(PhoneApp {
+            hub_name: "Mac Mini".into(),
+            url: "https://mini.tail1.ts.net:8443/m/".into(),
+            code: "ABCD-EFGH".into(),
+            expires_at: 1_300,
+        }))),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-phone-code", "label_contains": "ABCD-EFGH" },
+            { "op": "assert_node", "test_id": "hub-phone-hint", "label_contains": "for 5 more min" }
+        ]),
+    );
+    assert!(matches!(
+        clicked(&mut app, "hub-phone-copy-link"),
+        UiAction::Native(roger_core::NativeAction::CopyText(ref text)) if text == "https://mini.tail1.ts.net:8443/m/"
+    ));
+    shots(&mut app, "hub-phone");
+}

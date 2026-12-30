@@ -7,7 +7,8 @@ use roger_core::{
 };
 use roger_kit::{button, hstack, menu, status_dot, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
-use roger_protocol::{NodeRoutingMode, OrchTask, WorkerNodeStatus};
+use roger_protocol::{HubWorkerView, NodeRoutingMode, OrchTask, WorkerNodeStatus};
+use roger_state::features::settings::hub::{HubStatusTone, HUB_NODE};
 use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::provider_limits::with_standing_in_note;
 use crate::features::routing_badge::{
@@ -266,22 +267,43 @@ pub(crate) fn node_label(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> String {
         .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"))
     {
         None => "Auto".to_string(),
-        Some(id) if id.eq_ignore_ascii_case(LOCAL_NODE) => "This Mac".to_string(),
+        Some(id) if id.eq_ignore_ascii_case(LOCAL_NODE) => ctx.state.this_machine_label(),
+        Some(HUB_NODE) => ctx
+            .state
+            .away_hub_label()
+            .unwrap_or_else(|| ctx.state.this_machine_label()),
         Some(id) => ctx
             .state
             .workers
             .iter()
             .find(|w| w.id == id)
-            .map_or_else(|| id.to_string(), |w| w.name.clone()),
+            .map(|w| w.name.clone())
+            .or_else(|| hub_worker(ctx, id).map(|w| w.name.clone()))
+            .unwrap_or_else(|| id.to_string()),
     }
+}
+
+fn hub_worker<'a>(ctx: &RenderCtx<'a>, id: &str) -> Option<&'a HubWorkerView> {
+    ctx.state.features.settings.hub.workers.iter().find(|w| w.id == id)
 }
 
 pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> Option<Color> {
     let id = node_id
         .map(str::trim)
         .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto") && !id.eq_ignore_ascii_case(LOCAL_NODE))?;
-    let worker = ctx.state.workers.iter().find(|w| w.id == id)?;
-    Some(worker_status_color(worker.status, ctx.tokens))
+    if id == HUB_NODE {
+        ctx.state.away_hub_label()?;
+        return Some(match ctx.state.features.settings.hub.status_line(ctx.state.now_ms).0 {
+            HubStatusTone::Success | HubStatusTone::Neutral => ctx.tokens.success,
+            HubStatusTone::Warning => ctx.tokens.warning,
+            HubStatusTone::Danger => ctx.tokens.danger,
+        });
+    }
+    let status = match ctx.state.workers.iter().find(|w| w.id == id) {
+        Some(worker) => worker.status,
+        None => hub_worker(ctx, id)?.status,
+    };
+    Some(worker_status_color(status, ctx.tokens))
 }
 
 fn is_node_excluded(ctx: &RenderCtx<'_>, node_id: &str) -> bool {
@@ -357,7 +379,7 @@ pub(crate) fn node_menu_items(
         ctx,
         MenuItem::new(
             format!("{id_prefix}-local"),
-            "This Mac",
+            ctx.state.this_machine_label(),
             make_action(Some(LOCAL_NODE.to_string())),
         )
         .checked(chosen.is_some_and(|id| id.eq_ignore_ascii_case(LOCAL_NODE))),
@@ -394,6 +416,49 @@ pub(crate) fn node_menu_items(
         entry.separator_before = index == 0;
         entry
     }));
+    if ctx.state.workers.is_empty() {
+        items.extend(ctx.state.features.settings.hub.workers.iter().enumerate().map(
+            |(index, worker)| {
+                let mut entry = MenuItem::new(
+                    format!("{id_prefix}-{}", worker.id),
+                    worker.name.clone(),
+                    make_action(Some(worker.id.clone())),
+                )
+                .checked(chosen == Some(worker.id.as_str()))
+                .hint(format!("{}/{}", worker.active_slots, worker.max_slots));
+                entry.icon = Some(IconKind::Server);
+                entry.icon_color = Some(worker_status_color(worker.status, ctx.tokens));
+                entry.separator_before = index == 0;
+                entry
+            },
+        ));
+    }
+    items
+}
+
+/// why: a thread never moves between Macs, so only one that has yet to start can go to the hub.
+pub(crate) fn new_thread_node_items(
+    ctx: &RenderCtx<'_>,
+    id_prefix: &str,
+    selected: Option<&str>,
+    make_action: impl Fn(Option<String>) -> UiAction,
+) -> Vec<MenuItem> {
+    let hub = ctx.state.away_hub_label().map(|name| {
+        let mut item = MenuItem::new(
+            format!("{id_prefix}-hub"),
+            name,
+            make_action(Some(HUB_NODE.to_string())),
+        )
+        .checked(selected == Some(HUB_NODE))
+        .tooltip("Always runs on the hub itself, even while this Mac sleeps");
+        item.icon = Some(IconKind::Server);
+        item.icon_color = node_status_color(ctx, Some(HUB_NODE));
+        item
+    });
+    let mut items = node_menu_items(ctx, id_prefix, selected, make_action);
+    if let Some(hub) = hub {
+        items.insert(2, hub);
+    }
     items
 }
 
@@ -408,13 +473,14 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element
         return None;
     }
     let display = match explicit_req {
-        Some(id) if id.eq_ignore_ascii_case(LOCAL_NODE) => "This Mac".to_string(),
+        Some(id) if id.eq_ignore_ascii_case(LOCAL_NODE) => ctx.state.this_machine_label(),
         Some(id) => ctx
             .state
             .workers
             .iter()
             .find(|w| w.id == id)
             .map(|w| w.name.clone())
+            .or_else(|| hub_worker(ctx, id).map(|w| w.name.clone()))
             .or_else(|| current_name.map(str::to_string))
             .unwrap_or_else(|| id.to_string()),
         None => current_name.unwrap_or("Auto").to_string(),

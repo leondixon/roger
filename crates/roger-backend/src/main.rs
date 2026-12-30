@@ -89,6 +89,7 @@ fn serve_config_from_env(auth_token: Arc<String>, exit_with_launcher: bool) -> S
         hub_mode: false,
         hub_name: None,
         public_url: None,
+        hub_config: None,
     }
 }
 

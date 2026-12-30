@@ -1,9 +1,10 @@
 use super::wire::{
-    Caller, Marks, Outcome, PullAsk, PullReply, PushAsk, PushReply, RepoUpdatedAsk, Request,
-    RunAsk, StartAsk, FILES_ROUTE, PULL_ROUTE, PUSH_ROUTE, REPO_UPDATED_ROUTE, RUN_ROUTE,
+    Caller, Marks, Outcome, PhoneAppAsk, PullAsk, PullReply, PushAsk, PushReply, RepoUpdatedAsk,
+    Request, RunAsk, StartAsk, FILES_ROUTE, PHONE_APP_ROUTE, PULL_ROUTE, PUSH_ROUTE, REPO_UPDATED_ROUTE, RUN_ROUTE,
     START_ROUTE,
 };
 use crate::coordination::orchestrator::spawn::SpawnTaskOutcome;
+use roger_protocol::PhoneApp;
 use roger_sync::Change;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -132,6 +133,10 @@ impl Link {
     pub async fn run(&self, caller: Caller, request: Request) -> Result<Outcome, LinkError> {
         self.post(RUN_ROUTE, &RunAsk { caller, request }, ANSWER)
             .await
+    }
+
+    pub async fn phone_app(&self, ask: &PhoneAppAsk) -> Result<PhoneApp, LinkError> {
+        self.post(PHONE_APP_ROUTE, ask, Duration::from_secs(300)).await
     }
 
     pub async fn start(&self, ask: &StartAsk) -> Result<SpawnTaskOutcome, StartError> {

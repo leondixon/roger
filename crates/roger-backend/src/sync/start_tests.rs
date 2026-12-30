@@ -98,3 +98,48 @@ async fn asking_the_hub_twice_makes_one_thread() {
     assert_eq!(first["task"]["id"], again["task"]["id"]);
     assert_eq!(threads(&hub), 1);
 }
+
+fn on_the_hub(title: &str) -> SpawnTaskRequest {
+    SpawnTaskRequest {
+        requested_node_id: Some("hub".to_string()),
+        ..draft(title)
+    }
+}
+
+#[tokio::test]
+async fn a_thread_pinned_to_the_hub_runs_on_the_hub_itself() {
+    let (hub, laptop) = connected().await;
+
+    let outcome = spawn_orchestrator_task(&laptop.state, on_the_hub("Check the disk"))
+        .await
+        .unwrap();
+
+    let there = store::get_task(&hub.state.db, &outcome.task.id).unwrap().unwrap();
+    assert_eq!(there.requested_node_id.as_deref(), Some("local"));
+    assert_eq!(runs_on(&laptop, &outcome.task.id), Some("mini".to_string()));
+}
+
+#[tokio::test]
+async fn a_thread_pinned_to_the_hub_never_starts_anywhere_else() {
+    let (mut hub, laptop) = connected().await;
+    hub.go_offline().await;
+
+    let refused = spawn_orchestrator_task(&laptop.state, on_the_hub("Check the disk"))
+        .await
+        .unwrap_err()
+        .into_message();
+
+    assert!(refused.contains("The hub did not start this thread"), "{refused}");
+    assert_eq!(threads(&laptop), 0);
+}
+
+#[tokio::test]
+async fn the_hub_treats_itself_as_local() {
+    let (hub, _laptop) = connected().await;
+
+    let outcome = spawn_orchestrator_task(&hub.state, on_the_hub("Check the disk"))
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.task.requested_node_id.as_deref(), Some("local"));
+}
