@@ -24,6 +24,7 @@ mod plan_side_chats;
 mod plan_steps;
 mod reply;
 mod results;
+mod routing;
 mod review;
 mod run_block;
 mod shell;

@@ -8,6 +8,7 @@ mod fallback_fixture;
 
 mod autonomy_tests;
 mod blocker_tests;
+mod card_routing_tests;
 mod fallback_tests;
 mod handoff_tests;
 mod lifecycle_tests;

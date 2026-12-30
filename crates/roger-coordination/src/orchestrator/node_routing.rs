@@ -17,9 +17,9 @@ use serde_json::json;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-pub const MACHINE_ROUTING_WORK_KEY_PREFIX: &str = "machine-routing-stack/";
-pub const FALLBACK_NODE_OPTION_PREFIX: &str = "fallback_node:";
-pub const WAIT_FOR_NODE_OPTION_ID: &str = "wait_for_node";
+pub use roger_protocol::{
+    FALLBACK_NODE_OPTION_PREFIX, MACHINE_ROUTING_WORK_KEY_PREFIX, WAIT_FOR_NODE_OPTION_ID,
+};
 pub const DISMISS_OPTION_ID: &str = "dismiss";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,16 +90,7 @@ pub fn is_node_routing_decision(db: &Database, decision_id: &str) -> bool {
 }
 
 pub fn is_node_routing_decision_card(task: &OrchTask, decision: &OrchDecision) -> bool {
-    if task
-        .work_key
-        .as_deref()
-        .is_some_and(|k| k.starts_with(MACHINE_ROUTING_WORK_KEY_PREFIX))
-    {
-        return true;
-    }
-    decision.options.iter().any(|opt| {
-        opt.id.starts_with(FALLBACK_NODE_OPTION_PREFIX) || opt.id == WAIT_FOR_NODE_OPTION_ID
-    })
+    decision.picks_machine(task.work_key.as_deref())
 }
 
 fn has_pending_offline_fallback(db: &Database, task_id: &str) -> bool {
@@ -498,6 +489,7 @@ pub(crate) fn create_stack_routing_proposal_card(
             description: (!proposal.description.is_empty()).then_some(proposal.description),
             recommended: proposal.recommended,
             terminal_command: None,
+            routing: None,
         });
         meta_options.insert(
             proposal.id,
@@ -513,6 +505,7 @@ pub(crate) fn create_stack_routing_proposal_card(
         description: Some("Leave machine routing settings unchanged.".to_string()),
         recommended: false,
         terminal_command: None,
+        routing: None,
     });
 
     let mut stack_lines = vec![format!("- **Local hub**: {}", format_local_hw_line(local_hw))];
@@ -835,6 +828,7 @@ fn create_offline_fallback_card(
         description: Some(reason.to_string()),
         recommended: true,
         terminal_command: None,
+        routing: None,
     });
     candidate_map.insert(best_opt_id, best.id.clone());
 
@@ -846,6 +840,7 @@ fn create_offline_fallback_card(
             description: Some(other.summary.clone()),
             recommended: false,
             terminal_command: None,
+            routing: None,
         });
         candidate_map.insert(opt_id, other.id.clone());
     }
@@ -856,6 +851,7 @@ fn create_offline_fallback_card(
         description: Some("Stay queued until this machine comes back online.".to_string()),
         recommended: false,
         terminal_command: None,
+        routing: None,
     });
 
     let decision = store::create_decision(
@@ -1273,6 +1269,7 @@ mod tests {
                 Vec::new(),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -1469,6 +1466,7 @@ mod tests {
                 Vec::new(),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -1534,6 +1532,7 @@ mod tests {
                 None,
                 true,
                 Vec::new(),
+                None,
                 None,
                 None,
             )

@@ -19,6 +19,14 @@ pub enum RoutingSlot {
     Define,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RoutingPick {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<RoutingSlot>,
+}
+
 impl RoutingSlot {
     pub const ALL: [Self; 10] = [
         Self::Dispatch,

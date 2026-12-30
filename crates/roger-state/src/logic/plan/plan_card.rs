@@ -16,7 +16,6 @@ pub const UNANCHORED_SECTION_ID: &str = "__unanchored__";
 pub const SECTION_PREVIEW_MAX: usize = 180;
 pub const DEFAULT_STAGE2_BUILD_AGENT: &str = "claude";
 pub const DEFAULT_STAGE2_BUILD_MODEL: &str = "opus-orchestrator-high";
-pub const DEFAULT_USE_BUILD_MODEL: bool = true;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanAction {
@@ -735,14 +734,4 @@ pub fn can_offer_build_model(
     let target_agent = trim(choice.target_agent_id.unwrap_or(DEFAULT_STAGE2_BUILD_AGENT));
     available(&target_agent.to_lowercase())
         && build_team_writer(target).is_none_or(|writer| available(agent_for_model(writer)))
-}
-
-pub fn resolve_approval_build_model<'a>(
-    choice: BuildModelChoice<'a>,
-    action: PlanAction,
-    use_build_model: bool,
-) -> Option<&'a str> {
-    choice
-        .switch_target()
-        .filter(|_| action == PlanAction::Approve && use_build_model)
 }

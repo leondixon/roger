@@ -505,6 +505,7 @@ pub fn build_demo_state() -> AppState {
                 description: Some("Use localStorage.".to_string()),
                 recommended: true,
                 terminal_command: None,
+                routing: None,
             },
             OrchDecisionOption {
                 id: "opt_session_storage".to_string(),
@@ -512,6 +513,7 @@ pub fn build_demo_state() -> AppState {
                 description: Some("Use sessionStorage.".to_string()),
                 recommended: false,
                 terminal_command: None,
+                routing: None,
             },
         ],
         questions: Vec::new(),
@@ -529,6 +531,7 @@ pub fn build_demo_state() -> AppState {
             description: Some("Covers paper and ribbon.".to_string()),
             recommended: true,
             terminal_command: None,
+            routing: None,
         },
         OrchDecisionOption {
             id: "opt_per_item".to_string(),
@@ -536,6 +539,7 @@ pub fn build_demo_state() -> AppState {
             description: Some("A winter week offer.".to_string()),
             recommended: false,
             terminal_command: None,
+            routing: None,
         },
     ];
 

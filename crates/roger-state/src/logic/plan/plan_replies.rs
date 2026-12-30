@@ -1,7 +1,7 @@
 use super::inline_quote::{format_inline_quote, has_note_commentary, INLINE_QUOTE_MAX_CHARS};
 use super::plan_card::{
     answer_lines, build_initial_plan_answers, files_for, is_plan_decision, normalize_plan_heading,
-    plan_questions, FilesByQuestion, PlanAnswer, PlanAnswers, PlanSection, DEFAULT_USE_BUILD_MODEL,
+    plan_questions, FilesByQuestion, PlanAnswer, PlanAnswers, PlanSection,
     PLAN_OTHER_OPTION_ID,
 };
 use super::text::{is_blank, non_empty, parse_timestamp_ms, trim};
@@ -23,7 +23,6 @@ pub struct PlanDraft {
     pub selected_option_id: String,
     pub step_index: usize,
     pub visited_max_step: usize,
-    pub use_build_model: bool,
 }
 
 pub fn create_plan_draft(decision: &OrchDecision) -> PlanDraft {
@@ -40,7 +39,6 @@ pub fn create_plan_draft(decision: &OrchDecision) -> PlanDraft {
             .to_string(),
         step_index: 0,
         visited_max_step: 0,
-        use_build_model: DEFAULT_USE_BUILD_MODEL,
     }
 }
 
@@ -313,7 +311,6 @@ pub fn carry_over_plan_draft(
     let mut out = create_plan_draft(next);
     out.note = draft.note.clone();
     out.quotes = draft.quotes.clone();
-    out.use_build_model = draft.use_build_model;
     if same_options(&previous.options, &next.options) {
         let selected = map_option_id(&draft.selected_option_id, &previous.options, &next.options);
         if let Some(id) = selected {

@@ -2062,6 +2062,7 @@ fn decision_card_wraps_option_descriptions_and_reuses_bottom_note_for_something_
                 description: Some(long_desc.into()),
                 recommended: true,
                 terminal_command: None,
+                routing: None,
             },
             OrchDecisionOption {
                 id: "opt_b".into(),
@@ -2072,6 +2073,7 @@ fn decision_card_wraps_option_descriptions_and_reuses_bottom_note_for_something_
                 ),
                 recommended: false,
                 terminal_command: None,
+                routing: None,
             },
         ],
         ..Default::default()
@@ -2743,6 +2745,7 @@ fn decision_card_terminal_options_show_open_terminal_and_target_task_machine() {
                 description: Some("Authenticate interactively via `npx vercel login`.".into()),
                 recommended: true,
                 terminal_command: None,
+                routing: None,
             },
             OrchDecisionOption {
                 id: "opt_gh_login".into(),
@@ -2750,6 +2753,7 @@ fn decision_card_terminal_options_show_open_terminal_and_target_task_machine() {
                 description: Some("Sign in on the worker.".into()),
                 recommended: false,
                 terminal_command: Some("gh auth login".into()),
+                routing: None,
             },
             OrchDecisionOption {
                 id: "opt_token".into(),
@@ -2757,6 +2761,7 @@ fn decision_card_terminal_options_show_open_terminal_and_target_task_machine() {
                 description: Some("Share `VERCEL_TOKEN` in the environment.".into()),
                 recommended: false,
                 terminal_command: None,
+                routing: None,
             },
             OrchDecisionOption {
                 id: "opt_pause".into(),
@@ -2764,6 +2769,7 @@ fn decision_card_terminal_options_show_open_terminal_and_target_task_machine() {
                 description: Some("Stop here and leave setup to you.".into()),
                 recommended: false,
                 terminal_command: None,
+                routing: None,
             },
         ],
         ..Default::default()

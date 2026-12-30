@@ -103,6 +103,17 @@ pub async fn apply(
     model: &str,
     cause: ModelChangeCause,
 ) -> Result<(OrchTask, ModelChange), String> {
+    apply_with(state, task, agent_id, model, cause, UpdateOrchTaskParams::default()).await
+}
+
+pub async fn apply_with(
+    state: &AppState,
+    task: &OrchTask,
+    agent_id: &str,
+    model: &str,
+    cause: ModelChangeCause,
+    patch: UpdateOrchTaskParams,
+) -> Result<(OrchTask, ModelChange), String> {
     let updated = store::update_task(
         &state.db,
         &task.id,
@@ -112,7 +123,7 @@ pub async fn apply(
             preferred_agent_id: Some(None),
             preferred_model: Some(None),
             verification_failures_on_slot: Some(0),
-            ..Default::default()
+            ..patch
         },
     )?
     .ok_or_else(|| format!("Task '{}' not found", task.id))?;
@@ -218,6 +229,29 @@ pub async fn readiness_problem(
         }
     }
     Ok(None)
+}
+
+pub async fn shipping_problem(state: &AppState, task: &OrchTask) -> Option<ProviderProblem> {
+    let merging = task.status == OrchTaskStatus::Shipping
+        || task.merge_in_progress
+        || state.orchestrator.is_merge_active(&task.id).await;
+    (merging || task.status == OrchTaskStatus::Cancelled).then(|| ProviderProblem {
+        code: "shipping",
+        message: "The model can't be changed while a thread is shipping or after it is cancelled."
+            .to_string(),
+    })
+}
+
+pub async fn provider_problem(
+    state: &AppState,
+    task: &OrchTask,
+    agent_id: &str,
+    model: &str,
+) -> Result<Option<ProviderProblem>, String> {
+    if let Some(problem) = limit_problem(&state.db, agent_id, model) {
+        return Ok(Some(problem));
+    }
+    readiness_problem(state, task, agent_id, model).await
 }
 
 pub async fn pinned_problem(
