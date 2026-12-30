@@ -1102,7 +1102,7 @@ fn pair(view: &View<'_>) -> Element {
     let draft = &view.state.features.settings.draft;
     let mut card = heading(view, "workers-pair", IconKind::Plus, Vec::new());
     if let Some(error) = &draft.pair_error {
-        card = card.child(view.error(error));
+        card = card.child(view.form_error("worker-pair", error));
     }
     let input = |id, name, placeholder| {
         view.form_row(
