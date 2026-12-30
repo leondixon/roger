@@ -234,7 +234,7 @@ fn tier_choice(agent: impl Into<String>, model: impl Into<String>) -> TierChoice
 }
 
 pub fn needs_setup(error_text: &str) -> bool {
-    error_text.trim().ends_with("Open setup to fix it.")
+    error_text.trim().ends_with(roger_protocol::OPEN_SETUP_SUFFIX)
 }
 
 pub fn saved_tier_choices(settings: &AppSettings) -> TierChoices {

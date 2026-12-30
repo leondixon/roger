@@ -11,6 +11,8 @@ mod blocker_tests;
 mod fallback_tests;
 mod handoff_tests;
 mod lifecycle_tests;
+mod machine_runs_tests;
+mod model_switch_tests;
 mod queued_messages_tests;
 mod repo_card_tests;
 mod status_refs_tests;

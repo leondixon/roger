@@ -1,7 +1,8 @@
-use roger_protocol::{SlackChannel, TerminalTarget};
+use roger_protocol::{AfterInstall, SlackChannel, TerminalTarget, ToolId};
 use serde::{Deserialize, Serialize};
 
 mod hold;
+mod machine_run;
 mod mcp;
 mod results;
 mod terminal;
@@ -9,6 +10,7 @@ mod vault;
 mod worker_pair;
 mod workspace_repo;
 pub use hold::HoldAction;
+pub use machine_run::MachineRunAction;
 pub use mcp::{McpCardAction, McpEditing};
 pub use results::ResultsAction;
 pub use terminal::TerminalCardAction;
@@ -163,11 +165,23 @@ pub enum CardsAction {
         card_id: String,
         action: WorkspaceRepoCardAction,
     },
+    MachineRun {
+        task_id: String,
+        action: MachineRunAction,
+    },
     TerminalCard {
         card_id: String,
         action: TerminalCardAction,
     },
     OpenTerminalForTarget(TerminalTarget),
+    InstallTool {
+        machine: String,
+        tool: ToolId,
+        sign_in_only: bool,
+        then: Option<AfterInstall>,
+    },
+    ShowActionTerminal(String),
+    CloseActionPanel(String),
     OpenDecisionOptionTerminal {
         decision_id: String,
         option_id: String,

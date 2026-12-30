@@ -1164,6 +1164,15 @@ mod tests {
         state.report_alerts(card_alerts);
         assert!(drain_reports(&mut state).is_empty());
 
+        state.tasks[0].error =
+            Some("Claude Code needs Node.js to run. Open setup to fix it.".into());
+        let install_frame = render(&state);
+        assert!(install_frame.ui_tree.find_by_test_id("failed-install").is_some());
+        let install_alerts = inline_errors(&install_frame.ui_tree, None);
+        assert_eq!(install_alerts.len(), 1);
+        state.report_alerts(install_alerts);
+        assert!(drain_reports(&mut state).is_empty());
+
         state.tasks[0].error = Some("Card worker crashed".into());
         let card_crash_frame = render(&state);
         assert!(state.inspector_task_id.is_none());

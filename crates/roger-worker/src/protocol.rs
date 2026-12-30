@@ -439,6 +439,8 @@ pub struct CatchUp {
     pub cancel: Vec<String>,
     #[serde(default)]
     pub remove_worktrees: Vec<String>,
+    #[serde(default)]
+    pub remove_if_exported: Vec<String>,
 }
 
 /// why: `POST /worker/exec` runs a hub's check on a commit, as a hub with no project work cannot.
@@ -536,6 +538,8 @@ pub enum HubToWorkerFrame {
         req_id: String,
         project_id: String,
         branch: String,
+        #[serde(default)]
+        only_if_exported: bool,
     },
     #[serde(rename = "config:sync")]
     ConfigSync {
@@ -1179,6 +1183,10 @@ pub struct WorkerCreateTerminalReq {
     pub key_files: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_timeout_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<roger_protocol::ToolInstall>,
+    #[serde(default)]
+    pub run_as_action: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1202,6 +1210,9 @@ pub enum WorkerTerminalHubMsg {
 pub enum WorkerTerminalWorkerMsg {
     Attached {
         replay_bytes: usize,
+    },
+    Action {
+        state: roger_protocol::ActionState,
     },
     Exit {
         #[serde(default, skip_serializing_if = "Option::is_none")]

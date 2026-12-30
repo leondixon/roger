@@ -1,4 +1,4 @@
-use super::controls::thread_controls;
+use super::controls::{open_work_button, thread_controls};
 use super::live::parent_line;
 use super::shell::{body, footer, head_with_controls, heading, markdown, prose, row, CardButton};
 use super::steps::steps;
@@ -159,7 +159,7 @@ pub fn build_blocked_card(
         body: UnblockTaskBody::default(),
     });
     let mut actions = footer(
-        Vec::new(),
+        vec![open_work_button(ctx, task)],
         vec![
             CardButton::new(
                 "blocked-start-anyway",

@@ -68,6 +68,13 @@ pub enum Awaited {
     Block,
     Remove { title: String, subthreads: usize },
     Flag,
+    SwitchModel,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModelDraft {
+    pub task_id: String,
+    pub choice: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -77,6 +84,7 @@ pub struct DockState {
     pub confirm_remove: Option<String>,
     pub block_picker: Option<BlockPicker>,
     pub flag: Option<FlagDraft>,
+    pub model_draft: Option<ModelDraft>,
     pub folded: Vec<String>,
     pub queued_only: bool,
     pub readout_open: bool,
@@ -130,6 +138,7 @@ fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
                 | DeckCardKind::McpSetup
                 | DeckCardKind::WorkerPair
                 | DeckCardKind::WorkspaceRepo
+                | DeckCardKind::MachineRun
                 | DeckCardKind::Terminal
                 | DeckCardKind::VaultSecret => continue,
             };
@@ -391,6 +400,15 @@ impl AppState {
             }
             DockAction::FlagSubmit => return self.submit_flag(),
             DockAction::CloseFlag => self.features.dock.flag = None,
+            DockAction::ModelMenu(task_id) => return Some(self.open_model_menu(task_id)),
+            DockAction::ModelMenuBack => return Some(self.model_menu_back()),
+            DockAction::PickModel { task_id, choice } => {
+                return Some(self.pick_model(task_id, choice));
+            }
+            DockAction::ApplyModel {
+                when,
+                continue_last,
+            } => return self.apply_model(when, continue_last),
             DockAction::RefreshUsage(provider) => {
                 let command = if provider == "claude" {
                     SettingsCommand::ClaudeUsage { refresh: true }
@@ -833,6 +851,7 @@ impl AppState {
             TaskCommand::SubmitRoutingFeedback { task_id, .. } => {
                 (task_id, |a| *a == Awaited::Flag)
             }
+            TaskCommand::SwitchModel { task_id, .. } => (task_id, |a| *a == Awaited::SwitchModel),
             _ => return,
         };
         if !self
@@ -859,6 +878,10 @@ impl AppState {
                 ));
                 return;
             }
+        }
+        if let TaskReply::SwitchModel(reply) = reply {
+            self.announce_model_switch(task_id, reply);
+            return;
         }
         if matches!(awaited, Awaited::StartNow { .. }) {
             self.enqueue(WorkerCommand::Compute {});
@@ -895,6 +918,7 @@ impl AppState {
             Awaited::Flag => self.set_success_toast(
                 "Saved routing feedback — Roger will apply this to future threads",
             ),
+            Awaited::SwitchModel => {}
         }
     }
 

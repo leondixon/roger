@@ -359,6 +359,26 @@ fn a_saved_screen_that_names_the_old_view_opens_the_card() {
 }
 
 #[test]
+fn work_in_progress_and_its_model_are_reached_from_the_card() {
+    let mut app = opened(OrchTask {
+        model: "claude-sonnet-4-5".into(),
+        ..working()
+    });
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "card-open-diff" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "click", "test_id": "inspector-routing-pill" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "model-current" }
+        ]),
+    );
+    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t1"));
+    assert_eq!(app.state().inspector_tab, InspectorTab::Diff);
+}
+
+#[test]
 fn a_thread_without_a_repo_never_opens_an_empty_diff() {
     let mut state = live(OrchTask {
         project_id: None,

@@ -6,6 +6,7 @@ use crate::logic::threads::failed_cards::{dismiss_timestamp, failed_deck_candida
 use crate::logic::threads::subthreads::parent_of;
 use crate::logic::threads::thread_blocking::is_thread_blocked;
 use crate::logic::threads::thread_status::describe_thread_status;
+use crate::features::cards::machine_run::machine_run_card_id;
 use crate::features::cards::OnSuccess;
 use crate::{AppState, BackendEffect};
 use roger_core::{
@@ -13,7 +14,7 @@ use roger_core::{
     WorkerPairCardAction, WorkspaceRepoCardAction,
 };
 use roger_protocol::{
-    DecisionCommand, OrchTask, OrchTaskStatus, TerminalCardOrigin, VaultCardKind, VaultCardStatus,
+    DecisionCommand, MachineRunPhase, OrchTask, OrchTaskStatus, TerminalCardOrigin, VaultCardKind, VaultCardStatus,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -36,6 +37,7 @@ pub enum DeckCardKind {
     Terminal,
     VaultSecret,
     Results,
+    MachineRun,
     Plan,
     Decision,
     Permission,
@@ -58,6 +60,7 @@ impl DeckCardKind {
             Self::Terminal => "Terminal",
             Self::VaultSecret => "Secret",
             Self::Results => "Results",
+            Self::MachineRun => "Every machine",
             Self::Plan => "Plan",
             Self::Decision => "Decision",
             Self::Permission => "Permission",
@@ -83,7 +86,7 @@ impl DeckCardKind {
             | Self::WorkspaceRepo
             | Self::Terminal
             | Self::VaultSecret => 2,
-            Self::Results | Self::Plan | Self::Decision => 3,
+            Self::Results | Self::MachineRun | Self::Plan | Self::Decision => 3,
             Self::Permission => 4,
             Self::Approval => 5,
             Self::Review | Self::Audit => 6,
@@ -99,6 +102,8 @@ pub struct DeckAsk {
     pub parent_id: String,
     pub waiting: Vec<(String, DeckCardKind)>,
 }
+
+const WORKING_RUN_RANK: u8 = 10;
 
 type Entry = (u8, i64, String, String, DeckCard);
 
@@ -256,6 +261,46 @@ impl AppState {
         share_parent_cards(&mut entries, &task_map);
 
         for task in &self.tasks {
+            let Some(run) = task.machine_run.as_ref() else {
+                continue;
+            };
+            if acknowledged.contains(task.id.as_str())
+                || task.status == OrchTaskStatus::Cancelled
+                || is_task_closed_or_merging(task)
+            {
+                continue;
+            }
+            let rank = match run.phase {
+                MachineRunPhase::Confirming => DeckCardKind::MachineRun.sort_rank(),
+                // why: nothing is asked of the user until every machine is done.
+                MachineRunPhase::Started if self.machines_working(run) > 0 => WORKING_RUN_RANK,
+                MachineRunPhase::Started => DeckCardKind::Audit.sort_rank(),
+            };
+            let card_id = machine_run_card_id(&task.id);
+            let card = DeckCard {
+                id: card_id.clone(),
+                kind: DeckCardKind::MachineRun,
+                task_id: task.id.clone(),
+                ticket_number: task.ticket_number,
+                decision_id: None,
+                title: task.title.clone(),
+                subtitle: DeckCardKind::MachineRun.label().to_string(),
+                summary: task.latest_summary.clone(),
+                ask: None,
+            };
+            entries.push((
+                rank,
+                task.ticket_number,
+                task.created_at.clone(),
+                card_id,
+                card,
+            ));
+        }
+
+        for task in &self.tasks {
+            if task.machine_run.is_some() {
+                continue;
+            }
             let hidden = acknowledged.contains(task.id.as_str());
             if task.status == OrchTaskStatus::NeedsApproval || asking.contains(task.id.as_str()) {
                 continue;
@@ -577,12 +622,14 @@ impl AppState {
             ));
         }
 
+        let others: Vec<DeckCard> = entries.iter().map(|(_, _, _, _, card)| card.clone()).collect();
         let asked_for = self
             .features
             .settings
             .terminal_cards
             .iter()
-            .filter(|card| card.origin == TerminalCardOrigin::Agent);
+            .filter(|card| card.origin == TerminalCardOrigin::Agent)
+            .filter(|card| !self.hosted_action_terminal(card, &others));
         for (at, term_card) in (0_i64..).zip(asked_for) {
             let card_id = format!("terminal_card:{}", term_card.id);
             let title = if term_card.machine_name.trim().is_empty() {
@@ -834,6 +881,12 @@ impl AppState {
                     card.id.strip_prefix("worker_pair:")?,
                     WorkerPairCardAction::Dismiss,
                 );
+            }
+            (DeckCardKind::MachineRun, _) => {
+                if !viewed {
+                    self.apply_action_inner(UiAction::SelectDeckIndex(index));
+                }
+                return self.dismiss_machine_run(&card.task_id);
             }
             (DeckCardKind::WorkspaceRepo, _) => {
                 return self.apply_workspace_repo_card(

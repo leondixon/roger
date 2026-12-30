@@ -3,7 +3,7 @@ use crate::acp_transport::BACKEND_AUTH_TOKEN_ENV;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Utc;
 use roger_backend_models::events::{CoreEvent, CoreEventPublisher};
-use roger_protocol::BlockDelivery;
+use roger_protocol::{ActionState, BlockDelivery};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -88,6 +88,55 @@ pub async fn block_input(
 }
 
 pub type TerminalOutputCallback = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
+pub type ActionStateCallback = Arc<dyn Fn(ActionState) + Send + Sync>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionProgram {
+    Shell(String),
+    Install(roger_protocol::ToolInstall),
+}
+
+impl ActionProgram {
+    pub fn display(&self) -> String {
+        match self {
+            Self::Shell(command) => command.clone(),
+            Self::Install(install) => install.command_text(),
+        }
+    }
+
+    pub fn first_line(&self) -> Vec<u8> {
+        format!("$ {}\r\n", self.display()).into_bytes()
+    }
+}
+
+const ACTION_POLL: Duration = Duration::from_millis(200);
+#[cfg(not(any(test, feature = "test-support")))]
+const ACTION_QUIET_AFTER: Duration = Duration::from_secs(30);
+#[cfg(any(test, feature = "test-support"))]
+const ACTION_QUIET_AFTER: Duration = Duration::from_secs(2);
+
+pub fn running_action_state(master_fd: RawFd, quiet_for: Duration) -> ActionState {
+    if pty_hides_typing(master_fd) {
+        ActionState::NeedsPassword
+    } else if quiet_for >= ACTION_QUIET_AFTER {
+        ActionState::MayNeedInput
+    } else {
+        ActionState::Running
+    }
+}
+
+pub fn watch_action(mut poll: impl FnMut() -> bool + Send + 'static) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("pty-action".to_string())
+        .spawn(move || {
+            while poll() {
+                std::thread::sleep(ACTION_POLL);
+            }
+        })
+        .map(drop)
+        .map_err(|e| format!("failed to watch the terminal: {e}"))
+}
 
 pub struct CommandSessionParams {
     pub chat_id: Option<String>,
@@ -303,6 +352,15 @@ pub fn pty_left_canonical_mode(master_fd: RawFd) -> bool {
     unsafe {
         libc::tcgetattr(master_fd, termios.as_mut_ptr()) == 0
             && termios.assume_init().c_lflag & libc::ICANON == 0
+    }
+}
+
+fn pty_hides_typing(master_fd: RawFd) -> bool {
+    let mut termios = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: `termios` is initialized by `tcgetattr` whenever it returns 0 before `assume_init` is called.
+    unsafe {
+        libc::tcgetattr(master_fd, termios.as_mut_ptr()) == 0
+            && termios.assume_init().c_lflag & (libc::ICANON | libc::ECHO) == libc::ICANON
     }
 }
 
@@ -598,6 +656,42 @@ fn spawn_pty_command(
     spawn_pty_process(cmd, cols, rows, &format!("command via {shell}"))
 }
 
+pub fn spawn_action(
+    cwd: &str,
+    program: &ActionProgram,
+    env: &[(&str, &str)],
+    cols: u16,
+    rows: u16,
+) -> Result<(RawFd, RawFd, Child), String> {
+    let mut cmd = match program {
+        ActionProgram::Shell(command) => {
+            let (shell, supports_login_flag) = posix_login_shell();
+            let mut cmd = Command::new(shell);
+            if supports_login_flag {
+                cmd.arg("-l");
+            }
+            // why: `-i` reads the same startup files as a terminal the user opens, so aliases and
+            // version managers work.
+            cmd.args(["-i", "-c", command]);
+            cmd
+        }
+        ActionProgram::Install(install) => {
+            let mut cmd = Command::new(crate::toolchain::install_program()?);
+            cmd.args(install.args()).env("PATH", augmented_path_os());
+            cmd
+        }
+    };
+    cmd.current_dir(cwd)
+        .env_remove(BACKEND_AUTH_TOKEN_ENV)
+        .env_remove("ROGER_AUTH_TOKEN")
+        .env_remove("ROGER_SESSION_TOKEN")
+        .env_remove("ROGER_WORKER_TOKEN");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    spawn_pty_process(cmd, cols, rows, "the action")
+}
+
 async fn read_marked_path(
     mut stdout: impl AsyncBufRead + Unpin,
 ) -> std::io::Result<Option<OsString>> {
@@ -760,6 +854,86 @@ impl TerminalManager {
         block: PendingBlock,
     ) -> Result<TerminalSessionInfo, String> {
         self.open_shell_session(req, &[], Some(block)).await
+    }
+
+    pub async fn create_action_session(
+        &self,
+        req: CreateTerminalReq,
+        program: ActionProgram,
+        extra_env: &[(&str, &str)],
+        on_state: ActionStateCallback,
+    ) -> Result<TerminalSessionInfo, String> {
+        let cwd = resolve_cwd(req.cwd.as_deref());
+        let cols = req.cols.unwrap_or(DEFAULT_COLS).clamp(10, 500);
+        let rows = req.rows.unwrap_or(DEFAULT_ROWS).clamp(2, 200);
+        let (master_fd, read_fd, mut child) = spawn_action(&cwd, &program, extra_env, cols, rows)?;
+        // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_action`.
+        let write_file = unsafe { File::from_raw_fd(master_fd) };
+        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_action`.
+        let read_file = unsafe { File::from_raw_fd(read_fd) };
+
+        let id = Uuid::new_v4().to_string();
+        let info = TerminalSessionInfo {
+            id: id.clone(),
+            chat_id: req.chat_id,
+            cwd,
+            command: Some(program.display()),
+            status: "running".to_string(),
+            exit_code: None,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let inner = Arc::new(StdMutex::new(SessionInner {
+            info: info.clone(),
+            scrollback: program.first_line(),
+            write_file: Some(write_file),
+            child_pid: child.id(),
+            temp_script_path: None,
+            last_activity: Instant::now(),
+        }));
+        self.sessions.lock().await.insert(id.clone(), inner.clone());
+
+        let watched = inner.clone();
+        let mut shown = ActionState::Running;
+        watch_action(move || {
+            let state = {
+                let guard = watched.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.info.status == "exited" {
+                    ActionState::from_exit(guard.info.exit_code)
+                } else if let Some(file) = guard.write_file.as_ref() {
+                    running_action_state(file.as_raw_fd(), guard.last_activity.elapsed())
+                } else {
+                    shown
+                }
+            };
+            if state != shown {
+                shown = state;
+                on_state(state);
+            }
+            state.is_running()
+        })?;
+
+        let events = self.events.clone();
+        std::thread::Builder::new()
+            .name(format!("pty-act-{}", &id[..8]))
+            .spawn(move || {
+                run_pty_batch_reader(read_file, |chunk| {
+                    record_output(&inner, events.as_ref(), &id, chunk);
+                });
+                let exit_code = child.wait().ok().map(|s| {
+                    s.code()
+                        .unwrap_or_else(|| s.signal().map(|sig| 128 + sig).unwrap_or(1))
+                });
+                {
+                    let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.info.status = "exited".to_string();
+                    guard.info.exit_code = exit_code;
+                    guard.write_file = None;
+                }
+                events.publish_core(CoreEvent::TerminalExit { id, exit_code });
+            })
+            .map_err(|e| format!("failed to spawn PTY reader thread: {e}"))?;
+
+        Ok(info)
     }
 
     async fn open_shell_session(
@@ -1208,6 +1382,8 @@ impl TerminalManager {
             let pid = guard.child_pid as libc::pid_t;
             let was_running = guard.info.status == "running";
             guard.write_file = None;
+            guard.scrollback.fill(0);
+            guard.scrollback.clear();
             (pid, was_running, guard.temp_script_path.take())
         } else {
             (0, false, None)
@@ -1240,6 +1416,8 @@ impl TerminalManager {
         let temp_to_remove = if let Ok(mut guard) = session.lock() {
             let pid = guard.child_pid as libc::pid_t;
             guard.write_file = None;
+            guard.scrollback.fill(0);
+            guard.scrollback.clear();
             if pid > 0 && guard.info.status == "running" {
                 // SAFETY: `pid > 0` is the spawned child/process group leader being shut down.
                 unsafe {
@@ -1304,6 +1482,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&zdotdir);
         assert!(saw_marker, "expected PTY output marker and clean exit");
         assert!(mgr.delete_session(&info.id).await);
+    }
+
+    async fn wait_for_state(
+        states: &StdMutex<Vec<ActionState>>,
+        wanted: impl Fn(&ActionState) -> bool,
+    ) {
+        for _ in 0..300 {
+            if states.lock().expect("states").iter().any(&wanted) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("states were {:?}", states.lock().expect("states"));
+    }
+
+    #[tokio::test]
+    async fn an_action_reports_a_hidden_password_and_its_real_exit_code() {
+        let tools = crate::toolchain::stand_ins::StandIns::new();
+        tools.script(
+            "roger-backend",
+            "echo \"$@\"; stty -echo; read secret; stty echo; [ \"$secret\" = hunter2 ] && exit 0; exit 9",
+        );
+        let install = || {
+            ActionProgram::Install(roger_protocol::ToolInstall {
+                tools: vec![roger_protocol::ToolId::Git],
+                sign_in: false,
+            })
+        };
+        let mgr = TerminalManager::new(Arc::new(CoreEventHub::new()));
+        for (typed, wanted) in [
+            ("hunter2\n", ActionState::Succeeded),
+            ("wrong\n", ActionState::Failed { exit_code: Some(9) }),
+        ] {
+            let states = Arc::new(StdMutex::new(Vec::new()));
+            let seen = states.clone();
+            let req = CreateTerminalReq {
+                chat_id: None,
+                cwd: None,
+                initial_command: None,
+                cols: None,
+                rows: None,
+            };
+            let info = mgr
+                .create_action_session(
+                    req,
+                    install(),
+                    &[],
+                    Arc::new(move |state| seen.lock().expect("states").push(state)),
+                )
+                .await
+                .expect("start the action");
+
+            wait_for_state(&states, |state| *state == ActionState::NeedsPassword).await;
+            mgr.write_input(&info.id, typed.as_bytes()).await.expect("type the password");
+            wait_for_state(&states, |state| !state.is_running()).await;
+
+            assert_eq!(states.lock().expect("states").last(), Some(&wanted));
+            let buffer = mgr.get_buffer(&info.id).await.expect("the output stays after the end");
+            let text = STANDARD.decode(buffer.data_b64).expect("base64");
+            let text = String::from_utf8_lossy(&text);
+            assert!(text.contains("tools install git"), "{text}");
+            assert!(!text.contains(typed.trim()), "{text}");
+            assert!(mgr.delete_session(&info.id).await);
+            assert!(mgr.get_buffer(&info.id).await.is_none());
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ Part of [Desktop UI & Shell](../domain.md). Global maps: [domain.md](../../../do
 
 ## Thread card
 
-The card is the only view of what a thread is doing. `AppState::live_status` picks one line of text (merge state, then waits, then the latest tool label) and the card shows it under the title. A closed Steps section loads the recorded prompts, replies and tool calls when opened (`InspectorAction::ToggleSteps`). The inspector holds only what the thread produced: Diff, Impact, Review guide, Artifacts and Run. Saved screens and history entries that name the retired `Activity` tab open the card.
+The card is the only view of what a thread is doing. `AppState::live_status` picks one line of text (merge state, then waits, then the latest tool label) and the card shows it under the title. A closed Steps section loads the recorded prompts, replies and tool calls when opened (`InspectorAction::ToggleSteps`), with a line where the thread changed model. The inspector holds only what the thread produced: Diff, Impact, Review guide, Artifacts and Run; the card's Diff button (Artifacts for a thread with no repo) opens it. Saved screens and history entries that name the retired `Activity` tab open the card.
 
 ## Chat card
 

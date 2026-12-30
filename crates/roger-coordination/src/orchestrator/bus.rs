@@ -266,10 +266,25 @@ impl OrchestratorCoordinator {
 
     pub fn publish_event(&self, state: &AppState, event: OrchEvent) {
         if !event.is_ephemeral() {
-            if let Ok(payload) = serde_json::to_value(&event) {
-                let _ = store::record_event(&state.db, event.event_type(), event.task_id(), &payload);
+            if let Err(e) = Self::record_event(state, &event) {
+                eprintln!("[orchestrator] cannot record {}: {e}", event.event_type());
             }
         }
+        self.fan_out(state, event);
+    }
+
+    pub fn publish_recorded_event(&self, state: &AppState, event: OrchEvent) -> Result<(), String> {
+        Self::record_event(state, &event)?;
+        self.fan_out(state, event);
+        Ok(())
+    }
+
+    fn record_event(state: &AppState, event: &OrchEvent) -> Result<(), String> {
+        let payload = serde_json::to_value(event).map_err(|e| e.to_string())?;
+        store::record_event(&state.db, event.event_type(), event.task_id(), &payload).map(|_| ())
+    }
+
+    fn fan_out(&self, state: &AppState, event: OrchEvent) {
         let _ = self.bus_tx.send(event.clone());
         state
             .events
@@ -545,11 +560,27 @@ impl OrchestratorCoordinator {
     /// Interrupt a turn that already handed back and wait for it to release the task, so a
     /// follow-up can start without two turns overlapping. Busy turns are left alone.
     pub async fn supersede_handed_back_turn(&self, task_id: &str, release_timeout: Duration) {
+        self.supersede_if(task_id, release_timeout, |entry| entry.handed_back)
+            .await;
+    }
+
+    pub async fn supersede_turn(&self, task_id: &str, release_timeout: Duration) {
+        self.supersede_if(task_id, release_timeout, |_| true).await;
+        self.abort_loop_check(task_id, LoopCheckAbortReason::UserStopped)
+            .await;
+    }
+
+    async fn supersede_if(
+        &self,
+        task_id: &str,
+        release_timeout: Duration,
+        applies: impl Fn(&ActiveTaskEntry) -> bool,
+    ) {
         let (run_id, released_rx) = {
             let mut guard = self.active_tasks.lock().await;
             let Some(entry) = guard
                 .get_mut(task_id)
-                .filter(|e| e.handed_back && e.cancel_reason.is_none())
+                .filter(|e| applies(e) && e.cancel_reason.is_none())
             else {
                 return;
             };
@@ -1194,6 +1225,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         domain_context::DISPATCHER_DELEGATION_DOMAIN_GUIDANCE.to_string(),
         "- Reserve standalone `kind: \"decision\"` cards strictly for genuine mid-flight trade-offs, blockers, or scope splits; use `kind: \"plan\"` with `questions[]` and a `spec` artifact for plans needing review & sign-off.".to_string(),
         "- **Several versions of one thing → one parent thread with sub-threads:** When the user wants variations or options to choose from (e.g. six mockups), or one job split into independent parts they will judge together, call `task_spawn_subthreads` ONCE instead of `task_spawn` several times. Each sub-thread runs on its own, and the user gets one card with all results. If separate threads for one job already exist, put them under one parent with `task_group`. The user picks on the results card; you cannot answer it for them.".to_string(),
+        "- **Every machine:** When the user wants one action done on every machine (\"on all my machines\", or the launcher pinned `every`), call `task_spawn` ONCE with `requested_node_id: \"every\"` and no `project_id`. Write the prompt for a single machine: each machine gets its own thread, and the user confirms and follows the run on one card. Do not spawn a thread per machine yourself.".to_string(),
         "- When visual plan review is requested or helpful, produce `mockup` (self-contained HTML/CSS/SVG), `mermaid`, or `image` artifacts via `task_publish_artifact` or attach them to decisions. Keep `mermaid` diagrams card-readable: prefer `flowchart TD`, <=2 subgraph levels, short labels (<=5 words), and <=16 nodes per diagram.".to_string(),
     ];
 

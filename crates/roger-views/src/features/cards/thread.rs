@@ -1,8 +1,10 @@
-use super::controls::{thread_controls, merge_notice, retry_push_button, Notice};
+use super::controls::{
+    merge_notice, open_work_button, retry_push_button, thread_controls, Notice,
+};
 use super::live::{parent_line, status_line};
 use super::model_flag;
 use super::shell::{
-    body, checkout_progress_section, footer, head, heading, markdown, CardButton,
+    body, checkout_progress_section, footer, head, heading, markdown, prose, CardButton,
 };
 use super::steps::steps;
 use crate::features::composer::{composer, Composer, Stop};
@@ -139,6 +141,18 @@ pub fn build_thread_card(
         .children(status_line(ctx, task))
         .children(parent_line(ctx, task));
 
+    if let Some(note) = ctx.state.kept_worktree_note(task) {
+        content = content.child(
+            prose(note, 12.5, FontWeight::Regular, tokens.text_muted)
+                .with_test_id("thread-worktree-kept")
+                .with_selectable(Selectable {
+                    key: format!("thread-worktree-kept:{id}"),
+                    brk: BlockBreak::Paragraph,
+                    ..Selectable::default()
+                }),
+        );
+    }
+
     let push_error = task
         .merge_push_error
         .as_deref()
@@ -228,6 +242,7 @@ pub fn build_thread_card(
             .icon(IconKind::X)
             .kbd("⌘2")
             .build(ctx),
+            open_work_button(ctx, task),
         ],
         right_actions,
     );

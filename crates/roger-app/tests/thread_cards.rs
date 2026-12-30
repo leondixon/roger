@@ -1671,3 +1671,232 @@ fn a_repo_card_that_arrives_during_a_side_chat_is_reachable_from_its_tab() {
         ]),
     );
 }
+
+#[test]
+fn a_kept_worktree_is_a_quiet_line_until_it_goes() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        merged_at: Some("2026-12-30T10:00:00Z".into()),
+        acknowledged_at: Some("2026-12-30T10:00:00Z".into()),
+        worktree_path: Some("/worktrees/orchard/till".into()),
+        latest_summary: "The till opens faster.".into(),
+        ..thread("kept", "Faster till", OrchTaskStatus::Completed)
+    }];
+    state.apply_orch_event(
+        serde_json::from_value(json!({
+            "kind": "task_merge_completed",
+            "task_id": "kept",
+            "title": "Faster till",
+            "merge": { "merged": true, "base_branch": "main", "worktree_kept": "a process is running in it" }
+        }))
+        .unwrap(),
+    );
+    state.thread_card_task_id = Some("kept".into());
+    state.clamp_deck_selection();
+    let mut app = harness(state);
+    shots(&mut app, "worktree-kept");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "thread-worktree-kept", "label_contains": "Worktree kept after the merge: a process is running in it. Roger will try again." }]),
+    );
+    let removed = OrchTask {
+        worktree_path: None,
+        ..app.state().history_tasks[0].clone()
+    };
+    app.state_mut()
+        .apply_orch_event(OrchEvent::TaskUpdated { task: removed });
+    assert_eq!(app.state().thread_card_task_id.as_deref(), Some("kept"));
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "thread-worktree-kept" }]),
+    );
+}
+
+fn machine(node_id: &str, name: &str, not_run: Option<&str>) -> MachineRunTarget {
+    MachineRunTarget {
+        node_id: node_id.into(),
+        name: name.into(),
+        ready: not_run.is_none(),
+        not_run: not_run.map(Into::into),
+        ..Default::default()
+    }
+}
+
+fn machine_run(phase: MachineRunPhase, status: OrchTaskStatus) -> OrchTask {
+    OrchTask {
+        project_id: None,
+        machine_run: Some(MachineRun {
+            phase,
+            prompt: "Close every thread in Roger that nobody has used for **30 days**.".into(),
+            machines: vec![
+                machine("local", "mini-hub", None),
+                machine("w1", "Mac Studio", None),
+                machine("w2", "Linux Builder", None),
+                machine("w3", "Old laptop", Some("Offline")),
+            ],
+        }),
+        ..thread("run", "Clear unused threads", status)
+    }
+}
+
+fn machine_thread(id: &str, status: OrchTaskStatus) -> OrchTask {
+    OrchTask {
+        project_id: None,
+        parent_task_id: Some("run".into()),
+        ..thread(id, &format!("Clear unused threads · {id}"), status)
+    }
+}
+
+fn started_run() -> AppState {
+    let mut state = live();
+    let mut parent = machine_run(MachineRunPhase::Started, OrchTaskStatus::Paused);
+    parent.unfinished_subthreads = 1;
+    let machines = &mut parent.machine_run.as_mut().unwrap().machines;
+    for (target, id) in machines.iter_mut().zip(["t0", "t1", "t2"]) {
+        target.task_id = Some(id.into());
+    }
+    state.tasks = vec![
+        parent,
+        OrchTask {
+            latest_summary: "Closed 4 threads.".into(),
+            ..machine_thread("t0", OrchTaskStatus::Completed)
+        },
+        OrchTask {
+            error: Some("The disk is full".into()),
+            ..machine_thread("t1", OrchTaskStatus::Failed)
+        },
+        machine_thread("t2", OrchTaskStatus::Running),
+        thread("review", "Tidy the README", OrchTaskStatus::ReadyToShip),
+    ];
+    state
+}
+
+fn sent_tasks(app: &mut TestHarness<impl ViewRenderer>) -> Vec<TaskCommand> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => match *command {
+                ApiCommand::Task(command) => Some(command),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn only_the_ticked_machines_are_asked_to_run() {
+    let mut state = live();
+    state.tasks = vec![machine_run(MachineRunPhase::Confirming, OrchTaskStatus::NeedsDecision)];
+    assert_eq!(state.deck_cards()[0].kind, DeckCardKind::MachineRun);
+    let mut app = harness(state);
+    sent_tasks(&mut app);
+    shots(&mut app, "machine-run-confirming");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "machine-run-pick-w3", "label_contains": "Offline" },
+            { "op": "assert_node", "test_id": "machine-run-start", "label_contains": "Run on 3 machines" },
+            { "op": "click", "test_id": "machine-run-pick-w3" },
+            { "op": "click", "test_id": "machine-run-pick-w1" },
+            { "op": "assert_node", "test_id": "machine-run-start", "label_contains": "Run on 2 machines" },
+            { "op": "click", "test_id": "machine-run-start" }
+        ]),
+    );
+    assert_eq!(
+        sent_tasks(&mut app),
+        [TaskCommand::StartMachineRun {
+            task_id: "run".into(),
+            body: StartMachineRunBody {
+                node_ids: vec!["local".into(), "w2".into()],
+            },
+        }]
+    );
+}
+
+#[test]
+fn cancelling_before_the_run_deletes_the_card() {
+    let mut state = live();
+    state.tasks = vec![machine_run(MachineRunPhase::Confirming, OrchTaskStatus::NeedsDecision)];
+    let mut app = harness(state);
+    sent_tasks(&mut app);
+    run(&mut app, json!([{ "op": "click", "test_id": "machine-run-cancel" }]));
+    assert_eq!(
+        sent_tasks(&mut app),
+        [TaskCommand::Delete { task_id: "run".into() }]
+    );
+}
+
+#[test]
+fn a_run_under_way_waits_behind_other_cards_and_shows_each_machine() {
+    let state = started_run();
+    let kinds: Vec<DeckCardKind> = state.deck_cards().iter().map(|card| card.kind).collect();
+    assert_eq!(kinds, [DeckCardKind::Review, DeckCardKind::MachineRun]);
+    let mut app = harness(state);
+    run(&mut app, json!([{ "op": "assert_absent", "test_id": "task-show-run" }]));
+    app.state_mut().apply_action(UiAction::SelectDeckIndex(1));
+    sent_tasks(&mut app);
+    shots(&mut app, "machine-run-started");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "machine-run-progress", "label_contains": "2 of 3 done" },
+            { "op": "assert_node", "test_id": "machine-run-row-local", "label_contains": "Done. Closed 4 threads." },
+            { "op": "assert_node", "test_id": "machine-run-row-w1", "label_contains": "Failed. The disk is full" },
+            { "op": "assert_node", "test_id": "machine-run-row-w2", "label_contains": "Working" },
+            { "op": "assert_node", "test_id": "machine-run-row-w3", "label_contains": "Not run. Offline" },
+            { "op": "assert_absent", "test_id": "machine-run-again-w3" },
+            { "op": "assert_absent", "test_id": "machine-run-again-local" },
+            { "op": "click", "test_id": "machine-run-again-w1" }
+        ]),
+    );
+    assert_eq!(
+        sent_tasks(&mut app),
+        [TaskCommand::RunOnMachine {
+            task_id: "run".into(),
+            node_id: "w1".into(),
+        }]
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "machine-run-close" },
+            { "op": "assert_node", "test_id": "machine-run-close-anyway", "label_contains": "Stop and close" }
+        ]),
+    );
+    assert_eq!(sent_tasks(&mut app), []);
+    shots(&mut app, "machine-run-closing");
+    run(&mut app, json!([{ "op": "click", "test_id": "machine-run-close-anyway" }]));
+    assert_eq!(
+        sent_tasks(&mut app),
+        [TaskCommand::Accept { task_id: "run".into(), body: None }]
+    );
+}
+
+#[test]
+fn a_finished_run_offers_the_machine_that_came_back() {
+    let mut state = started_run();
+    state.tasks[3].status = OrchTaskStatus::Completed;
+    state.tasks[0].status = OrchTaskStatus::Completed;
+    let machines = &mut state.tasks[0].machine_run.as_mut().unwrap().machines;
+    machines[3] = MachineRunTarget {
+        ready: true,
+        ..machine("w3", "Old laptop", Some("Not run"))
+    };
+    let kinds: Vec<DeckCardKind> = state.deck_cards().iter().map(|card| card.kind).collect();
+    assert_eq!(
+        kinds.iter().filter(|kind| **kind == DeckCardKind::MachineRun).count(),
+        1
+    );
+    assert!(!kinds.contains(&DeckCardKind::Audit));
+    let at = kinds.iter().position(|kind| *kind == DeckCardKind::MachineRun).unwrap();
+    let mut app = harness(state);
+    app.state_mut().apply_action(UiAction::SelectDeckIndex(at));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "machine-run-again-w3", "label_contains": "Run now" }
+        ]),
+    );
+    shots(&mut app, "machine-run-done");
+}

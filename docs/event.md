@@ -75,7 +75,7 @@ Defined in `crates/roger-coordination/src/orchestrator/types.rs` and `crates/rog
 | `permission_resolved` | P | `orchestrator/bus.rs` (from `ServerEvent`) | `orch_events` | `{ task_id, permission_id, outcome }` |
 | `approval_requested` | P | `orchestrator/bus.rs` (from `ServerEvent`) | `orch_events` | `{ task_id, task_title, approval }` |
 | `approval_resolved` | P | `orchestrator/bus.rs` (from `ServerEvent`) | `orch_events` | `{ task_id, approval }` |
-| `task_merge_completed` | P | `merging.rs`, `routes/merges.rs` | `orch_events` | `{ task_id, title, merge: OrchTaskMergeResult }` |
+| `task_merge_completed` | P | `merging.rs`, `routes/merges.rs` | `orch_events` | `{ task_id, title, merge: OrchTaskMergeResult }` (sent after the worktree removal attempt; `merge.worktree_kept?` says why it stayed) |
 | `task_merge_blocked` | P | `merging.rs`, `settle.rs`, `routes/merges.rs` | `orch_events` | `{ task_id, title, error, blocker? }` |
 | `plan_reply_updated` / `plan_reply_progress` | E | `plan_replies.rs` | UI WS | `{ reply }` / `{ task_id, decision_id, reply_id, activity?, preview }` |
 | `plan_side_chat_updated` / `plan_side_chat_progress` | E | `plan_side_chat.rs` | UI WS | `{ side_chat }` / `{ task_id, decision_id, chat_id, activity?, preview }` |
@@ -90,6 +90,7 @@ Defined in `crates/roger-coordination/src/orchestrator/types.rs` and `crates/rog
 | `task_test_run_updated` | E | `test_runner.rs` | UI WS | `{ task_id, run: Option<TaskTestRun> }` |
 | `project_origin_status` | E | `origin_sync.rs` | UI WS | `{ project_id, origin_url?, hub, workers[] }` |
 | `routing_corrected` | P | `routes/routing_feedback.rs` | `orch_events`, `roger-state` | `{ feedback: OrchRoutingFeedback, task: OrchTask, switched }` |
+| `model_changed` | P | `model_changes.rs` | `orch_events`, `roger-state` | `{ task_id, change: ModelChange }` |
 
 ## Client Inbound WS & HTTP SSE Streams
 

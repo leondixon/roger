@@ -14,8 +14,8 @@ use roger_layout::{
     AbsoluteInset, Align, Element, ElementKind, Justify, LayerSpec, LayoutStyle, Placement, Side,
 };
 use roger_protocol::{
-    AutonomyMode, GithubDiscoveryState, LoopMode, Project, ProjectCommand, SettingsCommand,
-    WorkspaceRepo, NO_REPO_PROJECT_ID,
+    is_every_machine, AutonomyMode, GithubDiscoveryState, LoopMode, Project, ProjectCommand, SettingsCommand,
+    WorkspaceRepo, EVERY_MACHINE, NO_REPO_PROJECT_ID,
 };
 use roger_state::features::composer::{
     LAUNCHER_DRAFT, LAUNCHER_REPO_FIELD, LOOP_COMMAND_FIELD, LOOP_CRITERIA_FIELD, LOOP_POPOVER,
@@ -1058,26 +1058,15 @@ pub(crate) fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
 fn node_name(ctx: &RenderCtx<'_>) -> String {
     let chosen = ctx.state.features.composer.node_id.as_deref();
     let known = chosen.is_none_or(|id| {
-        matches!(id, LOCAL_NODE | HUB_NODE)
+        matches!(id, LOCAL_NODE | HUB_NODE | EVERY_MACHINE)
             || ctx.state.workers.iter().any(|w| w.id == id)
             || ctx.state.features.settings.hub.workers.iter().any(|w| w.id == id)
     });
     node_label(ctx, chosen.filter(|_| known))
 }
 
-fn active_preset_label(ctx: &RenderCtx<'_>) -> String {
-    let Some(settings) = ctx.state.settings.as_ref() else {
-        return "Custom".to_string();
-    };
-    let choices = saved_tier_choices(settings);
-    let presets = ctx.state.model_presets();
-    let selected = ctx.state.features.settings.draft.selected_preset.as_deref();
-    find_matching_preset(&choices, &presets, selected)
-        .map_or_else(|| "Custom".to_string(), |preset| preset.name.clone())
-}
-
 pub(crate) fn preset_chip(ctx: &RenderCtx<'_>) -> Element {
-    let name = active_preset_label(ctx);
+    let name = ctx.state.active_preset_label();
     chip(
         ctx,
         Chip {
@@ -1155,12 +1144,23 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>) -> Element {
 }
 
 fn node_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
-    let items = new_thread_node_items(
-        ctx,
-        "launcher-node",
-        ctx.state.features.composer.node_id.as_deref(),
-        |node| ComposerAction::SetNode(node).into(),
-    );
+    let chosen = ctx.state.features.composer.node_id.as_deref();
+    let mut items = new_thread_node_items(ctx, "launcher-node", chosen, |node| {
+        ComposerAction::SetNode(node).into()
+    });
+    if ctx.state.can_choose_machine() {
+        items.push(
+            MenuItem::new(
+                "launcher-node-every",
+                "Every machine",
+                ComposerAction::SetNode(Some(EVERY_MACHINE.to_string())).into(),
+            )
+            .checked(chosen.is_some_and(is_every_machine))
+            .icon(IconKind::Layers)
+            .tooltip("One thread per machine, with the results on one card")
+            .separator_before(),
+        );
+    }
     let placement = Placement {
         side: Side::Top,
         align: Align::Center,

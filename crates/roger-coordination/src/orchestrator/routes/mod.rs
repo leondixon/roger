@@ -2,10 +2,11 @@ mod annotations;
 mod artifacts;
 mod decisions;
 mod files;
-mod merges;
+pub(super) mod merges;
 mod overview;
+mod model_switch;
 mod routing_feedback;
-mod tasks;
+pub(super) mod tasks;
 
 pub(super) use super::artifacts::{
     artifact_html, local_artifact_file_path, resolve_artifact_file,
@@ -253,6 +254,10 @@ pub fn orchestrator_router() -> Router<AppState> {
             post(api_create_task_routing_feedback),
         )
         .route(
+            "/api/orchestrator/tasks/{id}/model",
+            post(model_switch::api_switch_task_model),
+        )
+        .route(
             "/api/orchestrator/routing-feedback",
             get(api_list_routing_feedback).delete(api_clear_routing_feedback),
         )
@@ -364,6 +369,14 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/tasks/{id}/show-results",
             post(api_show_results),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/machine-run/start",
+            post(super::machine_runs::api_start_machine_run),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/machine-run/{node_id}/run",
+            post(super::machine_runs::api_run_on_machine),
         )
         .route(
             "/api/orchestrator/decisions/{id}/chat",

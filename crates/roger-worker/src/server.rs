@@ -1,5 +1,6 @@
 use roger_db::{Database, PersistedAcpSession};
 use roger_backend_models::events::{CoreEvent, CoreEventHub};
+use roger_protocol::ToolId;
 use roger_mcp::registry::McpRegistry;
 use roger_backend_models::models::{ChatMessage, GitDiffResponse, PermissionDecisionReq, Project};
 use roger_runtime::acp_manager::{
@@ -27,7 +28,7 @@ use crate::protocol::{
     WorkerUpdateFromGitResp, TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
 };
 use crate::terminals::WorkerTerminalManager;
-use roger_workspace::git_diff::capture_worktree_diff;
+use roger_workspace::git_diff::{capture_worktree_diff, empty_worktree_trash};
 use axum::{
     body::Bytes,
     extract::{
@@ -50,6 +51,7 @@ use roger_workspace::checkout::{
     CheckoutProgressCallback, CheckoutRequest, DEFAULT_WORKER_PROJECTS_ROOT,
 };
 use roger_workspace::github::github_owner;
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -102,6 +104,8 @@ pub struct WorkerServerConfig {
     pub projects_root: Option<String>,
 }
 
+const MERGED_REMOVAL_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
 type TaskWorktreeEntry = (String, String, String, PathBuf);
 
 struct RunningTurn {
@@ -112,9 +116,33 @@ struct RunningTurn {
 #[derive(Default)]
 struct AgentCapsCache {
     caps: Option<Vec<WorkerAgentCapability>>,
+    missing_tools: Vec<ToolId>,
     captured_at: Option<Instant>,
     refreshing: bool,
     needs_reprobe: bool,
+}
+
+impl AgentCapsCache {
+    fn note_missing_tools(&mut self, missing: Vec<ToolId>) {
+        if !missing.is_empty() && missing != self.missing_tools {
+            let names: Vec<_> = missing.iter().map(|tool| tool.name()).collect();
+            eprintln!(
+                "[worker] missing tools: {}. Install them with `roger-backend tools install`.",
+                names.join(", ")
+            );
+        }
+        self.missing_tools = missing;
+    }
+}
+
+async fn find_missing_tools() -> Vec<ToolId> {
+    match tokio::task::spawn_blocking(roger_runtime::toolchain::missing_tools).await {
+        Ok(missing) => missing,
+        Err(e) => {
+            eprintln!("[worker] the check for missing tools stopped: {e}");
+            Vec::new()
+        }
+    }
 }
 
 struct AgentCapsRefreshGuard {
@@ -477,6 +505,11 @@ impl WorkerServerState {
             .collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn db_for_test(&self) -> &Database {
+        &self.db
+    }
+
     async fn remember_task_worktree(&self, task_id: &str, entry: TaskWorktreeEntry) {
         let (project_id, repo_slug, branch, path) = &entry;
         let saved = self.db.with_conn(|conn| {
@@ -565,6 +598,150 @@ impl WorkerServerState {
         self.cleanup_task(task_id).await
     }
 
+    async fn note_exported(&self, task_id: &str, head_sha: &str) {
+        let saved = self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE task_worktrees SET exported_sha = ?2 WHERE task_id = ?1",
+                rusqlite::params![task_id, head_sha],
+            )
+            .map_err(|e| format!("save exported commit: {e}"))
+        });
+        if let Err(e) = saved {
+            eprintln!("[worker] {e}");
+        }
+    }
+
+    async fn request_merged_removal(&self, task_id: &str) -> Result<(), String> {
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE task_worktrees SET removal_requested_at = ?2 WHERE task_id = ?1",
+                rusqlite::params![task_id, Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| format!("save worktree removal request: {e}"))
+        })?;
+        self.remove_merged_worktree(task_id).await
+    }
+
+    async fn request_merged_branch_removal(
+        &self,
+        project_id: &str,
+        branch: &str,
+    ) -> Result<(), String> {
+        let task_ids: Vec<String> = self
+            .task_worktrees
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, (p, _, b, _))| p == project_id && b == branch)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if task_ids.is_empty() && git_sync::find_thread_worktree(&self.data_dir, branch).is_some() {
+            return Err("the worker has no record of this thread".to_string());
+        }
+        for task_id in task_ids {
+            self.request_merged_removal(&task_id).await?;
+        }
+        Ok(())
+    }
+
+    /// why: the turn lock is held throughout, so a new turn waits and then gets a fresh worktree.
+    async fn remove_merged_worktree(&self, task_id: &str) -> Result<(), String> {
+        let turn_lock = self
+            .turn_locks
+            .lock()
+            .await
+            .entry(task_id.to_string())
+            .or_default()
+            .clone();
+        let Ok(_no_turn) = turn_lock.try_lock() else {
+            return Err("a turn is running".to_string());
+        };
+        if self.running_turns().contains_key(task_id) {
+            return Err("a turn is running".to_string());
+        }
+        let exported_sha = self.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT exported_sha FROM task_worktrees
+                 WHERE task_id = ?1 AND removal_requested_at IS NOT NULL",
+                rusqlite::params![task_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|e| format!("read exported commit: {e}"))
+        })?;
+        let Some(exported_sha) = exported_sha else {
+            return Ok(());
+        };
+        let (entry, shared) = {
+            let worktrees = self.task_worktrees.lock().await;
+            let Some(entry) = worktrees.get(task_id).cloned() else {
+                return Ok(());
+            };
+            let shared = worktrees
+                .iter()
+                .any(|(other, (_, _, _, path))| other != task_id && *path == entry.3);
+            (entry, shared)
+        };
+        let (project_id, _, branch, path) = entry;
+        if project_id.is_empty() {
+            return Err("it has no project, so this is the only copy".to_string());
+        }
+        if shared {
+            return Err("another thread uses it".to_string());
+        }
+        if path.exists() {
+            git_sync::check_hub_has_worktree(&path, exported_sha.as_deref()).await?;
+            git_sync::trash_worktree(&self.data_dir, &path)?;
+        }
+        self.cleanup_branch_worktree(&project_id, &branch).await?;
+        let _ = self.acp_manager.evict_chat_sessions(task_id).await;
+        self.forget_removed_task(task_id).await;
+        cleanup_readonly_worktrees_for_task(&self.data_dir.join("worktrees"), task_id).await
+    }
+
+    async fn forget_removed_task(&self, task_id: &str) {
+        self.forget_task_worktree(task_id).await;
+        self.mcp_proxy.clear_task_token(task_id);
+        self.session_tokens.revoke_for_chat(task_id);
+        roger_mcp::vault::drops::DropFileStore::new(&self.data_dir).shred_task_drops(task_id);
+    }
+
+    pub(crate) async fn retry_merged_removals(&self) {
+        empty_worktree_trash(&self.data_dir.join("worktrees")).await;
+        let pending = self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT task_id FROM task_worktrees WHERE removal_requested_at IS NOT NULL")
+                .map_err(|e| format!("list worktree removals: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| format!("list worktree removals: {e}"))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("read worktree removals: {e}"))
+        });
+        match pending {
+            Ok(task_ids) => {
+                for task_id in task_ids {
+                    if let Err(e) = self.remove_merged_worktree(&task_id).await {
+                        eprintln!("[worker] kept the worktree of merged task '{task_id}': {e}");
+                    }
+                }
+            }
+            Err(e) => eprintln!("[worker] {e}"),
+        }
+    }
+
+    fn spawn_removal_loop(&self) -> tokio::task::JoinHandle<()> {
+        let state = self.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(MERGED_REMOVAL_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                state.retry_merged_removals().await;
+            }
+        })
+    }
+
     /// why: the removals are spawned, but a turn dispatched right after must not be cancelled.
     async fn apply_catch_up(&self, catch_up: CatchUp) {
         for run_id in &catch_up.accepted {
@@ -575,6 +752,11 @@ impl WorkerServerState {
         }
         let state = self.clone();
         tokio::spawn(async move {
+            for task_id in &catch_up.remove_if_exported {
+                if let Err(e) = state.request_merged_removal(task_id).await {
+                    eprintln!("[worker] kept the worktree of merged task '{task_id}': {e}");
+                }
+            }
             for task_id in &catch_up.remove_worktrees {
                 if let Err(e) = state.remove_task_worktree(task_id).await {
                     eprintln!("[worker] failed to remove the worktree of task '{task_id}': {e}");
@@ -660,13 +842,17 @@ impl WorkerServerState {
             };
             loop {
                 let settings = state.db.get_settings().unwrap_or_default();
-                let caps = state.probe_agent_capabilities(&settings).await;
+                let (caps, missing) = tokio::join!(
+                    state.probe_agent_capabilities(&settings),
+                    find_missing_tools()
+                );
                 let run_again = {
                     let mut guard = state
                         .cached_agent_caps
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
                     guard.caps = Some(caps);
+                    guard.note_missing_tools(missing);
                     if guard.needs_reprobe {
                         guard.needs_reprobe = false;
                         guard.captured_at = None;
@@ -882,12 +1068,14 @@ impl WorkerServerState {
         force_refresh: bool,
     ) -> Vec<WorkerAgentCapability> {
         if force_refresh {
-            let agent_caps = self.probe_agent_capabilities(settings).await;
+            let (agent_caps, missing) =
+                tokio::join!(self.probe_agent_capabilities(settings), find_missing_tools());
             let mut guard = self
                 .cached_agent_caps
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             guard.caps = Some(agent_caps.clone());
+            guard.note_missing_tools(missing);
             guard.captured_at = Some(Instant::now());
             guard.needs_reprobe = false;
             return agent_caps;
@@ -961,6 +1149,13 @@ impl WorkerServerState {
             projects_root: Some(self.projects_root_string()),
             repo_paths: self.list_repo_checkouts(),
             supports_block_run: self.allow_terminals,
+            supports_tool_install: self.allow_terminals,
+            missing_tools: self
+                .cached_agent_caps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .missing_tools
+                .clone(),
         };
 
         let mut throttled_metrics = Vec::new();
@@ -1055,10 +1250,22 @@ fn load_task_worktrees(db: &Database) -> Result<HashMap<String, TaskWorktreeEntr
                 project_id TEXT NOT NULL,
                 repo_slug TEXT NOT NULL,
                 branch TEXT NOT NULL,
-                path TEXT NOT NULL
+                path TEXT NOT NULL,
+                exported_sha TEXT,
+                removal_requested_at TEXT
             );",
         )
         .map_err(|e| format!("init task_worktrees table: {e}"))?;
+        for column in ["exported_sha", "removal_requested_at"] {
+            let exists = conn
+                .prepare("SELECT 1 FROM pragma_table_info('task_worktrees') WHERE name = ?1")
+                .and_then(|mut stmt| stmt.exists([column]))
+                .map_err(|e| format!("read task_worktrees columns: {e}"))?;
+            if !exists {
+                conn.execute_batch(&format!("ALTER TABLE task_worktrees ADD COLUMN {column} TEXT"))
+                    .map_err(|e| format!("add task_worktrees.{column}: {e}"))?;
+            }
+        }
         let mut stmt = conn
             .prepare("SELECT task_id, project_id, repo_slug, branch, path FROM task_worktrees")
             .map_err(|e| format!("list task worktrees: {e}"))?;
@@ -1271,8 +1478,20 @@ async fn create_terminal_handler(
         )
             .into_response();
     }
+    let installs = req.install.is_some();
     match state.terminals.create_session(req).await {
-        Ok(resp) => Json(resp).into_response(),
+        Ok(resp) => {
+            if installs {
+                let id = resp.id.clone();
+                tokio::spawn(async move {
+                    while state.terminals.is_running(&id) {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    state.invalidate_agent_caps_cache();
+                });
+            }
+            Json(resp).into_response()
+        }
         Err(err) => (
             err.status_code(),
             Json(json!({ "error": err.message() })),
@@ -1727,7 +1946,13 @@ async fn push_branch_handler(
         if let Err(e) = git_sync::commit_dirty_worktree(&wt_path).await {
             return (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response();
         }
-        git_sync::push_branch_to_origin_in_repo(&wt_path, &req.branch).await
+        let pushed = git_sync::push_branch_to_origin_in_repo(&wt_path, &req.branch).await;
+        if pushed.is_ok() {
+            if let (Some(head), _) = git_sync::worktree_head_and_dirty(&wt_path).await {
+                state.note_exported(&task_id, &head).await;
+            }
+        }
+        pushed
     } else if let Some(checkout_path) = checkout_path {
         git_sync::push_branch_to_origin_in_repo(&checkout_path, &req.branch).await
     } else {
@@ -1854,6 +2079,7 @@ async fn export_bundle_handler(
 
     match outcome_res {
         Ok(outcome) => {
+            state.note_exported(&task_id, &outcome.head_sha).await;
             let mut resp = if !outcome.has_changes && outcome.bundle_bytes.is_empty() {
                 StatusCode::NO_CONTENT.into_response()
             } else {
@@ -2294,10 +2520,15 @@ async fn handle_hub_frame(
             req_id,
             project_id,
             branch,
+            only_if_exported,
         } => {
             tokio::spawn(async move {
-                let res = state.cleanup_branch_worktree(&project_id, &branch).await;
-                if res.is_ok() {
+                let res = if only_if_exported {
+                    state.request_merged_branch_removal(&project_id, &branch).await
+                } else {
+                    state.cleanup_branch_worktree(&project_id, &branch).await
+                };
+                if res.is_ok() && !only_if_exported {
                     let removed_ids: Vec<String> = state
                         .task_worktrees
                         .lock()
@@ -2307,11 +2538,7 @@ async fn handle_hub_frame(
                         .map(|(id, _)| id.clone())
                         .collect();
                     for id in removed_ids {
-                        state.forget_task_worktree(&id).await;
-                        state.mcp_proxy.clear_task_token(&id);
-                        state.session_tokens.revoke_for_chat(&id);
-                        roger_mcp::vault::drops::DropFileStore::new(&state.data_dir)
-                            .shred_task_drops(&id);
+                        state.forget_removed_task(&id).await;
                     }
                 }
                 let frame = match res {
@@ -3229,6 +3456,7 @@ pub async fn serve_worker(cfg: WorkerServerConfig, extra: ExtraRoutes) -> Result
     let worker_name = cfg.worker_name.clone();
     let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
     let load_handle = state.spawn_load_loop();
+    let removal_handle = state.spawn_removal_loop();
     state.trigger_agent_caps_refresh();
     let proxy_port = state.proxy_port;
     let active_tasks = state.active_tasks.clone();
@@ -3257,6 +3485,7 @@ pub async fn serve_worker(cfg: WorkerServerConfig, extra: ExtraRoutes) -> Result
         .map_err(|e| format!("Worker server error: {e}"));
     execs.shutdown().await;
     load_handle.abort();
+    removal_handle.abort();
     proxy_handle.abort();
     res
 }

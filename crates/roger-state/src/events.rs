@@ -425,7 +425,6 @@ impl AppState {
                 let failed_push = push_error.is_some();
                 self.edit_task(&task_id, |task| {
                     task.status = OrchTaskStatus::Completed;
-                    task.worktree_path = None;
                     task.merge_queued = false;
                     task.merge_queued_strategy = None;
                     task.merge_in_progress = false;
@@ -595,6 +594,9 @@ impl AppState {
                 list.retain(|item| item.id != feedback.id);
                 list.insert(0, *feedback);
             }
+            OrchEvent::ModelChanged { task_id, change } => {
+                self.record_model_change(task_id, change);
+            }
             OrchEvent::Unknown => {
                 tracing::warn!("ignoring an unknown orchestrator event from the backend");
             }
@@ -678,6 +680,7 @@ impl AppState {
         self.forget_live_turn(task_id);
         self.task_diffs.remove(task_id);
         self.task_messages.remove(task_id);
+        self.model_changes.remove(task_id);
         self.task_notes.remove(task_id);
         self.card_autonomy_overrides.remove(task_id);
         let features = &mut self.features;

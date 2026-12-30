@@ -66,6 +66,16 @@ impl Database {
         .map_err(|e| e.to_string())
     }
 
+    pub fn has_acp_session(&self, chat_id: &str, agent_id: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM acp_sessions WHERE chat_id = ?1 AND agent_id = ?2)",
+            params![chat_id, agent_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())
+    }
+
     pub fn upsert_acp_session(&self, session: &PersistedAcpSession) -> Result<(), String> {
         let sent_json =
             serde_json::to_string(&session.sent_message_ids).map_err(|e| e.to_string())?;

@@ -13,6 +13,7 @@ pub mod impact;
 pub mod guide;
 pub mod inspector;
 pub mod linear;
+pub mod model_switch;
 pub mod scripts;
 pub mod review;
 pub mod run_to_test;

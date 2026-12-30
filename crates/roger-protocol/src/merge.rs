@@ -95,6 +95,8 @@ pub struct MergeCheck {
     pub output_tail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_tool: Option<crate::MissingTool>,
     #[serde(default)]
     pub fix_attempts: u32,
     #[serde(default)]
@@ -119,6 +121,8 @@ pub struct OrchTaskMergeResult {
     pub auto_committed: bool,
     #[serde(default)]
     pub cleaned_worktree: bool,
+    #[serde(default)]
+    pub worktree_kept: Option<String>,
     #[serde(default)]
     pub strategy_used: Option<String>,
     #[serde(default)]

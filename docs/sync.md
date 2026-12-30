@@ -37,7 +37,7 @@ roger-backend hub serve-https                # publishes it over HTTPS on your t
 roger-backend hub status
 ```
 
-Then enter its address and token in Settings, Workers, Hub.
+`hub init` also installs any missing tools; `--skip-tools` turns that off. Then enter its address and token in Settings, Workers, Hub.
 
 ### One credential per Mac
 

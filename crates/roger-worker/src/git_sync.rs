@@ -2,7 +2,10 @@ use crate::protocol::{
     OriginSync, WorkerPushBranchResp, WorkerRefsResponse, WorkerRepoSyncReq, WorkerRepoSyncResp,
     WorkerSeedOriginReq,
 };
-use roger_workspace::git_diff::{is_thread_branch, slugify_worktree_segment, validate_branch_name};
+use roger_workspace::git_diff::{
+    delete_trashed_in_background, is_thread_branch, move_worktree_to_trash,
+    slugify_worktree_segment, validate_branch_name, TRASH_WORKTREES_DIR,
+};
 use ring::digest::{digest, SHA256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -74,6 +77,7 @@ pub fn find_thread_worktree(data_dir: &Path, branch: &str) -> Option<PathBuf> {
     let mut found = fs::read_dir(data_dir.join("worktrees"))
         .ok()?
         .flatten()
+        .filter(|repo| repo.file_name() != TRASH_WORKTREES_DIR)
         .map(|repo| repo.path().join(leaf))
         .filter(|path| path.join(".git").exists());
     let only = found.next()?;
@@ -1371,6 +1375,42 @@ pub async fn export_task_bundle(
     .await
 }
 
+pub fn trash_worktree(data_dir: &Path, wt_path: &Path) -> Result<(), String> {
+    let trashed = move_worktree_to_trash(&data_dir.join("worktrees"), wt_path)?;
+    delete_trashed_in_background(trashed);
+    Ok(())
+}
+
+pub async fn check_hub_has_worktree(
+    wt_path: &Path,
+    exported_sha: Option<&str>,
+) -> Result<(), String> {
+    let status = run_git_cmd(
+        Some(wt_path),
+        &["status", "--porcelain", "--untracked-files=all"],
+        GIT_LOCAL_TIMEOUT_SECS,
+    )
+    .await?;
+    if !status.trim().is_empty() {
+        return Err("uncommitted changes".to_string());
+    }
+    let head = run_git_cmd(Some(wt_path), &["rev-parse", "HEAD"], 10).await?;
+    let head = head.trim();
+    if exported_sha == Some(head) {
+        return Ok(());
+    }
+    let pushed = run_git_cmd(
+        Some(wt_path),
+        &["for-each-ref", "--count=1", "--contains", head, "refs/remotes"],
+        GIT_LOCAL_TIMEOUT_SECS,
+    )
+    .await?;
+    if pushed.trim().is_empty() {
+        return Err("commits the hub does not have".to_string());
+    }
+    Ok(())
+}
+
 pub async fn cleanup_worktree_in_repo(
     data_dir: &Path,
     repo_path: &Path,
@@ -1385,7 +1425,8 @@ pub async fn cleanup_worktree_in_repo(
     let canon_root = fs::canonicalize(&worktrees_root).ok();
     let target_ref = format!("refs/heads/{valid_branch}");
 
-    if let Ok(list) = run_git_cmd(Some(repo_path), &["worktree", "list", "--porcelain"], 15).await {
+    let list = run_git_cmd(Some(repo_path), &["worktree", "list", "--porcelain"], 15).await?;
+    {
         let mut cur_path: Option<PathBuf> = None;
         let mut cur_branch: Option<String> = None;
         for line in list.lines().chain(std::iter::once("")) {
@@ -1397,18 +1438,7 @@ pub async fn cleanup_worktree_in_repo(
                             .zip(fs::canonicalize(&wt_path).ok())
                             .is_some_and(|(root, canon)| canon.starts_with(root) && canon != *root);
                         if is_managed_wt {
-                            let p_str = wt_path.to_string_lossy().to_string();
-                            let _ = run_git_cmd(
-                                Some(repo_path),
-                                &["worktree", "remove", "--force", &p_str],
-                                GIT_LOCAL_TIMEOUT_SECS,
-                            )
-                            .await;
-                            if wt_path.exists() {
-                                if let Ok(canon_wt) = fs::canonicalize(&wt_path) {
-                                    let _ = fs::remove_dir_all(&canon_wt);
-                                }
-                            }
+                            trash_worktree(data_dir, &wt_path)?;
                         }
                     }
                 }
@@ -1424,7 +1454,7 @@ pub async fn cleanup_worktree_in_repo(
         }
     }
 
-    let _ = run_git_cmd(Some(repo_path), &["worktree", "prune"], 10).await;
+    run_git_cmd(Some(repo_path), &["worktree", "prune"], 10).await?;
     if run_git_cmd(
         Some(repo_path),
         &["show-ref", "--verify", "--quiet", &target_ref],
@@ -1433,7 +1463,9 @@ pub async fn cleanup_worktree_in_repo(
     .await
     .is_ok()
     {
-        let _ = run_git_cmd(Some(repo_path), &["branch", "-D", valid_branch], 10).await;
+        if let Err(e) = run_git_cmd(Some(repo_path), &["branch", "-D", valid_branch], 10).await {
+            eprintln!("[worker] kept branch {valid_branch}: {e}");
+        }
     }
 
     Ok(())

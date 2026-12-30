@@ -1,4 +1,4 @@
-use super::super::hold_buttons;
+use super::super::{hold_buttons, tool_buttons, tool_note};
 use super::{disabled, line, Card, PAD_X};
 use roger_core::{
     Border, Color, Edges, FontKind, FontWeight, IconKind, InspectorTab, MergeChoice, ReviewAction,
@@ -9,6 +9,7 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{MergeCheck, OrchTaskStatus};
+use roger_state::features::cards::tool_fix::ToolStage;
 use roger_state::features::review::{ReviewBusy, CLOSE_CANCEL_ID, MERGE_ANYWAY_CANCEL_ID};
 use roger_state::logic::review::followup::no_diff_followup_button;
 use roger_state::logic::threads::merge_recovery::{describe_merge_blocker, MergeBlockerTone};
@@ -436,6 +437,11 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
         ));
     }
 
+    let offer = card.ctx.state.merge_tool_offer(card.task);
+    if let Some(offer) = &offer {
+        body_items.extend(tool_note(card.ctx, "review", offer).map(indented));
+    }
+
     if view.can_merge_anyway && card.state.is_some_and(|c| c.confirming_merge_anyway) {
         body_items.push(indented(merge_anyway_confirm(card)));
         return Some(blocker_bar(card, danger, &view.title, &view.detail, body_items));
@@ -539,7 +545,16 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
         );
         actions.push(card.act(dismiss.secondary().icon(IconKind::Check)));
     }
-    if view.can_retry {
+    let installing = offer.as_ref().is_some_and(|offer| {
+        matches!(offer.stage, ToolStage::Starting | ToolStage::Running { .. })
+    });
+    let install = offer
+        .as_ref()
+        .map(|offer| tool_buttons(card.ctx, "review", offer, Some("⌘1")))
+        .unwrap_or_default();
+    let has_install = !install.is_empty();
+    actions.extend(install.into_iter().map(|button| disabled(button, card.busy)));
+    if view.can_retry && !installing {
         let (text, tooltip) = if view.can_merge_anyway {
             ("Run again", "Run the tests again and merge if they pass")
         } else {
@@ -556,6 +571,7 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
         .icon(IconKind::RotateCw)
         .tooltip(tooltip);
         let retry = match (view.can_merge_anyway, view.can_fix_checks) {
+            (true, false) if has_install => retry.secondary(),
             (true, false) => retry.primary().kbd("⌘1"),
             (true, true) => retry.secondary(),
             _ => retry,

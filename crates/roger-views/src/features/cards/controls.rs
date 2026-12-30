@@ -1,9 +1,10 @@
+use super::shell::CardButton;
 use crate::features::inspector::followup::xs_button;
 use crate::features::widgets::{banner, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorAction, Role, TextAlign,
-    TextStyle,
+    Border, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorAction, InspectorTab, Role,
+    TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{label, mono_line, split_wrapping_row, wrapping_row, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, LayoutStyle};
@@ -23,6 +24,32 @@ pub(super) fn thread_controls(
         .filter(|notice| shows(*notice))
         .and_then(|notice| merge_banner(ctx, task, notice));
     loop_banner(ctx, task).into_iter().chain(merge).collect()
+}
+
+pub(super) fn open_work_button(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let (id, text, tab, icon) = if task.is_repoless() {
+        (
+            "card-open-artifacts",
+            "Artifacts",
+            InspectorTab::Artifacts,
+            IconKind::FileText,
+        )
+    } else {
+        (
+            "card-open-diff",
+            "Diff",
+            InspectorTab::Diff,
+            IconKind::GitCompare,
+        )
+    };
+    let open = UiAction::OpenInspector {
+        task_id: task.id.clone(),
+        tab,
+    };
+    CardButton::new(id, text, open)
+        .variant(ButtonVariant::Ghost)
+        .icon(icon)
+        .build(ctx)
 }
 
 pub(super) fn retry_push_button(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {

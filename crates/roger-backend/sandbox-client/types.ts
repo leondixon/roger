@@ -794,7 +794,40 @@ export type OrchEvent =
       feedback: OrchRoutingFeedback;
       task: OrchTask;
       switched: boolean;
-    };
+    }
+  | { kind: 'model_changed'; task_id: string; change: ModelChange };
+
+export type ModelChangeCause =
+  | 'user'
+  | 'routing_default'
+  | 'plan_approval'
+  | 'feedback'
+  | 'escalation'
+  | 'provider_limit'
+  | 'limit_cleared';
+
+export interface ModelChange {
+  id: string;
+  from_agent_id: string;
+  from_model: string;
+  to_agent_id: string;
+  to_model: string;
+  cause: ModelChangeCause;
+  applied: boolean;
+  created_at: string;
+}
+
+export interface SwitchTaskModelRequest {
+  agent_id?: string;
+  model?: string;
+  when?: 'next_turn' | 'now';
+  continue_last?: boolean;
+}
+
+export interface SwitchTaskModelResponse {
+  task: OrchTask;
+  change?: ModelChange;
+}
 
 export interface OrchLiveTaskTelemetry {
   activity: string;
@@ -1002,6 +1035,7 @@ export interface OrchTaskDetailResponse {
   messages: OrchTaskMessage[];
   decisions: OrchDecision[];
   artifacts: OrchArtifact[];
+  model_changes: ModelChange[];
 }
 
 export interface OrchestratorResetResponse {

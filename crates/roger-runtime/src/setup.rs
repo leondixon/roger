@@ -4,6 +4,8 @@ use crate::agent_registry::AgentRegistry;
 use crate::engine_errors::engine_name;
 use crate::engine_probe::{check_engine, ProbeError, ReadyEngine};
 use crate::providers;
+use crate::toolchain::{self, ToolCheck};
+use roger_protocol::{ToolId, ToolInstall};
 use futures_util::future::join_all;
 use serde::Serialize;
 use serde_json::Value;
@@ -16,7 +18,6 @@ use tokio::process::Command;
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(4);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-const CLAUDE_INSTALL_SCRIPT: &str = "curl -fsSL https://claude.ai/install.sh | bash";
 const AGY_ORCHESTRATOR_MODEL: &str = "gemini-pro-orchestrator-neon";
 const DETAIL_ERROR_CHARS: usize = 200;
 
@@ -105,7 +106,7 @@ fn set_install_state(id: &str, state: InstallState) {
     installs().lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), state);
 }
 
-fn find_brew() -> Option<PathBuf> {
+pub(crate) fn find_brew() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
@@ -224,7 +225,7 @@ async fn git_tool() -> SetupTool {
     t
 }
 
-async fn node_tool(brew: bool) -> SetupTool {
+async fn node_tool() -> SetupTool {
     let mut t = tool(
         "node",
         "Node.js",
@@ -244,7 +245,7 @@ async fn node_tool(brew: bool) -> SetupTool {
         }
         None => {
             t.detail = "Not installed.".to_string();
-            t.install = Some(node_install(brew));
+            t.install = Some(node_install());
         }
     }
     t
@@ -305,8 +306,37 @@ async fn cloudflared_tool(brew: bool) -> SetupTool {
     t
 }
 
-fn node_install(brew: bool) -> InstallAction {
-    brew_or_link(brew, "node", "https://nodejs.org/en/download")
+fn node_install() -> InstallAction {
+    InstallAction::Auto {
+        label: "Install Node.js".to_string(),
+    }
+}
+
+async fn build_tool(id: &'static str, tool_id: ToolId, purpose: &'static str) -> SetupTool {
+    let mut t = tool(id, tool_id.name(), purpose, SetupGroup::Optional);
+    let found = tokio::task::spawn_blocking(move || toolchain::check(tool_id))
+        .await
+        .unwrap_or_else(|e| ToolCheck::Broken {
+            reason: e.to_string(),
+        });
+    match found {
+        ToolCheck::Ready { version } => {
+            t.installed = true;
+            t.ready = true;
+            t.detail = "Ready to use.".to_string();
+            t.version = Some(version);
+            return t;
+        }
+        ToolCheck::Missing => t.detail = "Not installed.".to_string(),
+        ToolCheck::Broken { reason } => {
+            t.installed = true;
+            t.detail = format!("Doesn't run: {reason}");
+        }
+    }
+    t.install = Some(InstallAction::Auto {
+        label: format!("Install {}", tool_id.name()),
+    });
+    t
 }
 
 fn claude_models(session: &Value, settings: &AppSettings) -> (String, Vec<ProviderModelOption>) {
@@ -374,7 +404,6 @@ fn engine_view(
     agent: &AgentConfig,
     check: Result<ReadyEngine, ProbeError>,
     settings: &AppSettings,
-    brew: bool,
 ) -> SetupEngine {
     let name = engine_name(agent).to_string();
     let action_tool = match agent.id.as_str() {
@@ -444,7 +473,7 @@ fn engine_view(
             engine.state = EngineState::NeedsRuntime;
             engine.detail = format!("{name} needs Node.js to run.");
             engine.action_tool_id = Some("node");
-            engine.install = Some(node_install(brew));
+            engine.install = Some(node_install());
         }
         Err(ProbeError::AuthRequired) => {
             engine.state = EngineState::NeedsSignIn;
@@ -492,20 +521,25 @@ pub async fn check_engines(
     registry: &AgentRegistry,
     refresh: bool,
 ) -> Vec<SetupEngine> {
-    let brew = find_brew().is_some();
     join_all(engine_agents(registry).into_iter().map(|agent| async move {
         let check = check_engine(&agent, settings, refresh).await;
-        engine_view(&agent, check, settings, brew)
+        engine_view(&agent, check, settings)
     }))
     .await
 }
 
 pub async fn status(settings: &AppSettings, registry: &AgentRegistry, refresh: bool) -> SetupStatus {
     let brew = find_brew().is_some();
-    let (git, node, gh, cloudflared, engines) = tokio::join!(
+    let (git, node, gh, rust, nextest, cloudflared, engines) = tokio::join!(
         git_tool(),
-        node_tool(brew),
+        node_tool(),
         gh_tool(brew),
+        build_tool("rust", ToolId::Rust, "Builds and tests Rust projects."),
+        build_tool(
+            "cargo-nextest",
+            ToolId::CargoNextest,
+            "Runs a Rust project's tests before Roger merges.",
+        ),
         cloudflared_tool(brew),
         check_engines(settings, registry, refresh),
     );
@@ -513,9 +547,17 @@ pub async fn status(settings: &AppSettings, registry: &AgentRegistry, refresh: b
     SetupStatus {
         ready,
         homebrew: brew,
-        tools: vec![git, node, gh, cloudflared],
+        tools: vec![git, node, gh, rust, nextest, cloudflared],
         engines,
     }
+}
+
+fn roger_install(tool: ToolId) -> Result<(PathBuf, Vec<String>), String> {
+    let install = ToolInstall {
+        tools: vec![tool],
+        sign_in: false,
+    };
+    Ok((toolchain::install_program()?, install.args()))
 }
 
 fn install_command(id: &str) -> Result<(PathBuf, Vec<String>), String> {
@@ -525,11 +567,12 @@ fn install_command(id: &str) -> Result<(PathBuf, Vec<String>), String> {
             PathBuf::from("/usr/bin/xcode-select"),
             vec!["--install".to_string()],
         )),
-        "claude" => Ok((
-            PathBuf::from("/bin/bash"),
-            vec!["-c".to_string(), CLAUDE_INSTALL_SCRIPT.to_string()],
-        )),
-        "node" | "gh" | "cloudflared" => {
+        "claude" => roger_install(ToolId::ClaudeCode),
+        "node" => roger_install(ToolId::Node),
+        "gh" => roger_install(ToolId::GithubCli),
+        "rust" => roger_install(ToolId::Rust),
+        "cargo-nextest" => roger_install(ToolId::CargoNextest),
+        "cloudflared" => {
             let brew = find_brew().ok_or_else(|| {
                 format!("Homebrew is not installed, so {id} can't be installed automatically")
             })?;

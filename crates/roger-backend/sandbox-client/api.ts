@@ -108,7 +108,9 @@ import type {
   PairWorkerRequest,
   UpdateWorkerRequest,
   SyncWorkerConfigResponse,
-  SyncAllWorkersResponse
+  SyncAllWorkersResponse,
+  SwitchTaskModelRequest,
+  SwitchTaskModelResponse
 } from './types';
 
 let baseUrl = 'http://127.0.0.1:47821';
@@ -1645,6 +1647,11 @@ export const api = {
         body: JSON.stringify(body)
       }
     ),
+  switchOrchestratorTaskModel: (id: string, body: SwitchTaskModelRequest) =>
+    req<SwitchTaskModelResponse>(`/api/orchestrator/tasks/${encodeURIComponent(id)}/model`, {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
   listOrchestratorRoutingFeedback: () =>
     req<{ items: OrchRoutingFeedback[] }>('/api/orchestrator/routing-feedback'),
   deleteOrchestratorRoutingFeedback: (id: string) =>

@@ -18,6 +18,7 @@ use crate::runtime::process_tree::ProcessSnapshot;
 use crate::worker::protocol::{WorkerExecState, WorkerExecStatus};
 use crate::workspace::affected_tests::{parse_rules, CrateGraph, GateRules, MERGE_GATE_PATH};
 use crate::workspace::git_diff::{self, MergeBlockerCode, MergeBlockerInfo, MergeStrategy};
+use roger_protocol::{MissingTool, ToolId};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -38,6 +39,7 @@ const REPORT_SOURCE: &str = "merge_gate";
 const WAITING: &str = "Waiting for a worker to test";
 const METADATA_SCRIPT: &str = "cargo metadata --no-deps --format-version 1";
 
+const COMMAND_NOT_FOUND: i32 = 127;
 const NEXTEST_TESTS_FAILED: i32 = 100;
 const NEXTEST_BUILD_FAILED: i32 = 101;
 
@@ -60,6 +62,7 @@ enum Verdict {
     Passed,
     Failed { tests: Vec<String>, output: String },
     Unavailable { reason: String, output: String },
+    MissingTool { tool: ToolId, output: String },
     Stopped,
     Overridden,
 }
@@ -405,6 +408,7 @@ struct Session<'a> {
     check: MergeCheck,
     budget: Duration,
     budget_minutes: u64,
+    ran_on: Option<remote_exec::RanOn>,
 }
 
 impl Session<'_> {
@@ -445,11 +449,15 @@ impl Session<'_> {
                 save(state, &task.id, check, Some(activity(check, base_branch)));
             }
         };
-        let run = remote_exec::run(state, &job, &mut note, WAITING);
+        let run = remote_exec::run_somewhere(state, &job, &mut note, WAITING);
         tokio::pin!(run);
         loop {
             tokio::select! {
-                status = &mut run => return status.map_err(unavailable),
+                done = &mut run => {
+                    let (status, ran_on) = done.map_err(unavailable)?;
+                    self.ran_on = Some(ran_on);
+                    return Ok(status);
+                }
                 () = tokio::time::sleep(TICK) => {
                     if is_overridden(state, &task.id, &checked_head) {
                         return Err(Verdict::Overridden);
@@ -473,9 +481,28 @@ impl Session<'_> {
             let status = self
                 .run_on_worker(script, dir, METADATA_TIMEOUT, &[])
                 .await?;
+            if status.exit_code == Some(COMMAND_NOT_FOUND) {
+                return Err(Verdict::MissingTool {
+                    tool: ToolId::Rust,
+                    output: strip_ansi_sequences(&status.output),
+                });
+            }
             crates_from(&status)
         } else {
-            read_crates(dir, &run_tag(&self.task.id)).await
+            let graph = read_crates(dir, &run_tag(&self.task.id)).await;
+            if graph.is_err() {
+                if let Run::Finished {
+                    code: Some(COMMAND_NOT_FOUND),
+                    output,
+                } = self.run("cargo --version", dir).await
+                {
+                    return Err(Verdict::MissingTool {
+                        tool: ToolId::Rust,
+                        output,
+                    });
+                }
+            }
+            graph
         };
         graph
             .and_then(|graph| graph.affected(changed, rules))
@@ -539,10 +566,7 @@ impl Session<'_> {
         let step = status.files.get("step").map_or("", |step| step.trim());
         match (step, code) {
             (_, Some(0)) => Verdict::Passed,
-            ("nextest", Some(_)) => Verdict::Unavailable {
-                reason: "cargo nextest is not installed on the worker.".to_string(),
-                output,
-            },
+            ("nextest", code) => self.no_nextest(code, output),
             ("tests", Some(NEXTEST_TESTS_FAILED | NEXTEST_BUILD_FAILED)) => Verdict::Failed {
                 tests: report.map(|xml| failed_tests(xml)).unwrap_or_default(),
                 output,
@@ -634,6 +658,22 @@ impl Session<'_> {
         }
     }
 
+    fn no_nextest(&self, code: Option<i32>, output: String) -> Verdict {
+        if code == Some(COMMAND_NOT_FOUND) {
+            return Verdict::MissingTool {
+                tool: ToolId::Rust,
+                output,
+            };
+        }
+        if output.contains("no such command") {
+            return Verdict::MissingTool {
+                tool: ToolId::CargoNextest,
+                output,
+            };
+        }
+        self.unfinished(Run::Finished { code, output }, "`cargo nextest --version`")
+    }
+
     fn unfinished(&self, run: Run, what: &str) -> Verdict {
         match run {
             Run::Stopped => Verdict::Stopped,
@@ -664,12 +704,7 @@ impl Session<'_> {
         }
         match self.run("cargo nextest --version", dir).await {
             Run::Finished { code: Some(0), .. } => {}
-            Run::Finished { output, .. } => {
-                return Verdict::Unavailable {
-                    reason: "cargo nextest is not installed on this machine.".to_string(),
-                    output,
-                }
-            }
+            Run::Finished { code, output } => return self.no_nextest(code, output),
             other => return self.unfinished(other, "cargo nextest"),
         }
         for step in &rules.prepare {
@@ -811,6 +846,22 @@ impl Session<'_> {
                 self.check.failed_tests = tests.into_iter().take(MAX_FAILED_TESTS).collect();
                 self.check.output_tail = truncate_output_tail(output.trim_end(), MAX_TAIL_BYTES);
                 MergeBlockerCode::ChecksFailed
+            }
+            Verdict::MissingTool { tool, output } => {
+                let (node_id, machine) = match &self.ran_on {
+                    Some(ran_on) => (Some(ran_on.node_id.clone()), ran_on.name.clone()),
+                    None => (None, "this machine".to_string()),
+                };
+                self.check.state = MergeCheckState::Unavailable;
+                self.check.reason =
+                    Some(format!("{} is not installed on {machine}.", tool.name()));
+                self.check.missing_tool = Some(MissingTool {
+                    tool,
+                    node_id,
+                    machine,
+                });
+                self.check.output_tail = truncate_output_tail(output.trim_end(), MAX_TAIL_BYTES);
+                MergeBlockerCode::ChecksUnavailable
             }
             Verdict::Unavailable { reason, output } => {
                 self.check.state = MergeCheckState::Unavailable;
@@ -971,6 +1022,7 @@ async fn test_checkout(
         },
         budget: Duration::ZERO,
         budget_minutes: 0,
+        ran_on: None,
     };
     session.save();
 
@@ -1060,9 +1112,13 @@ pub(super) fn moving_base_blocker(
         state,
         task,
         base_branch,
-        check: task.merge_check.clone().unwrap_or_default(),
+        check: MergeCheck {
+            missing_tool: None,
+            ..task.merge_check.clone().unwrap_or_default()
+        },
         budget: Duration::ZERO,
         budget_minutes: 0,
+        ran_on: None,
     };
     let reason = format!(
         "{base_branch} changed during each of {MAX_GATE_ROUNDS} test runs, so no result still counts. Run them again."

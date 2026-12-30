@@ -1,3 +1,4 @@
+mod action_panel;
 mod approval;
 mod artifacts;
 mod ask;
@@ -10,6 +11,7 @@ mod failed;
 pub(crate) mod head;
 mod hold;
 mod live;
+mod machine_run;
 mod mcp;
 mod note;
 mod paused;
@@ -31,6 +33,7 @@ mod terminal;
 mod thread;
 mod thumbnails;
 mod ticket;
+mod tool_fix;
 mod unblocked;
 mod vault;
 mod worker_pair;
@@ -42,6 +45,7 @@ pub(crate) use paused::build_paused_card;
 pub(crate) use note::{box_composer, note_composer_with_submit, ComposerSurface};
 pub(crate) use shell::side_chat_footer_style;
 pub(crate) use strip::build_card_strip;
+pub(crate) use tool_fix::{tool_buttons, tool_note};
 pub(crate) use terminal::{machine_label, session_body, session_footer};
 
 use catch_up::{catch_up_block, catch_up_head_button};

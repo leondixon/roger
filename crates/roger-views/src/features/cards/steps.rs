@@ -6,8 +6,10 @@ use roger_core::{
 };
 use roger_kit::{label, rich::MarkdownView, virtual_list, wrapping_row, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, LayoutStyle};
-use roger_protocol::{OrchTask, OrchTaskMessage, TaskCommand, ToolCallRecord};
+use roger_protocol::{ModelChange, OrchTask, OrchTaskMessage, TaskCommand, ToolCallRecord};
+use roger_state::logic::integrations::models::format_task_model_label;
 use roger_state::logic::threads::activity::format_steps_label;
+use roger_state::logic::threads::model_switch::{is_visible_switch, model_at, switch_line};
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
 
 const LOG_MAX_HEIGHT: f32 = 360.0;
@@ -17,6 +19,7 @@ enum Row<'a> {
     DetailError(&'a str),
     DetailLoading,
     Message(&'a OrchTaskMessage),
+    ModelChange(&'a ModelChange),
     NoSteps,
 }
 
@@ -131,9 +134,23 @@ fn rows<'a>(ctx: &RenderCtx<'a>, task: &OrchTask) -> Vec<Row<'a>> {
     if let Some(error) = error {
         rows.push(Row::DetailError(error));
     }
+    let mut switches = ctx
+        .state
+        .task_model_changes(&task.id)
+        .iter()
+        .filter(|change| is_visible_switch(change))
+        .peekable();
+    for message in messages {
+        while let Some(change) = switches.next_if(|c| c.created_at <= message.created_at) {
+            rows.push(Row::ModelChange(change));
+        }
+        rows.push(Row::Message(message));
+    }
+    rows.extend(switches.map(Row::ModelChange));
     if !messages.is_empty() {
-        rows.extend(messages.iter().map(Row::Message));
-    } else if loading {
+        return rows;
+    }
+    if loading {
         rows.push(Row::DetailLoading);
     } else if error.is_none() && !live {
         rows.push(Row::NoSteps);
@@ -175,6 +192,7 @@ fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
         ),
         Row::DetailLoading => loading(ctx, "card-detail-loading", "Loading steps"),
         Row::Message(message) => message_row(ctx, task, message),
+        Row::ModelChange(change) => model_change_row(ctx, change),
         Row::NoSteps => text_line(
             "No recorded steps for this thread yet.",
             tokens.size_xs,
@@ -254,10 +272,44 @@ fn live_card(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     card
 }
 
+fn model_change_row(ctx: &RenderCtx<'_>, change: &ModelChange) -> Element {
+    let tokens = ctx.tokens;
+    let text = switch_line(change, ctx.state.features.settings.models.as_ref());
+    Element::row(Role::Region)
+        .with_test_id(format!("card-model-change-{}", change.id))
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(6.0)
+                .px(14.0)
+                .align(Align::Center),
+        )
+        .child(Element::icon(IconKind::ArrowUpDown, tokens.text_muted, 11.0))
+        .child(flexible(wrapped(text, tokens.size_2xs, tokens.text_muted)))
+}
+
 fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) -> Element {
     let tokens = ctx.tokens;
     let worker = message.role == "assistant";
     let who = if worker { "THREAD WORKER" } else { "PROMPT" };
+    let model = worker
+        .then(|| {
+            let changes = ctx.state.task_model_changes(&task.id);
+            let model = model_at(changes, &message.created_at, &task.model);
+            format_task_model_label(model, ctx.state.features.settings.models.as_ref())
+        })
+        .filter(|model| !model.is_empty());
+    let heading = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+        .child(
+            label(who, tokens.size_2xs, FontWeight::SemiBold, tokens.text_muted)
+                .with_letter_spacing_em(0.03),
+        )
+        .children(model.map(|model| {
+            label(model, tokens.size_2xs, FontWeight::Regular, tokens.text_muted)
+                .with_test_id(format!("card-message-model-{}", message.id))
+        }));
     let mut column = Element::column(Role::ListItem)
         .with_test_id(format!("card-message-{}", message.id))
         .with_label(if worker { "Thread worker" } else { "Prompt" })
@@ -274,10 +326,7 @@ fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) 
             tokens.bg_surface
         })
         .with_border(Border::new(1.0, tokens.border_subtle))
-        .child(
-            label(who, tokens.size_2xs, FontWeight::SemiBold, tokens.text_muted)
-                .with_letter_spacing_em(0.03),
-        )
+        .child(heading)
         .children(message.tool_calls.iter().map(|c| tool_row(ctx, c)));
     if !message.attachments.is_empty() {
         let images: Vec<roger_protocol::Attachment> = message

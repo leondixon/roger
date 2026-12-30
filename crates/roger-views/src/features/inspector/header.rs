@@ -7,10 +7,13 @@ use roger_core::{
     TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{hstack, label, menu, scroll_area, scroll_axis, ButtonVariant, MenuItem, Tone};
-use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement};
+use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{
-    OrchArtifact, OrchTask, OrchTaskStatus, ReviewCommand,
+    is_model_pinned, pending_model_change, ModelSwitchWhen, OrchArtifact, OrchTask, OrchTaskStatus,
+    ReviewCommand,
 };
+use roger_state::features::model_switch::{is_turn_running, ModelRow, MODEL_MENU, MODEL_PILL};
+use roger_state::logic::integrations::models::format_task_model_label;
 use roger_state::logic::plan::deck_cards::TicketPrefixes;
 use roger_state::logic::threads::artifacts::group_artifact_versions;
 use roger_state::logic::threads::assignments::{
@@ -530,6 +533,186 @@ fn clip_title(title: &str) -> String {
     }
 }
 
+fn menu_heading(id: &str, text: String) -> MenuItem {
+    MenuItem::new(id, text, UiAction::NoOp).disabled(true)
+}
+
+fn model_item(task_id: &str, row: &ModelRow, unavailable: Option<&str>) -> MenuItem {
+    let pick = DockAction::PickModel {
+        task_id: task_id.to_string(),
+        choice: Some(row.value.clone()),
+    };
+    let mut item = MenuItem::new(
+        format!("model-pick-{}", row.value),
+        row.label.clone(),
+        pick.into(),
+    )
+    .checked(false);
+    if let Some(provider) = &row.sends_to {
+        item = item.tooltip(format!("Sends this thread's conversation to {provider}"));
+    }
+    if let Some(reason) = unavailable.or(row.blocked.as_deref()) {
+        item = item.plain_hint(reason).disabled(true);
+    } else if !row.presets.is_empty() {
+        item = item.plain_hint(row.presets.join(", "));
+    }
+    item
+}
+
+fn pick_items(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<MenuItem> {
+    let state = ctx.state;
+    let picks = state.model_menu(task);
+    let unavailable = picks
+        .locked
+        .or_else(|| state.is_switching_model(&task.id).then_some("Switching…"));
+    let mut items = vec![menu_heading(
+        "model-active-preset",
+        format!("Active preset: {}", state.active_preset_label()),
+    )];
+    let mut current = MenuItem::new("model-current", picks.current.label.clone(), UiAction::NoOp)
+        .checked(true);
+    if !picks.current.presets.is_empty() {
+        current = current.plain_hint(picks.current.presets.join(", "));
+    }
+    items.push(current);
+    if let Some(slot) = picks.slot.filter(|_| !picks.slot_picks.is_empty()) {
+        let heading = format!("{} slot in your presets", slot.as_str());
+        items.push(menu_heading("model-slot-heading", heading).separator_before());
+        items.extend(
+            picks
+                .slot_picks
+                .iter()
+                .map(|row| model_item(&task.id, row, unavailable)),
+        );
+    }
+    if !picks.others.is_empty() {
+        items.push(menu_heading("model-all-heading", "All models".to_string()).separator_before());
+        items.extend(
+            picks
+                .others
+                .iter()
+                .map(|row| model_item(&task.id, row, unavailable)),
+        );
+    }
+    if picks.pinned {
+        let pick = DockAction::PickModel {
+            task_id: task.id.clone(),
+            choice: None,
+        };
+        let mut item = MenuItem::new("model-default", "Use routing default", pick.into())
+            .icon(IconKind::RotateCcw)
+            .separator_before();
+        if let Some(reason) = unavailable {
+            item = item.plain_hint(reason).disabled(true);
+        }
+        items.push(item);
+    }
+    let fix = DockAction::FlagModel(task.id.clone());
+    items.push(
+        MenuItem::new("model-fix", "Fix classification…", fix.into())
+            .icon(IconKind::Flag)
+            .separator_before(),
+    );
+    items
+}
+
+fn apply_items(ctx: &RenderCtx<'_>, task: &OrchTask, choice: Option<&str>) -> Vec<MenuItem> {
+    let state = ctx.state;
+    let picks = state.model_menu(task);
+    let picked = choice.and_then(|choice| {
+        picks
+            .slot_picks
+            .iter()
+            .chain(&picks.others)
+            .find(|row| row.value == choice)
+    });
+    let title = match (picked, choice) {
+        (Some(row), _) => format!("Switch to {}", row.label),
+        (None, Some(choice)) => {
+            let model = choice.split_once("::").map_or(choice, |(_, model)| model);
+            let models = state.features.settings.models.as_ref();
+            format!("Switch to {}", format_task_model_label(model, models))
+        }
+        (None, None) => "Use routing default".to_string(),
+    };
+    let mut items = vec![menu_heading("model-step-title", title)];
+    if let Some(provider) = picked.and_then(|row| row.sends_to.as_deref()) {
+        let text = format!("Conversation is sent to {provider}");
+        items.push(menu_heading("model-step-sends", text));
+    }
+    let blocked = picks
+        .locked
+        .or_else(|| picked.and_then(|row| row.blocked.as_deref()));
+    let apply = |id: &str, text: &str, when: ModelSwitchWhen, continue_last: bool| {
+        let action = DockAction::ApplyModel {
+            when,
+            continue_last,
+        };
+        let item = MenuItem::new(id, text, action.into());
+        match blocked {
+            Some(reason) => item.plain_hint(reason).disabled(true),
+            None => item,
+        }
+    };
+    let (first, second) = if is_turn_running(task.status) {
+        (
+            apply(
+                "model-apply-next",
+                "After this turn",
+                ModelSwitchWhen::NextTurn,
+                false,
+            ),
+            apply(
+                "model-apply-now",
+                "Stop and switch now",
+                ModelSwitchWhen::Now,
+                true,
+            ),
+        )
+    } else {
+        (
+            apply(
+                "model-apply-next",
+                "Switch",
+                ModelSwitchWhen::NextTurn,
+                false,
+            ),
+            apply(
+                "model-apply-continue",
+                "Switch and continue",
+                ModelSwitchWhen::NextTurn,
+                true,
+            ),
+        )
+    };
+    items.push(first.separator_before());
+    if task.machine_run.is_none() {
+        items.push(second);
+    }
+    items.push(
+        MenuItem::new("model-back", "Back", DockAction::ModelMenuBack.into())
+            .icon(IconKind::ChevronLeft)
+            .separator_before(),
+    );
+    items
+}
+
+pub fn model_menu(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    if !ctx.ui.popovers.is_open(MODEL_MENU) {
+        return None;
+    }
+    let items = match ctx.state.model_draft(&task.id) {
+        Some(draft) => apply_items(ctx, task, draft.choice.as_deref()),
+        None => pick_items(ctx, task),
+    };
+    let placement = Placement {
+        side: Side::Bottom,
+        align: Align::Start,
+        offset: 6.0,
+    };
+    menu(ctx.ui, MODEL_MENU, placement, items, ctx.tokens)
+}
+
 pub fn switcher_menu(ctx: &RenderCtx<'_>, current: &OrchTask) -> Option<Element> {
     let items = ctx
         .state
@@ -766,25 +949,37 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     if let Some((badge, route_badge, _parts)) =
         task_classification_badge(ctx, task, BadgeSize::Regular)
     {
-        let mut tip = format!("{route_badge} — Click to fix classification");
+        let mut tip = format!("{route_badge} — Click to change model");
         if let Some(esc) = task_routing_escalation_note(task) {
             tip = format!("{tip}\n{esc}");
         }
-        let tip = with_standing_in_note(&tip, task.preferred_model.as_deref(), models);
-        let flagged = state.is_model_flagged(&task.id);
-        let pill_id = "inspector-routing-pill";
-        let hovered = ctx.is_hovered(pill_id) || ctx.is_focused(pill_id);
-        let flag_color = if flagged || hovered {
-            tokens.warning
+        let mut tip = with_standing_in_note(&tip, task.preferred_model.as_deref(), models);
+        let changes = state.task_model_changes(&task.id);
+        let pinned = is_model_pinned(changes);
+        if pinned {
+            tip = format!("{tip}\nPinned to the model you picked");
+        }
+        let next = pending_model_change(changes).map(|change| {
+            format!(
+                "next: {}",
+                format_task_model_label(&change.to_model, models)
+            )
+        });
+        if let Some(next) = &next {
+            tip = format!("{tip}\n{next}");
+        }
+        let hovered = ctx.is_hovered(MODEL_PILL) || ctx.is_focused(MODEL_PILL);
+        let trailing = if state.is_model_flagged(&task.id) {
+            Element::icon(IconKind::Flag, tokens.warning, 10.0)
         } else {
-            tokens.text_muted
+            Element::icon(IconKind::ChevronDown, tokens.text_muted, 10.0)
         };
         middle = middle.child(
             Element::row(Role::Button)
-                .with_test_id(pill_id)
+                .with_test_id(MODEL_PILL)
                 .with_label(route_badge)
                 .with_tooltip(tip)
-                .with_action(DockAction::FlagModel(task.id.clone()).into())
+                .with_action(DockAction::ModelMenu(task.id.clone()).into())
                 .with_focusable(true)
                 .with_cursor(CursorKind::Pointer)
                 .with_style(
@@ -811,7 +1006,19 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 ))
                 .with_radius(tokens.radius_sm)
                 .child(badge)
-                .child(Element::icon(IconKind::Flag, flag_color, 10.0)),
+                .children(pinned.then(|| {
+                    Element::icon(IconKind::MapPin, tokens.accent_text, 10.0)
+                        .with_test_id("inspector-model-pinned")
+                        .with_role(Role::Badge)
+                        .with_label("Model pinned")
+                }))
+                .children(next.map(|next| {
+                    Element::icon(IconKind::Clock, tokens.text_muted, 10.0)
+                        .with_test_id("inspector-model-next")
+                        .with_role(Role::Badge)
+                        .with_label(next)
+                }))
+                .child(trailing),
         );
     }
 

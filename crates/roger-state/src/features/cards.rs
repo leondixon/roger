@@ -2,6 +2,7 @@ pub mod approval;
 mod blocked;
 pub mod catch_up;
 pub mod hold;
+pub mod machine_run;
 pub mod mcp;
 pub mod reply;
 pub mod results;
@@ -12,6 +13,7 @@ mod settle;
 mod side_chats;
 pub mod terminal;
 pub mod ticket;
+pub mod tool_fix;
 pub mod vault;
 pub mod worker_pair;
 pub mod workspace_repo;
@@ -44,11 +46,11 @@ use crate::permissions::is_thread_chat;
 use crate::logic::integrations::hold_request::HoldRequest;
 use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{
-    CanvasMode, CardsAction, HoldAction, InlinePlanViewMode, PermissionTier, ResultsAction,
-    SidePlanView, UiAction,
+    CanvasMode, CardsAction, HoldAction, InlinePlanViewMode, MachineRunAction, PermissionTier,
+    ResultsAction, SidePlanView, UiAction,
 };
 use roger_protocol::{
-    Attachment, OrchDecision, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
+    Attachment, MachineRunPhase, OrchDecision, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
     PermissionRequestEvent, PlanCommand, PlanReplyMessageBody, ResolveDecisionBody, TierChoice,
 };
 use serde::{Deserialize, Serialize};
@@ -106,7 +108,11 @@ pub struct CardsState {
     #[serde(skip)]
     pub workspace_repo: workspace_repo::WorkspaceRepoCards,
     #[serde(skip)]
+    pub machine_runs: machine_run::MachineRunCards,
+    #[serde(skip)]
     pub terminal: terminal::TerminalCards,
+    #[serde(skip)]
+    pub(crate) panels: tool_fix::ActionPanels,
     #[serde(skip)]
     pub vault: vault::VaultCards,
     #[serde(skip)]
@@ -265,6 +271,9 @@ impl AppState {
             CardsAction::WorkspaceRepo { card_id, action } => {
                 return self.apply_workspace_repo_card(&card_id, action)
             }
+            CardsAction::MachineRun { task_id, action } => {
+                return self.apply_machine_run(&task_id, action)
+            }
             CardsAction::Vault { card_id, action } => {
                 return self.apply_vault_card(&card_id, action)
             }
@@ -362,6 +371,14 @@ impl AppState {
             CardsAction::TerminalCard { card_id, action } => {
                 return self.apply_terminal_card(&card_id, action)
             }
+            CardsAction::InstallTool {
+                machine,
+                tool,
+                sign_in_only,
+                then,
+            } => return self.install_tool(machine, tool, sign_in_only, then),
+            CardsAction::ShowActionTerminal(card_id) => self.show_action_terminal(&card_id),
+            CardsAction::CloseActionPanel(deck_id) => self.close_action_panel(&deck_id),
             CardsAction::OpenTerminalForTarget(target) => {
                 return self.open_terminal_for_target(target)
             }
@@ -431,7 +448,29 @@ impl AppState {
                     .into()
                 })
             }),
-            DeckCardKind::Failed => Some(roger_core::DockAction::Resume(card.task_id).into()),
+            DeckCardKind::MachineRun => {
+                let run = self.task_by_id(&card.task_id)?.machine_run.as_ref()?;
+                let action = match run.phase {
+                    MachineRunPhase::Confirming => MachineRunAction::Start,
+                    MachineRunPhase::Started if self.machines_working(run) > 0 => return None,
+                    MachineRunPhase::Started => MachineRunAction::Close,
+                };
+                Some(
+                    CardsAction::MachineRun {
+                        task_id: card.task_id,
+                        action,
+                    }
+                    .into(),
+                )
+            }
+            DeckCardKind::Failed => {
+                let offer = self
+                    .task_by_id(&card.task_id)
+                    .and_then(|task| self.failed_tool_offer(task));
+                offer
+                    .and_then(|offer| offer.primary_action())
+                    .or_else(|| Some(roger_core::DockAction::Resume(card.task_id).into()))
+            }
             DeckCardKind::Thread => {
                 let task = self.task_by_id(&card.task_id)?;
                 if crate::features::dock::can_resume(task, false) {

@@ -5,19 +5,20 @@ use super::checkout_queue::{
 };
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback::{self, Retarget};
+use super::model_changes;
 use super::nodes::ReattachedRun;
 use super::outcome_text::{compact_outcome_fallback, OUTCOME_FALLBACK_MAX_CHARS};
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
 use super::vault_cards;
 use super::types::{
-    compact_single_line, ConflictResolution, LoopPhase, LoopStopReason, OrchEvent, OrchLoopState,
-    OrchTask, OrchTaskMessage, OrchTaskStatus,
+    compact_single_line, ConflictResolution, LoopPhase, LoopStopReason, ModelChangeCause,
+    OrchEvent, OrchLoopState, OrchTask, OrchTaskStatus,
 };
 use crate::db::Database;
 use crate::state::AppState;
 use crate::models::{
-    excluded_node_refusal, is_node_excluded, AppSettings, Attachment, ChatMessage, Project,
+    excluded_node_refusal, is_node_excluded, AppSettings, Attachment, Project,
     ToolCallRecord,
 };
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
@@ -367,30 +368,6 @@ pub fn resolve_task_workspace(state: &AppState, task: &OrchTask, settings: &AppS
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-fn task_messages_to_chat_history(task: &OrchTask, messages: Vec<OrchTaskMessage>) -> Vec<ChatMessage> {
-    messages
-        .into_iter()
-        .map(|m| ChatMessage {
-            id: m.id,
-            chat_id: m.task_id,
-            role: m.role.clone(),
-            content: m.content,
-            model: if m.role == "assistant" {
-                Some(task.model.clone())
-            } else {
-                None
-            },
-            attachments: m.attachments,
-            thoughts: m.thoughts,
-            tool_calls: m.tool_calls,
-            plan: Vec::new(),
-            context_items: Vec::new(),
-            hidden: false,
-            created_at: m.created_at,
-        })
-        .collect()
-}
-
 fn upsert_tool_call(list: &mut Vec<ToolCallRecord>, incoming: ToolCallRecord) {
     if let Some(existing) = list.iter_mut().find(|tc| tc.id == incoming.id) {
         if !incoming.title.is_empty() && incoming.title != "Tool call" {
@@ -492,7 +469,7 @@ pub fn build_worker_context_block(task: &OrchTask) -> String {
     lines.push("- `status_get`: Read what any thread or Linear issue is doing right now, by id or part of a thread title. When text in a card mentions another thread or a Linear issue, write it as `[Name](status:<id>)` (a thread id from **Open Threads** or `status_get`, or `[ABC-123](status:ABC-123)` for an issue), which shows a live status; do not write its status in words beside it, because words go stale. Never use it in Slack or Linear posts, where it shows as a raw link.".to_string());
     lines.push("- `worker_pair_open`: Open a one-click **Pair Worker** card in the user's Card Deck (`name`, `worker_url`, optional `pairing_token`, `node_id`, `auto_sync_configs`). After running `roger-backend worker init` or `roger-backend worker rotate` (or setting up a remote worker node), call `worker_pair_open` to surface the card instead of printing raw Name / Node ID / Worker URL / Pairing Token blocks, and never echo raw `rgw_...` tokens into summaries, artifacts, or replies.".to_string());
     lines.push("- `phone_app_open`: Serve Roger's phone app (its mobile site) from the hub and get its link and one-time pairing code, when the user asks for Roger on their phone. Give them both in your reply.".to_string());
-    lines.push("- `terminal_open`: Open an interactive **Terminal Card** in the user's Card Deck on this thread's machine (or a named machine) when the user must run a command or sign in interactively (e.g. `npx vercel login`, `gh auth login`). When offering a terminal command as an option inside `task_request_decision`, set `terminal_command` on that option so Roger opens a live Terminal Card automatically.".to_string());
+    lines.push("- `terminal_open`: Open an interactive **Terminal Card** in the user's Card Deck on this thread's machine (or a named machine) when the user must run a command or sign in interactively (e.g. `npx vercel login`, `gh auth login`). Give it a short `title` that says what it is for. When offering a terminal command as an option inside `task_request_decision`, set `terminal_command` on that option so Roger opens a live Terminal Card automatically.".to_string());
     lines.push("- `workspace_repo_card` (`roger-integrations`): Open a card to add a GitHub repo to a workspace, create a workspace with it, or remove it (`action`, `repo`, optional `workspace`). Nothing changes until the user confirms on the card.".to_string());
     lines.push("- Artifact links: when card text or a document mentions an artifact attached to this thread, give the artifact a `ref` and link the words the first time they appear, e.g. `[the events board](artifact:events-board)`, using natural words, not the artifact's title. Reuse the same `ref` when you publish a newer version. An artifact id (`artifact:oart_…`) also works, and is needed for another thread's artifact. In a Plan Card's `summary`, do NOT link the Plan `spec` artifact itself because the user is already reading it inline — only link companion artifacts such as diagrams, mockups, or prototypes. For something not attached, use a normal web link. Never use an artifact link in Slack or Linear posts, where it shows as a raw link.".to_string());
     lines.push("When presenting mockups or visual plans, publish self-contained HTML/CSS/SVG as a `design` (preferred for interactive multi-variant prototypes using `<template data-variant=\"Option A\">...</template>` blocks or a JSON variant bundle) or `mockup` artifact, or a `mermaid` diagram artifact.".to_string());
@@ -760,6 +737,9 @@ pub fn refuse_if_excluded(state: &AppState, node_id: Option<&str>) -> Result<(),
         Some(id) => id,
         None => "local",
     };
+    if roger_protocol::is_every_machine(node_id) {
+        return Err("Every machine can only be chosen for one new thread without a repository.".to_string());
+    }
     let settings = state.db.get_settings().unwrap_or_default();
     if !is_node_excluded(&settings.node_routing_excluded_nodes, node_id) {
         return Ok(());
@@ -1119,12 +1099,22 @@ fn turn_context_block(state: &AppState, task: &OrchTask) -> String {
         Ok(None) => {}
         Err(e) => eprintln!("[orchestrator] no inherited sources context for {}: {e}", task.id),
     }
+    let handover = store::list_task_messages(&state.db, &task.id)
+        .and_then(|messages| model_changes::handover_block(state, task, &messages));
+    match handover {
+        Ok(Some(block)) => {
+            context_block.push_str("\n\n");
+            context_block.push_str(&block);
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("[orchestrator] cannot hand {} over: {e}", task.id),
+    }
     context_block
 }
 
 async fn retarget_thread(state: &AppState, task_id: &str) -> Option<Retarget> {
-    let task = store::get_task(&state.db, task_id).ok().flatten()?;
-    let target = fallback::thread_target(&state.db, &task);
+    let before = store::get_task(&state.db, task_id).ok().flatten()?;
+    let target = fallback::thread_target(&state.db, &before);
     let (preferred_agent_id, preferred_model) = target.preferred?;
     let updated = store::update_task(
         &state.db,
@@ -1144,7 +1134,11 @@ async fn retarget_thread(state: &AppState, task_id: &str) -> Option<Retarget> {
             return None;
         }
     };
-    state.acp_manager.evict_chat_sessions(task_id).await;
+    if let Err(e) =
+        model_changes::follow(state, &before, &task, ModelChangeCause::ProviderLimit).await
+    {
+        eprintln!("[orchestrator] cannot record the stand-in model of {task_id}: {e}");
+    }
     state
         .orchestrator
         .publish_event(state, OrchEvent::TaskUpdated { task: task.clone() });
@@ -1237,6 +1231,9 @@ async fn start_turn(
         return Err(refusal);
     }
     super::home::must_run_here(&state.db, &task_id)?;
+    if existing.machine_run.is_some() {
+        return Err(super::machine_runs::TURN_REFUSAL.to_string());
+    }
     if !after_restart {
         refuse_follow_up_on_excluded_machine(&state, &existing)?;
     }
@@ -1244,7 +1241,8 @@ async fn start_turn(
         return Err(format!("Task '{task_id}' is already running"));
     }
     subthreads::detach_if_over(&state.db, &existing)?;
-    let attachments = match store::queued_start(&state.db, &task_id)? {
+    let existing = model_changes::apply_pending(&state, existing).await?;
+    let attachments: Vec<Attachment> = match store::queued_start(&state.db, &task_id)? {
         Some(held) => held.attachments.into_iter().chain(attachments).collect(),
         None => attachments,
     };
@@ -1253,6 +1251,15 @@ async fn start_turn(
         Some(held) => format!("{held}\n\n{effective_prompt}"),
         None => effective_prompt,
     };
+    if let Some(problem) = model_changes::pinned_problem(&state, &existing).await? {
+        return model_changes::hold(
+            &state,
+            &task_id,
+            &effective_prompt,
+            attachments,
+            &problem.message,
+        );
+    }
     let effective_prompt = match super::blockers::prompt_section(&state, &existing).await? {
         Some(section) => format!("{effective_prompt}\n\n{section}"),
         None => effective_prompt,
@@ -1353,9 +1360,11 @@ async fn start_turn(
         }),
     };
     state.orchestrator.clear_queued_merge_state(&task_id).await;
-    if target.agent_id != current.agent_id {
-        state.acp_manager.evict_chat_sessions(&task_id).await;
-    }
+    let change_cause = if target.preferred.is_some() {
+        ModelChangeCause::ProviderLimit
+    } else {
+        ModelChangeCause::LimitCleared
+    };
     let (preferred_agent_id, preferred_model) = target.preferred.unzip();
     let next_loop_state = if current.loop_config.as_ref().is_some_and(|c| c.is_active()) {
         match current.loop_state.clone() {
@@ -1414,6 +1423,10 @@ async fn start_turn(
             return Err(err);
         }
     };
+    if let Err(err) = model_changes::follow(&state, &current, &task, change_cause).await {
+        state.orchestrator.finish_active_task(&task_id, &run_id).await;
+        return Err(err);
+    }
 
     if supersede_pending_decisions {
         if let Err(err) = subthreads::resolve_pending_results_for_change_request(
@@ -1582,7 +1595,12 @@ fn spawn_turn_pipeline(
             .as_ref()
             .map_or_else(|| run_id.clone(), |run| run.run_id.clone());
         let messages = store::list_task_messages(&state.db, &task.id).unwrap_or_default();
-        let history = task_messages_to_chat_history(&task, messages);
+        let sent_message = messages.last().filter(|m| m.role == "user").cloned();
+        let model_changes = model_changes::list(&state.db, &task.id).unwrap_or_else(|e| {
+            eprintln!("[orchestrator] cannot read the model changes of {}: {e}", task.id);
+            Vec::new()
+        });
+        let history = model_changes::to_chat_history(&task, &model_changes, messages);
         let mut settings = state.db.get_settings().unwrap_or_default();
         if super::turbo::is_unattended(&state.db, &task) {
             settings.skip_permission_prompts();
@@ -1998,6 +2016,26 @@ fn spawn_turn_pipeline(
                     state.compute.notify_change();
                 }
                 return;
+            }
+            let signed_out = !has_assistant_payload
+                && model_changes::is_signed_out_error(&state, &task.agent_id, &err)
+                && model_changes::is_pinned(&state.db, &task.id).unwrap_or(false);
+            if let Some(message) = sent_message.filter(|_| signed_out) {
+                let held = fallback::mark_signed_out(&state.db, &task.agent_id)
+                    .and_then(|()| {
+                        model_changes::hold(
+                            &state,
+                            &task.id,
+                            &message.content,
+                            message.attachments,
+                            &err,
+                        )
+                    })
+                    .and_then(|_| store::delete_task_message(&state.db, &message.id));
+                match held {
+                    Ok(()) => return,
+                    Err(e) => eprintln!("[orchestrator] cannot hold {}: {e}", task.id),
+                }
             }
             if super::nodes::is_worker_awaited_error(&err) {
                 if let (Some(current), Some(node_id)) = (current.as_ref(), task.node_id.as_deref()) {

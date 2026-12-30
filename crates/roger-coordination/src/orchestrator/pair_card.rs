@@ -758,6 +758,8 @@ fn to_protocol_capabilities(caps: WorkerCapabilities) -> ProtoWorkerCapabilities
         projects_root: caps.projects_root,
         repo_paths: caps.repo_paths,
         supports_block_run: caps.supports_block_run,
+        supports_tool_install: caps.supports_tool_install,
+        missing_tools: caps.missing_tools,
     }
 }
 
