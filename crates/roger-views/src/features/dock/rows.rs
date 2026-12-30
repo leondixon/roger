@@ -1407,6 +1407,7 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
         }
     }
     let can_show_now = is_waiting_on_subthreads(task)
+        && task.machine_run.is_none()
         && !open_subs.iter().any(|sub| is_writer_thread(sub))
         && open_subs
             .iter()

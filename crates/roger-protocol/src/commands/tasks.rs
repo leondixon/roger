@@ -31,6 +31,8 @@ api_commands! { TaskCommand, TaskReply;
     write Accept { task_id: String, body: Option<AcceptTaskBody> } Post route!("/api/orchestrator/tasks/{}/accept", task_id), body.as_ref().and_then(json_body) => OrchTaskAcceptResponse, "close this thread";
     write Delete { task_id: String } Delete route!("/api/orchestrator/tasks/{}", task_id) => DeleteTaskResponse, "delete this thread";
     write ShowResults { task_id: String } Post route!("/api/orchestrator/tasks/{}/show-results", task_id) => OrchTask, "show the results";
+    write StartMachineRun { task_id: String, body: StartMachineRunBody } Post route!("/api/orchestrator/tasks/{}/machine-run/start", task_id), json_body(body) => OrchTask, "run this on the chosen machines";
+    write RunOnMachine { task_id: String, node_id: String } Post route!("/api/orchestrator/tasks/{}/machine-run/{}/run", task_id, node_id) => OrchTask, "run this on that machine";
     write GenerateExplainer { task_id: String } Post route!("/api/orchestrator/tasks/{}/explainer/generate", task_id) => ExplainerRequestResponse, "make the explainer video";
     write SubmitRoutingFeedback { task_id: String, body: CreateOrchRoutingFeedbackRequest } Post route!("/api/orchestrator/tasks/{}/routing-feedback", task_id), json_body(body) => CreateOrchRoutingFeedbackResponse, "save the model feedback";
     write SwitchModel { task_id: String, body: SwitchTaskModelBody } Post route!("/api/orchestrator/tasks/{}/model", task_id), json_body(body) => SwitchTaskModelResponse, "switch this thread's model";
