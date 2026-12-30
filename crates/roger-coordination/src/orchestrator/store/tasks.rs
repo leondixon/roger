@@ -377,6 +377,14 @@ pub fn set_queue_reason(db: &Database, task_id: &str, reason: Option<&str>) -> R
 pub struct QueuedStart {
     pub attachments: Vec<Attachment>,
     pub restart_resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<HeldTurn>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct HeldTurn {
+    pub keeps_resolution: bool,
+    pub pinned: bool,
 }
 
 

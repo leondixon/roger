@@ -494,6 +494,8 @@ pub async fn discard_unstarted_task(state: &AppState, task_id: &str) {
 /// Reconcile orphaned `running`, `needs_approval`, `needs_decision`, and stale `queued` tasks
 /// on backend startup (skipping tasks handed off by a planned dev reload).
 pub async fn reconcile_interrupted_tasks(state: &AppState, skip_task_ids: &HashSet<String>) -> usize {
+    super::plan_replies::resume_held_replies(state).await;
+    super::plan_side_chat::resume_held_side_chats(state).await;
     let Ok(tasks) = store::list_tasks_here(&state.db) else {
         return 0;
     };
@@ -605,6 +607,11 @@ pub async fn reconcile_interrupted_tasks(state: &AppState, skip_task_ids: &HashS
                     }
                 }
             }
+            OrchTaskStatus::Queued
+                if task
+                    .queue_reason
+                    .as_deref()
+                    .is_some_and(super::update_hold::is_update_wait) => {}
             OrchTaskStatus::Queued => {
                 let pending = store::count_pending_decisions_for_task(&state.db, &task.id)
                     .unwrap_or(0);

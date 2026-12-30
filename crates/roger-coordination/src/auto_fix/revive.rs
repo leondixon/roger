@@ -373,6 +373,7 @@ async fn revive_broken_thread_inner(
             &QueuedStart {
                 attachments: Vec::new(),
                 restart_resume: false,
+                held: None,
             },
         ) {
             eprintln!("[auto-fix] failed to queue revival start for {broken_id}: {e}");

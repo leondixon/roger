@@ -4,6 +4,7 @@ use super::activity_summary::{
 };
 use super::activity_summary::SummaryTestHook;
 use super::store::{self, UpdateOrchTaskParams};
+use super::update_hold::{LocalTurn, MergeRun, UpdateGate, UpdateHold};
 use super::subthreads;
 use super::types::{compact_single_line, OrchEvent, OrchTask, OrchTaskStatus, RoutingSlot};
 use crate::db::Database;
@@ -118,6 +119,7 @@ struct ActiveTaskEntry {
     started_at: Instant,
     compute_pinned: bool,
     compute_pause_reason: Option<String>,
+    elsewhere: bool,
 }
 
 impl ActiveTaskEntry {
@@ -131,13 +133,20 @@ impl ActiveTaskEntry {
             started_at: Instant::now(),
             compute_pinned: false,
             compute_pause_reason: None,
+            elsewhere: false,
         }
     }
+}
+
+struct LoopCheckEntry {
+    cancel_tx: oneshot::Sender<LoopCheckAbortReason>,
+    counted: bool,
 }
 
 struct PlanReplyTurn {
     run_id: String,
     cancel_tx: oneshot::Sender<()>,
+    counted: bool,
 }
 
 #[derive(Clone)]
@@ -149,7 +158,7 @@ pub struct OrchestratorCoordinator {
     pub(crate) orch_chat_lock: Arc<Mutex<()>>,
     start_lock: Arc<Mutex<()>>,
     active_tasks: Arc<Mutex<HashMap<String, ActiveTaskEntry>>>,
-    active_loop_checks: Arc<Mutex<HashMap<String, oneshot::Sender<LoopCheckAbortReason>>>>,
+    active_loop_checks: Arc<Mutex<HashMap<String, LoopCheckEntry>>>,
     active_task_counter: Arc<AtomicUsize>,
     live_transcripts: Arc<Mutex<HashMap<String, LiveTaskTranscript>>>,
     repo_merge_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
@@ -176,6 +185,7 @@ pub struct OrchestratorCoordinator {
     pub(crate) review_test_hook: Arc<std::sync::Mutex<Option<ReviewTestHook>>>,
     startup_recovery: Arc<AtomicBool>,
     uses_real_engines: Arc<AtomicBool>,
+    update_gate: UpdateGate,
 }
 
 /// Keeps the stale-thread watchdog off threads that are still in line to resume.
@@ -236,6 +246,127 @@ impl OrchestratorCoordinator {
             review_test_hook: Arc::new(std::sync::Mutex::new(None)),
             startup_recovery: Arc::new(AtomicBool::new(false)),
             uses_real_engines: Arc::new(AtomicBool::new(false)),
+            update_gate: UpdateGate::new(),
+        }
+    }
+
+    pub(crate) fn waking_queue(
+        mut self,
+        queue: Arc<crate::runtime::compute_monitor::ComputeMonitor>,
+    ) -> Self {
+        self.update_gate.wake_on_lift(queue);
+        self
+    }
+
+    pub fn set_update_hold(&self, hold: UpdateHold) {
+        self.update_gate.set(hold);
+    }
+
+    pub fn update_hold(&self) -> UpdateHold {
+        self.update_gate.get()
+    }
+
+    pub(crate) async fn update_hold_released(&self, local: bool) {
+        self.update_gate.released(local).await;
+    }
+
+    pub(crate) async fn begin_local_turn(&self) -> LocalTurn {
+        self.update_gate.begin_local_turn().await
+    }
+
+    pub(crate) async fn begin_merge_run(&self, task_id: &str) -> MergeRun {
+        self.update_gate.begin_merge_run(task_id).await
+    }
+
+    pub(crate) fn set_merge_run_waiting(&self, task_id: &str, waiting: bool) {
+        self.update_gate.set_merge_run_waiting(task_id, waiting);
+    }
+
+    pub async fn local_turns_running(&self) -> usize {
+        let mut threads: HashSet<String> = self
+            .active_tasks
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, entry)| !entry.elsewhere)
+            .map(|(task_id, _)| task_id.clone())
+            .collect();
+        threads.extend(
+            self.active_loop_checks
+                .lock()
+                .await
+                .iter()
+                .filter(|(_, check)| check.counted)
+                .map(|(task_id, _)| task_id.clone()),
+        );
+        let replies = self
+            .plan_reply_turns
+            .lock()
+            .await
+            .values()
+            .filter(|turn| turn.counted)
+            .count();
+        threads.len() + replies + self.update_gate.chat_turns()
+    }
+
+    pub(crate) async fn mark_turn_elsewhere(&self, task_id: &str) {
+        if let Some(entry) = self.active_tasks.lock().await.get_mut(task_id) {
+            entry.elsewhere = true;
+        }
+    }
+
+
+    async fn set_loop_check_counted(&self, task_id: &str, counted: bool) {
+        if let Some(check) = self.active_loop_checks.lock().await.get_mut(task_id) {
+            check.counted = counted;
+        }
+    }
+
+    pub(crate) async fn hold_loop_check(
+        &self,
+        task_id: &str,
+        local: bool,
+        cancel_rx: &mut oneshot::Receiver<LoopCheckAbortReason>,
+    ) -> Option<LoopCheckAbortReason> {
+        self.set_loop_check_counted(task_id, false).await;
+        loop {
+            tokio::select! {
+                biased;
+                abort = &mut *cancel_rx => {
+                    return Some(abort.unwrap_or(LoopCheckAbortReason::UserStopped));
+                }
+                () = self.update_gate.released(local) => {}
+            }
+            self.set_loop_check_counted(task_id, local).await;
+            if !self.update_hold().holds(local) {
+                return None;
+            }
+            self.set_loop_check_counted(task_id, false).await;
+        }
+    }
+
+    async fn set_reply_turn_counted(&self, reply_id: &str, counted: bool) {
+        if let Some(turn) = self.plan_reply_turns.lock().await.get_mut(reply_id) {
+            turn.counted = counted;
+        }
+    }
+
+    pub(crate) async fn wait_for_reply_turn(
+        &self,
+        reply_id: &str,
+        cancel_rx: &mut oneshot::Receiver<()>,
+    ) -> bool {
+        loop {
+            self.set_reply_turn_counted(reply_id, false).await;
+            tokio::select! {
+                biased;
+                _ = &mut *cancel_rx => return false,
+                () = self.update_gate.released(true) => {}
+            }
+            self.set_reply_turn_counted(reply_id, true).await;
+            if !self.update_hold().holds(true) {
+                return true;
+            }
         }
     }
 
@@ -397,11 +528,11 @@ impl OrchestratorCoordinator {
         }
         drop(guard);
         let mut checks = self.active_loop_checks.lock().await;
-        for (task_id, cancel_tx) in checks.drain() {
+        for (task_id, check) in checks.drain() {
             if !ids.contains(&task_id) {
                 ids.push(task_id);
             }
-            let _ = cancel_tx.send(LoopCheckAbortReason::DevReload);
+            let _ = check.cancel_tx.send(LoopCheckAbortReason::DevReload);
         }
         ids
     }
@@ -418,11 +549,11 @@ impl OrchestratorCoordinator {
         self.active_task_counter.store(0, Ordering::Relaxed);
         drop(guard);
         let mut checks = self.active_loop_checks.lock().await;
-        for (task_id, cancel_tx) in checks.drain() {
+        for (task_id, check) in checks.drain() {
             if !ids.contains(&task_id) {
                 ids.push(task_id);
             }
-            let _ = cancel_tx.send(LoopCheckAbortReason::Cancelled);
+            let _ = check.cancel_tx.send(LoopCheckAbortReason::Cancelled);
         }
         ids
     }
@@ -511,8 +642,12 @@ impl OrchestratorCoordinator {
     pub async fn register_loop_check(&self, task_id: &str) -> oneshot::Receiver<LoopCheckAbortReason> {
         let (tx, rx) = oneshot::channel();
         let mut guard = self.active_loop_checks.lock().await;
-        if let Some(prev) = guard.insert(task_id.to_string(), tx) {
-            let _ = prev.send(LoopCheckAbortReason::UserStopped);
+        let check = LoopCheckEntry {
+            cancel_tx: tx,
+            counted: true,
+        };
+        if let Some(prev) = guard.insert(task_id.to_string(), check) {
+            let _ = prev.cancel_tx.send(LoopCheckAbortReason::UserStopped);
         }
         rx
     }
@@ -522,8 +657,8 @@ impl OrchestratorCoordinator {
     }
 
     pub async fn abort_loop_check(&self, task_id: &str, reason: LoopCheckAbortReason) -> bool {
-        if let Some(tx) = self.active_loop_checks.lock().await.remove(task_id) {
-            let _ = tx.send(reason);
+        if let Some(check) = self.active_loop_checks.lock().await.remove(task_id) {
+            let _ = check.cancel_tx.send(reason);
             true
         } else {
             false
@@ -735,6 +870,7 @@ impl OrchestratorCoordinator {
             PlanReplyTurn {
                 run_id: run_id.clone(),
                 cancel_tx,
+                counted: true,
             },
         );
         (run_id, cancel_rx)
@@ -747,6 +883,10 @@ impl OrchestratorCoordinator {
         } else {
             false
         }
+    }
+
+    pub(crate) async fn has_plan_reply_turn(&self, reply_id: &str) -> bool {
+        self.plan_reply_turns.lock().await.contains_key(reply_id)
     }
 
     pub async fn is_current_plan_reply_turn(&self, reply_id: &str, run_id: &str) -> bool {
@@ -822,7 +962,7 @@ impl OrchestratorCoordinator {
     }
 
     pub async fn has_active_merges(&self) -> bool {
-        !self.active_merges.lock().await.is_empty()
+        !self.active_merges.lock().await.is_empty() || self.update_gate.has_merge_run()
     }
 
     pub async fn cleanup_task_summary_state(&self, task_id: &str) {

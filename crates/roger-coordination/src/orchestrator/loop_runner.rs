@@ -714,6 +714,7 @@ fn dispatch_next_iteration<'a>(
         let start = QueuedStart {
             attachments,
             restart_resume: false,
+            held: None,
         };
         let task = ticket_manager::start_or_hold(state, task_id, prompt, start).await?;
         state.compute.notify_change();
@@ -1585,16 +1586,27 @@ pub async fn handle_turn_finished(
                     .publish_event(state, OrchEvent::TaskUpdated { task: updated });
             }
 
-            let cancel_rx = state.orchestrator.register_loop_check(task_id).await;
-            let verify_outcome = run_shell_verify(
-                state,
-                &task,
-                loop_state.iteration,
-                &verify_command,
-                config.check_timeout_secs,
-                cancel_rx,
-            )
-            .await;
+            let mut cancel_rx = state.orchestrator.register_loop_check(task_id).await;
+            let on_worker = state.db.get_settings().unwrap_or_default().local_no_project_work
+                && task.project_id.as_deref().is_some_and(|id| !id.trim().is_empty());
+            let held_abort = state
+                .orchestrator
+                .hold_loop_check(task_id, !on_worker, &mut cancel_rx)
+                .await;
+            let verify_outcome = match held_abort {
+                Some(reason) => ShellVerifyOutcome::Aborted(reason),
+                None => {
+                    run_shell_verify(
+                        state,
+                        &task,
+                        loop_state.iteration,
+                        &verify_command,
+                        config.check_timeout_secs,
+                        cancel_rx,
+                    )
+                    .await
+                }
+            };
             state.orchestrator.unregister_loop_check(task_id).await;
 
             match verify_outcome {

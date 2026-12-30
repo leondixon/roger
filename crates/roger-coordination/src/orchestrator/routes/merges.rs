@@ -20,6 +20,7 @@ use super::super::sleep::stop_thread_processes;
 use super::super::store::{self, UpdateOrchTaskParams};
 use super::super::subthreads;
 use super::super::types::{OrchEvent, OrchTask, OrchTaskStatus};
+use super::super::update_hold::{UpdateHold, HELD_MERGE_ERROR, HELD_MERGE_WAIT};
 use crate::state::AppState;
 use crate::workspace::git_diff::{
     self, MergeBlockerCode, MergeBlockerInfo, MergeStrategy, MergeWorktreeError,
@@ -206,6 +207,19 @@ async fn merge_now(
     if state.orchestrator.is_task_active(&id).await {
         state.orchestrator.release_active_merge(&id).await;
         return err_resp(StatusCode::CONFLICT, format!("Task '{id}' is already running"));
+    }
+    // why: asked after claiming, so a hold set meanwhile still sees this merge or stops it.
+    if state.orchestrator.update_hold() == UpdateHold::Everything {
+        state.orchestrator.release_active_merge(&id).await;
+        drop(merge_guard);
+        let status = Some(OrchTaskStatus::Shipping);
+        return match queue_merge(&state, &id, strategy, wip_commit_message, status).await {
+            Ok(queued) => {
+                maybe_run_queued_merge(state, id).await;
+                queued_resp(queued)
+            }
+            Err(resp) => resp,
+        };
     }
 
     // Persist merge intent in SQLite BEFORE running git merge so an app reload or backend
@@ -893,6 +907,11 @@ pub(super) async fn api_merge_task(
         let repo_key = canonical_repo_lock_key(&repo_dir);
         let repo_lock = state.orchestrator.repo_merge_lock_for(&repo_key).await;
 
+        // why: a push has no queue to wait in over a restart.
+        let released = state.orchestrator.update_hold_released(false);
+        if tokio::time::timeout(HELD_MERGE_WAIT, released).await.is_err() {
+            return err_resp(StatusCode::SERVICE_UNAVAILABLE, HELD_MERGE_ERROR);
+        }
         if !state.orchestrator.try_claim_active_merge(&id).await {
             return merging_resp(task);
         }

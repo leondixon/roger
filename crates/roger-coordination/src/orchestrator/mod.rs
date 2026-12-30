@@ -56,6 +56,7 @@ pub mod ticket_graph;
 pub mod ticket_manager;
 pub mod turbo;
 pub mod types;
+pub mod update_hold;
 pub mod vault_cards;
 pub mod waits;
 pub mod wakeups;
@@ -73,6 +74,7 @@ pub use task_lifecycle::reconcile_interrupted_tasks;
 pub use task_lifecycle::reconcile_stale_runtime_tasks;
 pub use store::{reset_interrupted_plan_replies, reset_interrupted_plan_side_chats};
 pub use types::OrchEvent;
+pub use update_hold::{UpdateHold, HUB_UPDATE_WAIT_REASON};
 
 #[cfg(test)]
 mod fallback_fixture;
