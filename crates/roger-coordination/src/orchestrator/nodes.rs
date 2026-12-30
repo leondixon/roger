@@ -4102,7 +4102,14 @@ impl WorkerNodeManager {
                 Ok(resp) => {
                     let status = resp.status();
                     let body = resp.text().await.unwrap_or_default();
-                    let err = format!("Worker sync-origin failed ({status}): {body}");
+                    let err = if is_out_of_space(status, &body) {
+                        format!(
+                            "Worker '{}' has no space left on device while syncing with origin ({status}): {body}",
+                            node.name
+                        )
+                    } else {
+                        format!("Worker sync-origin failed ({status}): {body}")
+                    };
                     super::origin_sync::record_and_emit_status(
                         state,
                         ProjectOriginStatus {
@@ -4281,11 +4288,7 @@ impl WorkerNodeManager {
                 if is_broken_tracking_ref_error(&body) {
                     return Ok(base_sha);
                 }
-                let lower = body.to_ascii_lowercase();
-                if status == reqwest::StatusCode::INSUFFICIENT_STORAGE
-                    || lower.contains("no space left on device")
-                    || lower.contains("os error 28")
-                {
+                if is_out_of_space(status, &body) {
                     return Err(format!(
                         "Worker '{}' has no space left on device while syncing git bundle ({status}): {body}",
                         node.name
@@ -6888,6 +6891,13 @@ async fn resolve_local_base_sha(repo_dir: &Path, base_branch: &str) -> Result<St
         }
     }
     run_git_capture(repo_dir, &["rev-parse", "HEAD"]).await
+}
+
+fn is_out_of_space(status: reqwest::StatusCode, body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    status == reqwest::StatusCode::INSUFFICIENT_STORAGE
+        || lower.contains("no space left on device")
+        || lower.contains("os error 28")
 }
 
 fn is_broken_tracking_ref_error(body: &str) -> bool {
