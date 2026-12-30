@@ -1504,7 +1504,7 @@ fn switched(id: &str, applied: bool, created_at: &str) -> ModelChange {
     ModelChange {
         id: id.into(),
         from_agent_id: "claude".into(),
-        from_model: "claude-sonnet".into(),
+        from_model: "claude-sonnet-4-5".into(),
         to_agent_id: "agy".into(),
         to_model: gemini().1,
         cause: ModelChangeCause::User,
@@ -1738,7 +1738,11 @@ fn fixing_the_classification_is_still_reachable_from_the_chip() {
             { "op": "wait", "seconds": 1 },
             { "op": "click", "test_id": "model-fix" },
             { "op": "wait", "seconds": 1 },
-            { "op": "assert_node", "test_id": "dock-flag-submit" }
+            { "op": "assert_node", "test_id": "dock-flag-submit" },
+            { "op": "press_key", "key": "Escape" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_absent", "test_id": "dock-flag-submit" },
+            { "op": "assert_node", "test_id": "thread-inspector" }
         ]),
     );
     assert!(requests(&mut app).is_empty());

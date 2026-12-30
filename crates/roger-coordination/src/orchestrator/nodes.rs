@@ -11065,7 +11065,10 @@ mod tests {
         let db = Database::open(&dir).unwrap();
         let agents = AgentRegistry::open(&dir).unwrap();
         let state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
-        let studio = make_load_node("studio", "Studio", 16, 64.0, 0, 15.0, 20.0, None, LoadStage::Open, None);
+        let mut studio = make_load_node("studio", "Studio", 16, 64.0, 0, 15.0, 20.0, None, LoadStage::Open, None);
+        let mut gemini = studio.capabilities.agents[0].clone();
+        gemini.id = "agy".into();
+        studio.capabilities.agents.push(gemini);
         state.db.insert_worker_node(&studio).unwrap();
         let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<HubToWorkerFrame>();
         let (stop_tx, _stop_rx) = watch::channel(false);

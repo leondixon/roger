@@ -929,7 +929,6 @@ pub(super) fn overlays(dock: &Dock<'_, '_>) -> Vec<Element> {
     [
         context_menu(ctx),
         block_picker(ctx),
-        flag_dialog(ctx),
         remove_dialog(ctx),
     ]
     .into_iter()
@@ -937,7 +936,7 @@ pub(super) fn overlays(dock: &Dock<'_, '_>) -> Vec<Element> {
     .collect()
 }
 
-pub(super) fn flag_dialog(ctx: &RenderCtx<'_>) -> Option<Element> {
+pub(crate) fn flag_dialog(ctx: &RenderCtx<'_>) -> Option<Element> {
     let open = ctx.state.features.dock.flag.is_some();
     dialog_modal(
         ctx,
