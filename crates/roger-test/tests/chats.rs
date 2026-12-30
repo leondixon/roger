@@ -1289,7 +1289,7 @@ fn navigating_between_review_cards_clears_selection_and_keeps_callout_chip_bound
         bullet_sel.text
     );
     assert!(
-        !bullet_sel.text.contains("TaskActivity"),
+        !bullet_sel.text.contains("TaskProgress"),
         "bullet drag must not snap into tip callout: {:?}",
         bullet_sel.text
     );
@@ -1313,7 +1313,7 @@ fn navigating_between_review_cards_clears_selection_and_keeps_callout_chip_bound
         .clone();
     assert!(
         tip_sel.text.contains("Why / Mental model:")
-            && tip_sel.text.contains("TaskActivity"),
+            && tip_sel.text.contains("TaskProgress"),
         "got {:?}",
         tip_sel.text
     );

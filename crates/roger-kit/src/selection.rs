@@ -304,8 +304,19 @@ pub(crate) fn press_target(frame: &FrameOutput, p: Point) -> Option<&HitRegion> 
     if !plain {
         return Some(hit);
     }
+    let passage = frame
+        .interaction
+        .text_regions
+        .iter()
+        .filter(|r| r.span.contains(hit.node_id))
+        .map(|r| r.span.first)
+        .max()
+        .unwrap_or(0);
     let around = frame.hit_regions.iter().rev().find(|r| {
-        r.action.is_some() && r.bounds.contains(p) && holds(frame, r.node_id, hit.node_id)
+        r.action.is_some()
+            && r.node_id.0 >= passage
+            && r.bounds.contains(p)
+            && holds(frame, r.node_id, hit.node_id)
     });
     Some(around.unwrap_or(hit))
 }
