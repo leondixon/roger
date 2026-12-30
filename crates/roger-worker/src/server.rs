@@ -1539,10 +1539,12 @@ async fn set_repo_path_handler(
     Json(json!({ "repo_id": trimmed_id, "path": path_str })).into_response()
 }
 
-fn lookup_owner_token(data_dir: &Path, github_repo: &str) -> Option<String> {
-    let owner = github_owner(github_repo)?;
-    let creds = github_tokens::collect_worker_git_credentials(data_dir);
-    creds
+fn lookup_owner_token(data_dir: &Path, github_repo: &str) -> Result<Option<String>, String> {
+    let Some(owner) = github_owner(github_repo) else {
+        return Ok(None);
+    };
+    let creds = github_tokens::collect_worker_git_credentials(data_dir)?;
+    Ok(creds
         .get(owner)
         .or_else(|| {
             creds
@@ -1550,7 +1552,7 @@ fn lookup_owner_token(data_dir: &Path, github_repo: &str) -> Option<String> {
                 .find(|(k, _)| k.eq_ignore_ascii_case(owner))
                 .map(|(_, v)| v)
         })
-        .cloned()
+        .cloned())
 }
 
 async fn repo_checkout_handler(
@@ -1587,7 +1589,16 @@ async fn repo_checkout_handler(
         .map(PathBuf::from)
         .or_else(|| existing.map(|(p, _)| PathBuf::from(p)));
 
-    let github_token = lookup_owner_token(&state.data_dir, &req.github_repo);
+    let github_token = match lookup_owner_token(&state.data_dir, &req.github_repo) {
+        Ok(token) => token,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e })),
+            )
+                .into_response()
+        }
+    };
     let checkout_req = CheckoutRequest {
         repo_id: trimmed_id.clone(),
         github_repo: req.github_repo,

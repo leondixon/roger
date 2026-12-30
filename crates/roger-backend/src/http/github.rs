@@ -915,7 +915,7 @@ mod tests {
             .unwrap();
         assert!(!db_meta.contains(valid_token));
 
-        let creds = github_tokens::collect_worker_git_credentials(&state.data_dir);
+        let creds = github_tokens::collect_worker_git_credentials(&state.data_dir).unwrap();
         assert_eq!(creds.get("acme").map(String::as_str), Some(valid_token));
 
         let auto_owner_resp = app
@@ -983,7 +983,7 @@ mod tests {
         .unwrap();
         assert_eq!(del_parsed.tokens.len(), 1);
         assert_eq!(del_parsed.tokens[0].owner, "acme-bot");
-        let creds_after = github_tokens::collect_worker_git_credentials(&state.data_dir);
+        let creds_after = github_tokens::collect_worker_git_credentials(&state.data_dir).unwrap();
         assert!(!creds_after.contains_key("acme"));
         assert_eq!(
             creds_after.get("acme-bot").map(String::as_str),

@@ -1,10 +1,11 @@
-//! Encrypted storage for MCP keys and sign-ins.
-//!
-//! Values live in `mcp_secrets.json`, each sealed with a key kept in the macOS Keychain. The
-//! values themselves are not Keychain items: `security` takes them through a line-based stdin
-//! that fails past ~4 KB and echoes the overflow in its error, and sign-in tokens can be longer.
+mod key_file;
+mod legacy_keychain;
+mod reset;
+#[cfg(test)]
+mod tests;
 
 use base64::Engine;
+use key_file::KeyPlace;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::collections::BTreeMap;
@@ -14,56 +15,152 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+pub use reset::ResetReport;
+
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 const KEY_LEN: usize = 32;
-const LOCKED_OUT: &str = "Roger can't unlock its saved MCP keys. Sign in again.";
+
+type Key = [u8; KEY_LEN];
+type Entries = BTreeMap<String, String>;
+
+static USES_SYSTEM_KEY: AtomicBool = AtomicBool::new(false);
+
+/// why: only the real program may keep keys outside the data folder or read the old Keychain item,
+/// so it asks for it. Tests in any crate get a key file in their own data folder.
+pub fn use_system_key() {
+    USES_SYSTEM_KEY.store(true, Ordering::Relaxed);
+}
+
+enum Fault {
+    KeychainUnavailable(String),
+    KeychainKeyWrong(PathBuf),
+    KeyMissing(PathBuf),
+    KeyDamaged(PathBuf),
+    WrongKey(PathBuf),
+    Exposed(PathBuf),
+    FileDamaged(String),
+    Other(String),
+}
+
+impl Fault {
+    fn message(&self, data_dir: &Path) -> String {
+        match self {
+            Self::KeychainUnavailable(detail) => format!(
+                "Roger couldn't move its saved keys out of the Keychain ({detail}). Unlock the Keychain and restart Roger. Nothing was changed."
+            ),
+            Self::KeychainKeyWrong(path) => format!(
+                "The old key in the Keychain can't open Roger's saved keys, so no key file was written at {}. {}",
+                path.display(),
+                start_over(data_dir)
+            ),
+            Self::KeyMissing(path) => format!(
+                "Roger's key file is missing, so its saved keys can't be opened: {}. {}",
+                path.display(),
+                start_over(data_dir)
+            ),
+            Self::KeyDamaged(path) => format!(
+                "Roger's key file is damaged: {}. {}",
+                path.display(),
+                start_over(data_dir)
+            ),
+            Self::WrongKey(path) => format!(
+                "The key in {} can't open Roger's saved keys. {}",
+                path.display(),
+                start_over(data_dir)
+            ),
+            Self::Exposed(path) => format!(
+                "Other users of this computer can open {}. Run `chmod 600 {}` and try again.",
+                path.display(),
+                shell_quoted(path)
+            ),
+            Self::FileDamaged(detail) => format!(
+                "Roger's saved keys file is damaged: {detail}. {}",
+                start_over(data_dir)
+            ),
+            Self::Other(message) => message.clone(),
+        }
+    }
+}
+
+impl From<String> for Fault {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+fn start_over(data_dir: &Path) -> String {
+    let data_dir = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    format!(
+        "To start over with new keys, run `roger-backend secrets reset --data-dir {}`.",
+        shell_quoted(&data_dir)
+    )
+}
+
+fn shell_quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
 
 #[derive(Clone)]
 pub struct SecretStore {
     data_dir: PathBuf,
+    place: Option<KeyPlace>,
     /// Serializes read-modify-write of the file, and holds the key once read.
-    key: Arc<Mutex<Option<[u8; KEY_LEN]>>>,
+    key: Arc<Mutex<Option<Key>>>,
 }
 
 impl SecretStore {
     pub fn open(data_dir: &Path) -> Self {
         Self {
             data_dir: data_dir.to_path_buf(),
+            place: None,
             key: Arc::new(Mutex::new(None)),
         }
     }
 
-    pub fn get(&self, name: &str) -> Result<Option<String>, String> {
-        let mut key = self.key.lock().map_err(|_| "Secret store lock poisoned")?;
-        let entries = self.read_entries()?;
-        let Some(sealed) = entries.get(name) else {
-            return Ok(None);
-        };
-        let key = self.existing_key(&mut key)?.ok_or(LOCKED_OUT)?;
-        open(&key, name, sealed).map(Some)
+    #[cfg(test)]
+    fn open_at(data_dir: &Path, place: KeyPlace) -> Self {
+        Self {
+            place: Some(place),
+            ..Self::open(data_dir)
+        }
     }
 
-    /// Needs no key, so it answers without the Keychain.
+    pub fn get(&self, name: &str) -> Result<Option<String>, String> {
+        self.locked(|cached| {
+            let entries = self.read_entries()?;
+            let Some(sealed) = entries.get(name) else {
+                return Ok(None);
+            };
+            let key = self.unlock(cached, &entries)?;
+            match open(&key, name, sealed) {
+                Some(plain) => Ok(Some(plain)),
+                None => Err(self.unopenable(&key, name, &entries)?),
+            }
+        })
+    }
+
     pub fn contains(&self, name: &str) -> bool {
-        self.read_entries()
-            .is_ok_and(|entries| entries.contains_key(name))
+        self.names().contains_key(name)
+    }
+
+    pub fn count_prefix(&self, prefix: &str) -> usize {
+        self.names()
+            .keys()
+            .filter(|name| name.starts_with(prefix))
+            .count()
     }
 
     pub fn set(&self, name: &str, value: &str) -> Result<(), String> {
-        let mut cached = self.key.lock().map_err(|_| "Secret store lock poisoned")?;
-        let mut entries = self.read_entries()?;
-        let key = match self.existing_key(&mut cached)? {
-            Some(existing) => existing,
-            None => {
-                let fresh = random::<KEY_LEN>()?;
-                key_store::create(&self.data_dir, &B64.encode(fresh))?;
-                *cached = Some(fresh);
-                entries.clear();
-                fresh
-            }
-        };
-        entries.insert(name.to_string(), seal(&key, name, value)?);
-        self.write_entries(&entries)
+        self.locked(|cached| {
+            let mut entries = self.read_entries()?;
+            let key = if entries.is_empty() {
+                self.current_or_new(cached)?
+            } else {
+                self.proven_key(cached, &entries)?
+            };
+            entries.insert(name.to_string(), seal(&key, name, value)?);
+            self.write_entries(&entries)
+        })
     }
 
     pub fn remove(&self, name: &str) -> Result<(), String> {
@@ -76,23 +173,21 @@ impl SecretStore {
     }
 
     pub fn export_prefix(&self, prefix: &str) -> Result<BTreeMap<String, String>, String> {
-        let mut cached = self.key.lock().map_err(|_| "Secret store lock poisoned")?;
-        let entries = self.read_entries()?;
-        let matching: Vec<(&String, &String)> = entries
-            .iter()
-            .filter(|(k, _)| k.starts_with(prefix))
-            .collect();
-        if matching.is_empty() {
-            return Ok(BTreeMap::new());
-        }
-        let key = self.existing_key(&mut cached)?.ok_or(LOCKED_OUT)?;
-        let mut out = BTreeMap::new();
-        for (name, sealed) in matching {
-            if let Ok(plain) = open(&key, name, sealed) {
-                out.insert(name.clone(), plain);
+        self.locked(|cached| {
+            let entries = self.read_entries()?;
+            if !entries.keys().any(|name| name.starts_with(prefix)) {
+                return Ok(BTreeMap::new());
             }
-        }
-        Ok(out)
+            let key = self.proven_key(cached, &entries)?;
+            let mut out = BTreeMap::new();
+            for (name, sealed) in entries.iter().filter(|(k, _)| k.starts_with(prefix)) {
+                match open(&key, name, sealed) {
+                    Some(plain) => out.insert(name.clone(), plain),
+                    None => return Err(self.unopenable(&key, name, &entries)?),
+                };
+            }
+            Ok(out)
+        })
     }
 
     pub fn replace_prefix(
@@ -100,81 +195,157 @@ impl SecretStore {
         prefix: &str,
         replacements: &BTreeMap<String, String>,
     ) -> Result<usize, String> {
-        let mut cached = self.key.lock().map_err(|_| "Secret store lock poisoned")?;
-        let mut entries = self.read_entries()?;
-        entries.retain(|k, _| !k.starts_with(prefix));
-        if replacements.is_empty() {
+        self.locked(|cached| {
+            let mut entries = self.read_entries()?;
+            let replaces_all = entries.keys().all(|name| name.starts_with(prefix));
+            let additions: Vec<_> = replacements
+                .iter()
+                .filter(|(name, _)| name.starts_with(prefix))
+                .collect();
+            let key = match (replaces_all, additions.is_empty()) {
+                (true, true) => None,
+                (true, false) => Some(self.current_or_new(cached)?),
+                (false, _) => Some(self.proven_key(cached, &entries)?),
+            };
+            entries.retain(|name, _| !name.starts_with(prefix));
+            if let Some(key) = key {
+                for (name, value) in &additions {
+                    entries.insert((*name).clone(), seal(&key, name, value)?);
+                }
+            }
             self.write_entries(&entries)?;
-            return Ok(0);
-        }
-        let key = match self.existing_key(&mut cached)? {
-            Some(existing) => existing,
-            None => {
-                let fresh = random::<KEY_LEN>()?;
-                key_store::create(&self.data_dir, &B64.encode(fresh))?;
-                *cached = Some(fresh);
-                fresh
+            Ok(additions.len())
+        })
+    }
+
+    pub fn import_old_key(&self) -> Result<(), String> {
+        self.locked(|cached| {
+            let Ok(entries) = self.read_entries() else {
+                return Ok(());
+            };
+            if entries.is_empty() {
+                return Ok(());
             }
-        };
-        let mut count = 0usize;
-        for (name, value) in replacements {
-            if !name.starts_with(prefix) {
-                continue;
+            match self.unlock(cached, &entries) {
+                Err(unavailable @ Fault::KeychainUnavailable(_)) => Err(unavailable),
+                _ => Ok(()),
             }
-            entries.insert(name.clone(), seal(&key, name, value)?);
-            count += 1;
-        }
-        self.write_entries(&entries)?;
-        Ok(count)
+        })
+    }
+
+    pub fn forget_folder_key(&self) -> Result<(), String> {
+        self.locked(|cached| {
+            *cached = None;
+            self.place()?.forget()
+        })
     }
 
     fn retain(&self, keep: impl Fn(&str) -> bool) -> Result<(), String> {
-        let _lock = self.key.lock().map_err(|_| "Secret store lock poisoned")?;
-        let mut entries = self.read_entries()?;
-        let before = entries.len();
-        entries.retain(|name, _| keep(name));
-        if entries.len() == before {
-            return Ok(());
-        }
-        self.write_entries(&entries)
+        self.locked(|_| {
+            let mut entries = self.read_entries()?;
+            let before = entries.len();
+            entries.retain(|name, _| keep(name));
+            if entries.len() == before {
+                return Ok(());
+            }
+            self.write_entries(&entries)
+        })
     }
 
-    fn existing_key(
+    fn locked<T>(
         &self,
-        cached: &mut Option<[u8; KEY_LEN]>,
-    ) -> Result<Option<[u8; KEY_LEN]>, String> {
-        if cached.is_some() {
-            return Ok(*cached);
+        work: impl FnOnce(&mut Option<Key>) -> Result<T, Fault>,
+    ) -> Result<T, String> {
+        let mut cached = self.key.lock().map_err(|_| "Secret store lock poisoned")?;
+        work(&mut cached).map_err(|fault| fault.message(&self.data_dir))
+    }
+
+    fn place(&self) -> Result<KeyPlace, Fault> {
+        match &self.place {
+            Some(place) => Ok(place.clone()),
+            None if USES_SYSTEM_KEY.load(Ordering::Relaxed) => KeyPlace::system(&self.data_dir),
+            None => Ok(KeyPlace::in_data_dir(&self.data_dir)),
         }
-        let Some(encoded) = key_store::load(&self.data_dir)? else {
-            return Ok(None);
+    }
+
+    fn unlock(&self, cached: &mut Option<Key>, entries: &Entries) -> Result<Key, Fault> {
+        if let Some(key) = *cached {
+            return Ok(key);
+        }
+        let place = self.place()?;
+        let key = match place.load()? {
+            Some(key) => {
+                legacy_keychain::finish_import(&place, &self.data_dir, &key);
+                key
+            }
+            None => legacy_keychain::import(&place, &self.data_dir, entries)?,
         };
-        let key: [u8; KEY_LEN] = B64
-            .decode(encoded.trim())
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or(LOCKED_OUT)?;
         *cached = Some(key);
-        Ok(*cached)
+        Ok(key)
+    }
+
+    fn proven_key(&self, cached: &mut Option<Key>, entries: &Entries) -> Result<Key, Fault> {
+        let key = self.unlock(cached, entries)?;
+        if opens_any(&key, entries) {
+            Ok(key)
+        } else {
+            Err(Fault::WrongKey(self.place()?.path))
+        }
+    }
+
+    fn current_or_new(&self, cached: &mut Option<Key>) -> Result<Key, Fault> {
+        let place = self.place()?;
+        let key = match place.load()? {
+            Some(key) => {
+                legacy_keychain::finish_import(&place, &self.data_dir, &key);
+                key
+            }
+            None => place.publish(&random::<KEY_LEN>()?)?,
+        };
+        *cached = Some(key);
+        Ok(key)
+    }
+
+    fn unopenable(&self, key: &Key, name: &str, entries: &Entries) -> Result<Fault, Fault> {
+        if !opens_any(key, entries) {
+            return Ok(Fault::WrongKey(self.place()?.path));
+        }
+        Ok(Fault::Other(format!(
+            "The saved key '{name}' in {} is damaged and can't be opened. {}",
+            self.file().display(),
+            start_over(&self.data_dir)
+        )))
     }
 
     fn file(&self) -> PathBuf {
         self.data_dir.join("mcp_secrets.json")
     }
 
-    fn read_entries(&self) -> Result<BTreeMap<String, String>, String> {
-        let path = self.file();
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            Err(e) => return Err(format!("read {}: {e}", path.display())),
-        };
-        serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+    fn names(&self) -> Entries {
+        fs::read(self.file())
+            .ok()
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .unwrap_or_default()
     }
 
-    fn write_entries(&self, entries: &BTreeMap<String, String>) -> Result<(), String> {
+    fn read_entries(&self) -> Result<Entries, Fault> {
+        let path = self.file();
+        let Some(json) = key_file::read_private(&path)? else {
+            return Ok(BTreeMap::new());
+        };
+        serde_json::from_slice(&json).map_err(|e| {
+            Fault::FileDamaged(format!(
+                "{} at line {}, column {}",
+                path.display(),
+                e.line(),
+                e.column()
+            ))
+        })
+    }
+
+    fn write_entries(&self, entries: &Entries) -> Result<(), Fault> {
         let json = serde_json::to_vec_pretty(entries).map_err(|e| e.to_string())?;
-        write_private(&self.file(), &json)
+        Ok(write_private(&self.file(), &json)?)
     }
 }
 
@@ -214,13 +385,13 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
     Ok(bytes)
 }
 
-fn cipher(key: &[u8; KEY_LEN]) -> Result<LessSafeKey, String> {
+fn cipher(key: &Key) -> Result<LessSafeKey, String> {
     UnboundKey::new(&AES_256_GCM, key)
         .map(LessSafeKey::new)
         .map_err(|_| "Invalid encryption key".into())
 }
 
-fn seal(key: &[u8; KEY_LEN], name: &str, value: &str) -> Result<String, String> {
+fn seal(key: &Key, name: &str, value: &str) -> Result<String, String> {
     let nonce = random::<NONCE_LEN>()?;
     let mut sealed = value.as_bytes().to_vec();
     cipher(key)?
@@ -235,242 +406,32 @@ fn seal(key: &[u8; KEY_LEN], name: &str, value: &str) -> Result<String, String> 
     Ok(B64.encode(out))
 }
 
-fn open(key: &[u8; KEY_LEN], name: &str, sealed: &str) -> Result<String, String> {
-    let mut bytes = B64.decode(sealed).map_err(|_| LOCKED_OUT)?;
+fn open(key: &Key, name: &str, sealed: &str) -> Option<String> {
+    let mut bytes = B64.decode(sealed).ok()?;
     if bytes.len() < NONCE_LEN {
-        return Err(LOCKED_OUT.into());
+        return None;
     }
     let mut data = bytes.split_off(NONCE_LEN);
-    let nonce = Nonce::try_assume_unique_for_key(&bytes).map_err(|_| LOCKED_OUT)?;
-    let plain = cipher(key)?
+    let nonce = Nonce::try_assume_unique_for_key(&bytes).ok()?;
+    let plain = cipher(key)
+        .ok()?
         .open_in_place(nonce, Aad::from(name.as_bytes()), &mut data)
-        .map_err(|_| LOCKED_OUT)?;
-    String::from_utf8(plain.to_vec()).map_err(|_| LOCKED_OUT.into())
+        .ok()?;
+    String::from_utf8(plain.to_vec()).ok()
 }
 
-/// The line `security -i` reads, so the key is never a process argument.
-#[cfg(target_os = "macos")]
-fn keychain_add_command(service: &str, account: &str, key: &str) -> Result<String, String> {
-    if account.contains(['"', '\\', '\n', '\r']) {
-        return Err("Roger can't save MCP keys for a data folder whose path has quotes, backslashes or line breaks".into());
-    }
-    Ok(format!(
-        "add-generic-password -s \"{service}\" -a \"{account}\" -w \"{key}\"\n"
-    ))
+fn opens_any(key: &Key, entries: &Entries) -> bool {
+    entries
+        .iter()
+        .any(|(name, sealed)| open(key, name, sealed).is_some())
 }
 
-#[cfg(target_os = "macos")]
-mod system_key {
-    use std::io::Write;
-    use std::path::Path;
-    use std::process::{Command, Stdio};
-
-    const SECURITY: &str = "/usr/bin/security";
-    const SERVICE: &str = "Roger MCP secrets";
-    /// `errSecItemNotFound`; any other failure may be a locked Keychain holding a good key.
-    const NOT_FOUND: i32 = 44;
-
-    /// Each data folder has its own key, so development and test data never share one.
-    fn account(data_dir: &Path) -> String {
-        std::fs::canonicalize(data_dir)
-            .unwrap_or_else(|_| data_dir.to_path_buf())
-            .to_string_lossy()
-            .into_owned()
-    }
-
-    pub fn load(data_dir: &Path) -> Result<Option<String>, String> {
-        let out = Command::new(SECURITY)
-            .args(["find-generic-password", "-s", SERVICE, "-a"])
-            .arg(account(data_dir))
-            .arg("-w")
-            .output()
-            .map_err(|e| format!("run security: {e}"))?;
-        if out.status.success() {
-            return Ok(Some(
-                String::from_utf8_lossy(&out.stdout).trim().to_string(),
-            ));
-        }
-        match out.status.code() {
-            Some(NOT_FOUND) => Ok(None),
-            code => Err(format!(
-                "Roger couldn't read its key from the Keychain (security exited with {code:?}). Unlock the Keychain and try again."
-            )),
-        }
-    }
-
-    /// Never replaces an item: a key that exists but couldn't be read stays as it is.
-    pub fn create(data_dir: &Path, key: &str) -> Result<(), String> {
-        let line = super::keychain_add_command(SERVICE, &account(data_dir), key)?;
-        let mut child = Command::new(SECURITY)
-            .arg("-i")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("run security: {e}"))?;
-        child
-            .stdin
-            .take()
-            .ok_or("security stdin unavailable")?
-            .write_all(line.as_bytes())
-            .map_err(|e| format!("write to security: {e}"))?;
-        child.wait().map_err(|e| format!("run security: {e}"))?;
-        // `security -i` can exit 0 after a failed command, so read the key back.
-        if load(data_dir)?.as_deref() != Some(key) {
-            return Err("Roger couldn't save its key to the Keychain".into());
-        }
-        Ok(())
-    }
+fn opens_all(key: &Key, entries: &Entries) -> bool {
+    entries
+        .iter()
+        .all(|(name, sealed)| open(key, name, sealed).is_some())
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
-fn resolve_linux_key_path(xdg_config_home: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
-    if let Some(xdg) = xdg_config_home.map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(xdg).join("roger").join("mcp_secrets.key"));
-    }
-    home.map(|h| h.join(".config").join("roger").join("mcp_secrets.key"))
-}
-
-fn create_file_key(key_path: &Path, key: &str) -> Result<(), String> {
-    if let Some(parent) = key_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("write {}: {e}", key_path.display()))?;
-    }
-    create_private(key_path, key.as_bytes())
-        .map_err(|e| format!("write {}: {e}", key_path.display()))
-}
-
-fn load_file_key_with_migration(key_path: &Path, legacy_path: &Path) -> Result<Option<String>, String> {
-    match std::fs::read_to_string(key_path) {
-        Ok(key) => Ok(Some(key)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if legacy_path == key_path {
-                return Ok(None);
-            }
-            let legacy_key = match std::fs::read_to_string(legacy_path) {
-                Ok(key) => key,
-                Err(le) if le.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(le) => return Err(format!("read {}: {le}", legacy_path.display())),
-            };
-            if let Some(parent) = key_path.parent() {
-                if let Err(err) = std::fs::create_dir_all(parent) {
-                    eprintln!(
-                        "[mcp_secrets] failed to create {} during key migration: {err}",
-                        parent.display()
-                    );
-                    return Ok(Some(legacy_key));
-                }
-            }
-            match create_private(key_path, legacy_key.as_bytes()) {
-                Ok(()) => {
-                    let _ = std::fs::remove_file(legacy_path);
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(err) => {
-                    eprintln!(
-                        "[mcp_secrets] failed to migrate key to {}: {err}",
-                        key_path.display()
-                    );
-                }
-            }
-            Ok(Some(legacy_key))
-        }
-        Err(e) => Err(format!("read {}: {e}", key_path.display())),
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod system_key {
-    use std::path::{Path, PathBuf};
-
-    fn key_path(data_dir: &Path) -> PathBuf {
-        let xdg = std::env::var("XDG_CONFIG_HOME").ok();
-        let home = dirs::home_dir();
-        super::resolve_linux_key_path(xdg.as_deref(), home.as_deref())
-            .unwrap_or_else(|| data_dir.join("mcp_secrets.key"))
-    }
-
-    pub fn load(data_dir: &Path) -> Result<Option<String>, String> {
-        let target = key_path(data_dir);
-        let legacy = data_dir.join("mcp_secrets.key");
-        super::load_file_key_with_migration(&target, &legacy)
-    }
-
-    pub fn create(data_dir: &Path, key: &str) -> Result<(), String> {
-        let target = key_path(data_dir);
-        super::create_file_key(&target, key)
-    }
-}
-
-static USES_SYSTEM_KEY: AtomicBool = AtomicBool::new(false);
-
-/// why: only the real program may reach the Keychain, so it asks for it. Tests in any crate get a
-/// key file in their own data folder.
-pub fn use_system_key() {
-    USES_SYSTEM_KEY.store(true, Ordering::Relaxed);
-}
-
-mod key_store {
-    use super::{system_key, Ordering, USES_SYSTEM_KEY};
-    use std::path::Path;
-
-    pub fn load(data_dir: &Path) -> Result<Option<String>, String> {
-        if USES_SYSTEM_KEY.load(Ordering::Relaxed) {
-            return system_key::load(data_dir);
-        }
-        let path = data_dir.join("mcp_secrets.key");
-        super::load_file_key_with_migration(&path, &path)
-    }
-
-    pub fn create(data_dir: &Path, key: &str) -> Result<(), String> {
-        if USES_SYSTEM_KEY.load(Ordering::Relaxed) {
-            return system_key::create(data_dir, key);
-        }
-        super::create_file_key(&data_dir.join("mcp_secrets.key"), key)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn linux_key_path_respects_xdg_config_home_and_falls_back_to_home() {
-        assert_eq!(
-            resolve_linux_key_path(Some("/custom/config"), Some(Path::new("/home/alice"))),
-            Some(PathBuf::from("/custom/config/roger/mcp_secrets.key"))
-        );
-        assert_eq!(
-            resolve_linux_key_path(Some("   "), Some(Path::new("/home/alice"))),
-            Some(PathBuf::from("/home/alice/.config/roger/mcp_secrets.key"))
-        );
-        assert_eq!(
-            resolve_linux_key_path(None, Some(Path::new("/home/alice"))),
-            Some(PathBuf::from("/home/alice/.config/roger/mcp_secrets.key"))
-        );
-        assert_eq!(resolve_linux_key_path(None, None), None);
-    }
-
-    #[test]
-    fn legacy_key_is_migrated_to_config_path() {
-        let tmp = std::env::temp_dir().join(format!("roger-secret-mig-{}", uuid::Uuid::new_v4()));
-        let legacy = tmp.join("data/mcp_secrets.key");
-        let target = tmp.join("config/roger/mcp_secrets.key");
-        create_file_key(&legacy, "secret-key-b64").unwrap();
-
-        let loaded = load_file_key_with_migration(&target, &legacy).unwrap();
-        assert_eq!(loaded.as_deref(), Some("secret-key-b64"));
-        assert!(target.is_file());
-        assert!(!legacy.exists());
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "secret-key-b64");
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
+fn decode_key(encoded: &str) -> Option<Key> {
+    B64.decode(encoded.trim()).ok()?.try_into().ok()
 }

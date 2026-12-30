@@ -41,7 +41,8 @@ pub struct CheckReply {
     pub tailscale_name: Option<String>,
     pub https_port_free: bool,
     pub funnel_off: bool,
-    pub keychain_ok: bool,
+    #[serde(rename = "keychain_ok")]
+    pub secret_store_ok: bool,
     pub hub_service_installed: bool,
     pub unreadable_repos: Vec<String>,
     pub warnings: Vec<String>,
