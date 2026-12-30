@@ -90,6 +90,7 @@ impl AppState {
             }
             (ApiCommand::Hub(_), ApiResponse::Hub(reply)) => match reply {
                 HubReply::Info(info) => self.this_machine = *info,
+                HubReply::Workers(roster) => self.features.settings.hub.workers = roster.workers,
                 HubReply::OpenPhoneApp(app) => self.features.settings.phone_app = Some(*app),
                 HubReply::Devices(list) => self.devices = list.devices,
                 HubReply::PairMac(code) => {
