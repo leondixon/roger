@@ -167,6 +167,7 @@ async fn set_task_autonomy_validates_persists_and_auto_resolves_plan() {
                             description: None,
                             recommended: false,
                             terminal_command: None,
+                            routing: None,
                         },
                         OrchDecisionOption {
                             id: "b".into(),
@@ -174,6 +175,7 @@ async fn set_task_autonomy_validates_persists_and_auto_resolves_plan() {
                             description: None,
                             recommended: true,
                             terminal_command: None,
+                            routing: None,
                         },
                     ],
                     allow_custom: true,

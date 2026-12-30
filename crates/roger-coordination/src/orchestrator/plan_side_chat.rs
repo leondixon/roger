@@ -3020,6 +3020,7 @@ mod tests {
                     description: None,
                     recommended: true,
                     terminal_command: None,
+                    routing: None,
                 }],
                 allow_custom: true,
             },

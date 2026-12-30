@@ -505,6 +505,7 @@ async fn attached_thread_context_hydrates_live_sqlite_telemetry_and_fallback() {
                         description: None,
                         recommended: true,
                         terminal_command: None,
+                        routing: None,
                     },
                     OrchDecisionOption {
                         id: "opt2".into(),
@@ -512,6 +513,7 @@ async fn attached_thread_context_hydrates_live_sqlite_telemetry_and_fallback() {
                         description: None,
                         recommended: false,
                         terminal_command: None,
+                        routing: None,
                     },
                 ],
                 allow_custom: true,

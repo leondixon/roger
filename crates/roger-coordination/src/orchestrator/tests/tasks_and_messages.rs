@@ -69,6 +69,7 @@ async fn task_lifecycle_isolation_decisions_artifacts_files_and_events() {
                     description: Some("Easy instant revocation".into()),
                     recommended: true,
                     terminal_command: None,
+                    routing: None,
                 },
                 OrchDecisionOption {
                     id: "jwt".into(),
@@ -76,6 +77,7 @@ async fn task_lifecycle_isolation_decisions_artifacts_files_and_events() {
                     description: None,
                     recommended: false,
                     terminal_command: None,
+                    routing: None,
                 },
             ],
             ..Default::default()

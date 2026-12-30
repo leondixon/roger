@@ -1,11 +1,12 @@
 use super::fallback_fixture::{engine, exhaust, Harness, LIMIT_TEXT};
 use super::fallback::save_ready_engines;
 use super::runner::{continue_task_turn, spawn_task_turn};
-use super::store::{self, CreateOrchTaskParams, UpdateOrchTaskParams};
+use super::store::{self, CreateOrchDecisionParams, CreateOrchTaskParams, UpdateOrchTaskParams};
 use super::ticket_manager::release_next_compute_queued;
 use super::types::{OrchTask, OrchTaskStatus};
 use super::work_types::record_verification_failure_and_maybe_escalate;
 use crate::runtime::provider_limits::LimitProvider;
+use roger_protocol::RoutingSlot;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -325,4 +326,195 @@ async fn a_picked_model_is_replaced_only_while_its_provider_is_at_its_limit() {
     assert!(!server.replies(&id)[0].contains(LIMIT_TEXT));
     let detail = server.detail(&id).await;
     assert_eq!(detail["model_changes"][1]["cause"], "provider_limit");
+}
+
+fn gemini_pick() -> Value {
+    json!({ "preset": "Gemini" })
+}
+
+fn card(server: &Server, task_id: &str, kind: &str, options: Value) -> String {
+    let db = &server.harness.state.db;
+    server.set_status(task_id, OrchTaskStatus::NeedsDecision);
+    store::create_decision(
+        db,
+        CreateOrchDecisionParams {
+            task_id: task_id.into(),
+            kind: Some(kind.into()),
+            title: "Which way".into(),
+            question: "Which way?".into(),
+            summary: String::new(),
+            options: serde_json::from_value(options).unwrap(),
+            questions: Vec::new(),
+        },
+    )
+    .unwrap()
+    .id
+}
+
+fn plain_options() -> Value {
+    json!([{ "id": "go", "label": "Go on" }, { "id": "wait", "label": "Wait" }])
+}
+
+async fn confirm(server: &Server, decision_id: &str, body: Value) -> (u16, Value) {
+    let sent = server
+        .client
+        .post(format!("{}/decisions/{decision_id}/resolve", server.base))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    (sent.status().as_u16(), sent.json().await.unwrap())
+}
+
+fn set_slot(server: &Server, id: &str, slot: RoutingSlot) {
+    let patch = UpdateOrchTaskParams {
+        routing_slot: Some(Some(slot)),
+        ..Default::default()
+    };
+    store::update_task(&server.harness.state.db, id, patch).unwrap();
+}
+
+#[tokio::test]
+async fn confirming_a_card_with_a_preset_resumes_on_it_and_pins_it() {
+    let server = Server::start().await;
+    let id = server.thread(CLAUDE);
+    set_slot(&server, &id, RoutingSlot::Medium);
+    server.say(&id, "The codeword is heron").await;
+    let decision = card(&server, &id, "decision", plain_options());
+
+    let (status, body) = confirm(
+        &server,
+        &decision,
+        json!({ "answer": "promptcheck Go on", "option_id": "go", "routing": gemini_pick() }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let after = server.settled(&id).await;
+    assert_eq!((after.agent_id.as_str(), after.error.clone()), ("agy", None));
+    assert_eq!(after.routing_slot, Some(RoutingSlot::Medium));
+    let prompt = server.replies(&id).pop().unwrap();
+    assert!(prompt.contains("Go on"), "{prompt}");
+    assert!(prompt.contains("The codeword is heron"), "{prompt}");
+    assert!(
+        prompt.contains(&format!("now running on `{}`", after.model)),
+        "{prompt}"
+    );
+    let changes = server.detail(&id).await["model_changes"].clone();
+    assert_eq!(changes.as_array().unwrap().len(), 1, "{changes}");
+    assert_eq!(changes[0]["cause"], "user");
+}
+
+#[tokio::test]
+async fn difficulty_can_be_picked_alone_or_with_a_preset() {
+    let server = Server::start().await;
+    let settings_model = |slot: RoutingSlot| {
+        let choices = super::fallback::effective_choices(&server.harness.state.db);
+        let choice = choices.get(slot);
+        (choice.agent.clone(), choice.model.clone())
+    };
+    let cases = [json!({ "slot": "easy" }), json!({ "preset": "Gemini", "slot": "easy" })];
+    for (pick, preset) in cases.into_iter().zip([false, true]) {
+        let id = server.thread(CLAUDE);
+        set_slot(&server, &id, RoutingSlot::Hard);
+        let decision = card(&server, &id, "decision", plain_options());
+        let body = json!({ "answer": "Go on", "option_id": "go", "resume": false, "routing": pick });
+        let (status, body) = confirm(&server, &decision, body).await;
+        assert_eq!(status, 200, "{body}");
+        let task = server.get(&id);
+        assert_eq!(task.routing_slot, Some(RoutingSlot::Easy));
+        if preset {
+            assert_eq!(task.agent_id, "agy");
+        } else {
+            assert_eq!((task.agent_id, task.model), settings_model(RoutingSlot::Easy));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_option_switches_by_itself_and_an_explicit_pick_beats_it() {
+    let server = Server::start().await;
+    let options = json!([
+        { "id": "g", "label": "Use Gemini", "routing": { "preset": "Gemini" } },
+        { "id": "stay", "label": "Stay" }
+    ]);
+    for (answer, option, routing, agent) in [
+        ("Use Gemini", "g", Value::Null, "agy"),
+        ("Stay", "stay", Value::Null, "claude"),
+        ("Use Gemini", "g", json!({ "preset": "Claude" }), "claude"),
+    ] {
+        let id = server.thread(CLAUDE);
+        let decision = card(&server, &id, "decision", options.clone());
+        let body = json!({
+            "answer": answer, "option_id": option, "routing": routing, "resume": false
+        });
+        let (status, body) = confirm(&server, &decision, body).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(server.get(&id).agent_id, agent, "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_pick_leaves_the_card_open_and_the_model_alone() {
+    let server = Server::start().await;
+    let id = server.thread(CLAUDE);
+    let decision = card(&server, &id, "decision", plain_options());
+    let body = json!({ "answer": "Go on", "option_id": "go", "routing": gemini_pick() });
+    let still_open = || {
+        let saved = store::get_decision(&server.harness.state.db, &decision)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.status, "pending");
+        assert_eq!(on(&server.get(&id)), CLAUDE);
+    };
+
+    let unknown = json!({ "answer": "Go on", "routing": { "preset": "Gemni" } });
+    let (status, refusal) = confirm(&server, &decision, unknown).await;
+    assert_eq!(status, 400, "{refusal}");
+    still_open();
+
+    server.sign_out_gemini();
+    let (status, refusal) = confirm(&server, &decision, body.clone()).await;
+    assert_eq!((status, &refusal["code"]), (409, &json!("not_ready")));
+    still_open();
+    server.sign_in_gemini();
+
+    exhaust(&server.harness.state.db, LimitProvider::Antigravity);
+    let (status, refusal) = confirm(&server, &decision, body).await;
+    assert_eq!((status, &refusal["code"]), (409, &json!("at_limit")));
+    still_open();
+
+    let plain = json!({ "answer": "Go on", "option_id": "go", "resume": false });
+    assert_eq!(confirm(&server, &decision, plain).await.0, 200);
+}
+
+#[tokio::test]
+async fn a_plan_pins_only_a_pick_and_changes_nothing_when_revised() {
+    let server = Server::start().await;
+    let approve = |extra: Value| {
+        let mut body = json!({ "answer": "", "action": "approve", "resume": false });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    for (extra, cause) in [
+        (json!({ "routing": gemini_pick() }), "user"),
+        (json!({ "agent_id": GEMINI.0, "model": GEMINI.1 }), "plan_approval"),
+    ] {
+        let id = server.thread(CLAUDE);
+        let decision = card(&server, &id, "plan", json!([]));
+        let (status, body) = confirm(&server, &decision, approve(extra)).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(server.get(&id).agent_id, "agy");
+        let changes = server.detail(&id).await["model_changes"].clone();
+        assert_eq!(changes[0]["cause"], cause, "{changes}");
+    }
+
+    let id = server.thread(CLAUDE);
+    let decision = card(&server, &id, "plan", json!([]));
+    let revise = json!({
+        "answer": "Shorter please", "action": "revise", "resume": false, "routing": gemini_pick()
+    });
+    assert_eq!(confirm(&server, &decision, revise).await.0, 200);
+    assert_eq!(on(&server.get(&id)), CLAUDE);
 }

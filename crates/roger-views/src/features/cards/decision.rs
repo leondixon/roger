@@ -3,6 +3,7 @@ use super::catch_up::catch_up_block_padded;
 use super::deck::{build_card_head, card_relations};
 use super::hold::hold_buttons;
 use super::note::{flat_decision_note_dock, flat_note_dock_layer, make_selectable};
+use super::routing::routing_row;
 use crate::features::chats::{decision_chat, discuss_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -274,14 +275,19 @@ pub(super) fn build_decision_card(
                     .is_some_and(|opt| opt.terminal_action().is_some())
             })
     });
-    let primary_label = if later_questions {
-        "Next question"
-    } else if selected_has_terminal {
-        "Confirm & open terminal"
-    } else if has_selection {
-        "Confirm choice"
-    } else {
-        "Send decision"
+    let routing = decision
+        .filter(|_| !later_questions)
+        .and_then(|d| Some((d, ctx.state.card_routing(d)?)));
+    let switch_name = routing
+        .as_ref()
+        .and_then(|(_, offer)| offer.switch_name.as_deref());
+    let primary_label = match switch_name {
+        _ if later_questions => "Next question".to_string(),
+        Some(name) if selected_has_terminal => format!("Open terminal & switch to {name}"),
+        Some(name) => format!("Confirm & switch to {name}"),
+        None if selected_has_terminal => "Confirm & open terminal".to_string(),
+        None if has_selection => "Confirm choice".to_string(),
+        None => "Send decision".to_string(),
     };
     let can_submit = later_questions || has_selection || has_note;
     let mut primary = button_with_kbd(
@@ -316,6 +322,7 @@ pub(super) fn build_decision_card(
         .child(divider(tokens))
         .child(dec_stage)
         .child(divider(tokens))
+        .children(routing.map(|(decision, offer)| routing_row(ctx, decision, offer)))
         .child(footer)
 }
 

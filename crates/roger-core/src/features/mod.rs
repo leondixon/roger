@@ -29,7 +29,7 @@ pub use artifacts::{
 };
 pub use canvas::CanvasAction;
 pub use cards::{
-    ApprovalField, CardsAction, HoldAction, InlinePlanViewMode, MachineRunAction,
+    ApprovalField, CardRouting, CardsAction, HoldAction, InlinePlanViewMode, MachineRunAction,
     McpCardAction, McpEditing, PermissionTier, ResultsAction, SidePlanView, TerminalCardAction, VaultCardAction,
     WorkerPairCardAction, WorkspaceRepoCardAction,
 };

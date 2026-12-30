@@ -308,11 +308,17 @@ export interface OrchTaskMessage {
   created_at: string;
 }
 
+export interface RoutingPick {
+  preset?: string | null;
+  slot?: RoutingSlot | null;
+}
+
 export interface OrchDecisionOption {
   id: string;
   label: string;
   description: string | null;
   recommended: boolean;
+  routing?: RoutingPick | null;
 }
 
 export interface OrchDecisionQuestion {

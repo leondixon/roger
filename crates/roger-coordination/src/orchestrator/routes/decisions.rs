@@ -1,5 +1,5 @@
 use super::err_resp;
-use super::super::decisions::{dismiss_decision, resolve_decision_with_attachments};
+use super::super::decisions::{dismiss_decision, resolve_card};
 use super::super::plan_explainer;
 use super::super::store;
 use super::super::subthreads;
@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use roger_protocol::RoutingPick;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -30,6 +31,8 @@ pub(super) struct ResolveDecisionBody {
     pub model: Option<String>,
     #[serde(default)]
     pub agent_id: Option<String>,
+    #[serde(default)]
+    pub routing: Option<RoutingPick>,
 }
 
 
@@ -52,7 +55,7 @@ pub(super) async fn api_resolve_decision(
     Json(body): Json<ResolveDecisionBody>,
 ) -> Response {
     let resume = body.resume.unwrap_or(true);
-    match resolve_decision_with_attachments(
+    match resolve_card(
         &state,
         &id,
         &body.answer,
@@ -62,11 +65,19 @@ pub(super) async fn api_resolve_decision(
         body.attachments,
         body.model.as_deref(),
         body.agent_id.as_deref(),
+        body.routing.as_ref(),
     )
     .await
     {
         Ok(decision) => Json(decision).into_response(),
-        Err((status, msg)) => err_resp(status, msg),
+        Err(refusal) => match refusal.code {
+            Some(code) => (
+                refusal.status,
+                Json(json!({ "error": refusal.message, "code": code })),
+            )
+                .into_response(),
+            None => err_resp(refusal.status, refusal.message),
+        },
     }
 }
 

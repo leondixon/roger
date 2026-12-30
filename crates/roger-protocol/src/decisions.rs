@@ -1,5 +1,5 @@
 use crate::common::default_true;
-use crate::{Attachment, OrchArtifact, ToolCallRecord};
+use crate::{Attachment, OrchArtifact, RoutingPick, ToolCallRecord};
 use serde::{Deserialize, Serialize};
 
 fn default_decision_kind() -> String {
@@ -27,6 +27,8 @@ pub struct OrchDecisionOption {
     pub recommended: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<RoutingPick>,
 }
 
 impl OrchDecisionOption {
@@ -213,10 +215,37 @@ pub struct OrchDecision {
     pub resolved_at: Option<String>,
 }
 
+pub const LOOP_STOP_DECISION_PREFIX: &str = "Loop stopped";
+pub const MACHINE_ROUTING_WORK_KEY_PREFIX: &str = "machine-routing-stack/";
+pub const FALLBACK_NODE_OPTION_PREFIX: &str = "fallback_node:";
+pub const WAIT_FOR_NODE_OPTION_ID: &str = "wait_for_node";
+pub const EVOLUTION_WORK_KEY_PREFIX: &str = "work-type-evolve/";
+
 impl OrchDecision {
     /// why: raised by syncing and not by the thread's agent, so it is open whatever the thread is doing.
     pub fn is_version_choice(&self) -> bool {
         self.kind == "versions"
+    }
+
+    pub fn is_loop_stop(&self) -> bool {
+        let offers = |id: &str| self.options.iter().any(|option| option.id == id);
+        self.title.starts_with(LOOP_STOP_DECISION_PREFIX)
+            || (offers("extend_5") && offers("retry_once") && offers("finish"))
+    }
+
+    pub fn picks_machine(&self, work_key: Option<&str>) -> bool {
+        work_key.is_some_and(|key| key.starts_with(MACHINE_ROUTING_WORK_KEY_PREFIX))
+            || self.options.iter().any(|option| {
+                option.id.starts_with(FALLBACK_NODE_OPTION_PREFIX)
+                    || option.id == WAIT_FOR_NODE_OPTION_ID
+            })
+    }
+
+    pub fn takes_routing(&self, work_key: Option<&str>) -> bool {
+        matches!(self.kind.as_str(), "decision" | "plan")
+            && !self.is_loop_stop()
+            && !self.picks_machine(work_key)
+            && !work_key.is_some_and(|key| key.starts_with(EVOLUTION_WORK_KEY_PREFIX))
     }
 }
 
@@ -452,6 +481,8 @@ pub struct ResolveDecisionBody {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<RoutingPick>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

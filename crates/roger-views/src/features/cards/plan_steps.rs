@@ -2,7 +2,6 @@ use super::artifacts::build_plan_artifact_stage;
 use super::catch_up::catch_up_block_padded;
 use super::decision::decision_option_list_with;
 use super::note::make_selectable;
-use super::plan::plan_build_model_row;
 use super::plan_document::render_inline_diff_blocks;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -998,10 +997,6 @@ pub(super) fn build_plan_step_approve(
         decision.and_then(|dec| build_plan_artifact_stage(ctx, dec, &card.task_id, false))
     {
         body = body.child(artifacts);
-    }
-
-    if let Some(row) = decision.and_then(|dec| plan_build_model_row(ctx, dec, true)) {
-        body = body.child(row);
     }
 
     body

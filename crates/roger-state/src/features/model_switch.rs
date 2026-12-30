@@ -9,7 +9,7 @@ use crate::{AppState, BackendEffect};
 use roger_core::{AnchorTo, UiCommand};
 use roger_protocol::{
     is_model_pinned, ModelChange, ModelSwitchWhen, OrchTask, OrchTaskStatus, RoutingSlot,
-    SetupEngineState, SwitchTaskModelBody, SwitchTaskModelResponse, TaskCommand,
+    SetupEngineState, SwitchTaskModelBody, SwitchTaskModelResponse, TaskCommand, TierChoice,
 };
 
 pub const MODEL_MENU: &str = "inspector-model-menu";
@@ -53,6 +53,13 @@ fn same_choice(a: &str, b: &str) -> bool {
         (agent_key(agent), model.trim().to_ascii_lowercase())
     };
     parts(a) == parts(b)
+}
+
+pub(crate) fn same_model(a: &TierChoice, b: &TierChoice) -> bool {
+    same_choice(
+        &choice_value(&a.agent, &a.model),
+        &choice_value(&b.agent, &b.model),
+    )
 }
 
 fn task_agent(task: &OrchTask) -> String {
@@ -110,7 +117,7 @@ impl AppState {
         }
     }
 
-    fn model_blocked(&self, task: &OrchTask, agent: &str) -> Option<String> {
+    pub(crate) fn model_blocked(&self, task: &OrchTask, agent: &str) -> Option<String> {
         let key = agent_key(agent);
         let engine = self
             .features

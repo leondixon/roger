@@ -1,7 +1,9 @@
+use super::bus::{infer_slot_for_task, resolve_model_for_slot};
 use super::fallback::{self, FallbackEngine, TierChoices};
+use super::types::OrchTask;
 use crate::db::Database;
 use crate::models::{AppSettings, ModelPreset, TierModelChoice};
-use roger_protocol::{builtin_preset_binding, RoutingSlot};
+use roger_protocol::{builtin_preset_binding, RoutingPick, RoutingSlot};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -226,6 +228,50 @@ pub fn find_preset_by_id_or_name<'a>(
     presets
         .iter()
         .find(|preset| preset.name.trim().eq_ignore_ascii_case(trimmed))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPick {
+    pub agent_id: String,
+    pub model: String,
+    pub slot: RoutingSlot,
+}
+
+pub fn resolve_pick(
+    db: &Database,
+    task: &OrchTask,
+    pick: &RoutingPick,
+) -> Result<ResolvedPick, String> {
+    let slot = pick
+        .slot
+        .or_else(|| infer_slot_for_task(db, &task.model, task.routing_slot))
+        .unwrap_or_default();
+    if !slot.is_worker_slot() {
+        return Err(format!("A thread can't run at difficulty '{}'", slot.as_str()));
+    }
+    let Some(query) = pick.preset.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
+        let (agent_id, model) = resolve_model_for_slot(db, slot);
+        return Ok(ResolvedPick { agent_id, model, slot });
+    };
+    let mut presets = all_presets(db, &db.get_settings()?);
+    for builtin in builtin_presets(&[]) {
+        if !presets.iter().any(|known| known.id == builtin.id) {
+            presets.push(builtin);
+        }
+    }
+    let Some(preset) = find_preset_by_id_or_name(&presets, query) else {
+        let names: Vec<&str> = presets.iter().map(|p| p.name.as_str()).collect();
+        return Err(format!(
+            "Unknown preset '{query}'. Use one of: {}",
+            names.join(", ")
+        ));
+    };
+    let choice = preset.choices.get(slot);
+    Ok(ResolvedPick {
+        agent_id: choice.agent.clone(),
+        model: choice.model.clone(),
+        slot,
+    })
 }
 
 pub fn is_builtin_preset_name(presets: &[ResolvedPreset], name: &str) -> bool {

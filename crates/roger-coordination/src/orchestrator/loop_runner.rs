@@ -27,7 +27,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
-pub const LOOP_STOP_DECISION_PREFIX: &str = "Loop stopped";
+pub use roger_protocol::LOOP_STOP_DECISION_PREFIX;
 const MAX_OUTPUT_TAIL_BYTES: usize = 4096;
 const MAX_CAPTURE_BYTES: usize = 128 * 1024;
 const FINGERPRINT_TAIL_LINES: usize = 40;
@@ -50,13 +50,7 @@ enum StopDecisionChoice {
 }
 
 pub fn is_loop_stop_decision(decision: &OrchDecision) -> bool {
-    if decision.title.starts_with(LOOP_STOP_DECISION_PREFIX) {
-        return true;
-    }
-    let has_extend = decision.options.iter().any(|o| o.id == "extend_5");
-    let has_retry = decision.options.iter().any(|o| o.id == "retry_once");
-    let has_finish = decision.options.iter().any(|o| o.id == "finish");
-    has_extend && has_retry && has_finish
+    decision.is_loop_stop()
 }
 
 pub fn worker_context_section(task: &OrchTask) -> Option<String> {
@@ -927,6 +921,7 @@ async fn surface_loop_stop_decision(
             description: Some("Increase the loop cap by 5 and continue fixing.".to_string()),
             recommended: !prefer_retry_once,
             terminal_command: None,
+            routing: None,
         },
         OrchDecisionOption {
             id: "retry_once".to_string(),
@@ -934,6 +929,7 @@ async fn surface_loop_stop_decision(
             description: Some("Run one more iteration with the latest failure output.".to_string()),
             recommended: prefer_retry_once,
             terminal_command: None,
+            routing: None,
         },
         OrchDecisionOption {
             id: "finish".to_string(),
@@ -943,6 +939,7 @@ async fn surface_loop_stop_decision(
             ),
             recommended: false,
             terminal_command: None,
+            routing: None,
         },
     ];
     let title = stop_reason_title(config, &loop_state, reason);

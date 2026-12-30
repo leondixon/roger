@@ -80,6 +80,7 @@ fn plan_decisions_migrate_legacy_table_and_persist_questions() {
                             description: Some("Fast path".into()),
                             recommended: true,
                             terminal_command: None,
+                            routing: None,
                         },
                         OrchDecisionOption {
                             id: "no".into(),
@@ -87,6 +88,7 @@ fn plan_decisions_migrate_legacy_table_and_persist_questions() {
                             description: None,
                             recommended: false,
                             terminal_command: None,
+                            routing: None,
                         },
                     ],
                     allow_custom: true,
@@ -483,6 +485,7 @@ fn decision_chat_session_id_and_context_block() {
                     description: Some("Attach to existing topic.".into()),
                     recommended: true,
                     terminal_command: None,
+                    routing: None,
                 },
                 OrchDecisionOption {
                     id: "skip".into(),
@@ -490,6 +493,7 @@ fn decision_chat_session_id_and_context_block() {
                     description: None,
                     recommended: false,
                     terminal_command: None,
+                    routing: None,
                 },
             ],
             allow_custom: true,

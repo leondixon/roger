@@ -705,6 +705,7 @@ pub fn present_card(
                 description: verdict.and_then(|o| o.description.clone()),
                 recommended: verdict.is_some_and(|o| o.recommended),
                 terminal_command: None,
+                routing: None,
             }
         })
         .collect();
@@ -1392,7 +1393,7 @@ pub async fn close_open_subthreads_for_transition(
     .await
 }
 
-async fn dismiss(state: &AppState, decision: &OrchDecision) -> Result<(), String> {
+pub(super) async fn dismiss(state: &AppState, decision: &OrchDecision) -> Result<(), String> {
     super::decision_chat::evict_decision_chat_sessions(state, &decision.id).await;
     super::plan_replies::close_open_replies(state, &decision.id).await?;
     let Some(dismissed) = store::resolve_decision(&state.db, &decision.id, "dismissed", None)?
