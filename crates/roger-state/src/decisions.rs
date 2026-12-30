@@ -402,14 +402,17 @@ impl AppState {
                     .is_none_or(|project| project.default_use_worktree);
                 has_project && !has_worktree && default_wt
             });
+        let routed = body.routing.as_ref().and_then(|pick| {
+            let task = self.task_by_id(&decision.task_id)?;
+            Some(self.routed_model_label(task, pick))
+        });
+        let build_name = body.model.as_deref().map(|model| {
+            let models = self.features.settings.models.as_ref();
+            crate::logic::threads::build_copy::describe_build(model, models).name
+        });
         let notice = match (is_plan_decision(&decision), approve) {
             (true, true) => {
-                if let Some(model) = body.model.as_deref() {
-                    let name = crate::logic::threads::build_copy::describe_build(
-                        model,
-                        self.features.settings.models.as_ref(),
-                    )
-                    .name;
+                if let Some(name) = build_name.or_else(|| routed.clone()) {
                     if will_promote_worktree {
                         format!("Plan approved — promoting worktree & building with {name}")
                     } else {
@@ -422,6 +425,9 @@ impl AppState {
                 }
             }
             (true, false) => "Revision requested — updating plan read-only".to_string(),
+            (false, _) if routed.is_some() => {
+                format!("Decision sent — continuing on {}", routed.unwrap_or_default())
+            }
             (false, _) if body.option_id.is_some() => format!("Decision sent: {headline}"),
             (false, _) => "Decision sent".to_string(),
         };
@@ -609,7 +615,7 @@ impl AppState {
         to.answers = carried.answers;
         to.sent_notes = carried.sent_notes;
         to.sent_files = carried.sent_files;
-        to.use_build_model = draft.use_build_model;
+        to.routing = draft.routing;
         let extras = &mut self.features.composer.extras;
         if let Some(files) = extras.remove(&decision_draft_key(&previous.id)) {
             extras.insert(decision_draft_key(&next.id), files);

@@ -1,4 +1,4 @@
-use roger_protocol::{AfterInstall, SlackChannel, TerminalTarget, ToolId};
+use roger_protocol::{AfterInstall, RoutingPick, SlackChannel, TerminalTarget, ToolId};
 use serde::{Deserialize, Serialize};
 
 mod hold;
@@ -32,6 +32,12 @@ pub enum InlinePlanViewMode {
     Diff,
     Clean,
     Base,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CardRouting {
+    KeepCurrent,
+    Pick(RoutingPick),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -191,9 +197,9 @@ pub enum CardsAction {
         action: VaultCardAction,
     },
     UpdatePlan(String),
-    SetBuildModel {
+    SetRouting {
         decision_id: String,
-        enabled: bool,
+        routing: Option<CardRouting>,
     },
     OpenPlanReply {
         decision_id: String,

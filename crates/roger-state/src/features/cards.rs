@@ -6,6 +6,7 @@ pub mod machine_run;
 pub mod mcp;
 pub mod reply;
 pub mod results;
+pub mod routing;
 mod plan;
 pub mod plan_document;
 pub mod plan_edit;
@@ -26,32 +27,25 @@ use crate::features::composer::UploadState;
 use crate::fields::plan_reply_field;
 use crate::approvals::ApprovalRule;
 use crate::decisions::PlanStage;
-use crate::logic::integrations::models::{
-    format_task_model_label, is_antigravity_detected, is_claude_detected,
-};
-use crate::logic::integrations::provider_limits::{active_limit_reason, uses_limited_provider};
 use crate::logic::plan::plan_card::{
-    build_initial_plan_answers, can_offer_build_model, format_plan_submission,
-    is_plan_decision, is_question_step_valid, plan_questions, resolve_approval_build_model,
-    BuildModelChoice, PlanAction, PlanAnswer, PlanAnswers, PlanSubmission,
-    DEFAULT_STAGE2_BUILD_AGENT, DEFAULT_STAGE2_BUILD_MODEL, DEFAULT_USE_BUILD_MODEL,
+    build_initial_plan_answers, format_plan_submission, is_plan_decision,
+    is_question_step_valid, plan_questions, PlanAction, PlanAnswer, PlanAnswers, PlanSubmission,
     PLAN_OTHER_OPTION_ID,
 };
 use crate::logic::plan::plan_replies::{
     create_plan_draft, merge_plan_reply, unsent_decision_notes, PlanDraft,
 };
-use crate::logic::threads::build_copy::describe_build;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
 use crate::logic::integrations::hold_request::HoldRequest;
 use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{
-    CanvasMode, CardsAction, HoldAction, InlinePlanViewMode, MachineRunAction, PermissionTier,
+    CanvasMode, CardRouting, CardsAction, HoldAction, InlinePlanViewMode, MachineRunAction, PermissionTier,
     ResultsAction, SidePlanView, UiAction,
 };
 use roger_protocol::{
     Attachment, MachineRunPhase, OrchDecision, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
-    PermissionRequestEvent, PlanCommand, PlanReplyMessageBody, ResolveDecisionBody, TierChoice,
+    PermissionRequestEvent, PlanCommand, PlanReplyMessageBody, ResolveDecisionBody,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -63,20 +57,10 @@ pub struct DecisionDraft {
     pub note: String,
     /// why: a decision without questions keeps its answer under its own id.
     pub answers: PlanAnswers,
-    pub use_build_model: Option<bool>,
+    pub routing: Option<CardRouting>,
     pub quotes: Vec<OrchPlanQuote>,
     pub sent_notes: HashMap<String, String>,
     pub sent_files: HashMap<String, Vec<String>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanBuildModelOffer {
-    pub agent: String,
-    pub model: String,
-    pub name: String,
-    pub title: String,
-    pub description: String,
-    pub checked: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -187,6 +171,9 @@ impl AppState {
                     }
                 }
                 let picking_other = option_id.is_none();
+                if self.option_offers_routing(&decision_id, option_id.as_deref()) {
+                    self.draft_mut(&decision_id).routing = None;
+                }
                 self.answer_mut(&decision_id, question_id.clone()).option_id =
                     option_id.unwrap_or_else(|| PLAN_OTHER_OPTION_ID.to_string());
                 if picking_other {
@@ -278,10 +265,10 @@ impl AppState {
                 return self.apply_vault_card(&card_id, action)
             }
             CardsAction::UpdatePlan(decision_id) => return self.update_plan(&decision_id),
-            CardsAction::SetBuildModel {
+            CardsAction::SetRouting {
                 decision_id,
-                enabled,
-            } => self.draft_mut(&decision_id).use_build_model = Some(enabled),
+                routing,
+            } => self.draft_mut(&decision_id).routing = routing,
             CardsAction::OpenPlanReply {
                 decision_id,
                 reply_id,
@@ -632,115 +619,6 @@ impl AppState {
         })
     }
 
-    pub fn use_plan_build_model(&self, decision_id: &str) -> bool {
-        self.decision_draft(decision_id)
-            .and_then(|draft| draft.use_build_model)
-            .unwrap_or(DEFAULT_USE_BUILD_MODEL)
-    }
-
-    pub fn plan_build_model_offer(&self, decision: &OrchDecision) -> Option<PlanBuildModelOffer> {
-        let is_plan = is_plan_decision(decision);
-        if !is_plan {
-            return None;
-        }
-        let task = self.task_by_id(&decision.task_id);
-        let limits = self.features.settings.provider_limits.as_ref();
-        let fallback_build = limits
-            .filter(|limits| limits.active_profile != "all")
-            .map(|limits| &limits.effective.medium);
-        let settings = self.settings.as_ref();
-        let build_agent = fallback_build
-            .map(|choice| choice.agent.trim())
-            .filter(|agent| !agent.is_empty())
-            .or_else(|| {
-                settings
-                    .map(|s| s.orchestration_medium_agent.trim())
-                    .filter(|agent| !agent.is_empty())
-            })
-            .unwrap_or(DEFAULT_STAGE2_BUILD_AGENT);
-        let build_model = fallback_build
-            .map(|choice| choice.model.trim())
-            .filter(|model| !model.is_empty())
-            .or_else(|| {
-                settings
-                    .map(|s| s.orchestration_medium_model.trim())
-                    .filter(|model| !model.is_empty())
-            })
-            .unwrap_or(DEFAULT_STAGE2_BUILD_MODEL);
-        let models = self.features.settings.models.as_ref();
-        let integrations = self.features.settings.integrations.as_ref();
-        let antigravity_ok = is_antigravity_detected(models, &self.agents, integrations);
-        let claude_ok = is_claude_detected(models, &self.agents, integrations);
-        let choice = BuildModelChoice {
-            is_plan,
-            current_model: task.map_or("", |t| t.model.as_str()),
-            current_agent_id: task.map_or("", |t| t.agent_id.as_str()),
-            target_model: Some(build_model),
-            target_agent_id: Some(build_agent),
-        };
-        if !can_offer_build_model(choice, antigravity_ok, claude_ok) {
-            return None;
-        }
-        let checked = self.use_plan_build_model(&decision.id);
-        let build = describe_build(build_model, models);
-        let limit_reason = limits.and_then(active_limit_reason);
-        let task_on_limited_provider = limits
-            .zip(task)
-            .is_some_and(|(limits, task)| uses_limited_provider(limits, task));
-        let task_model_label = task
-            .filter(|t| !t.model.trim().is_empty())
-            .map(|t| format_task_model_label(&t.model, models))
-            .unwrap_or_default();
-        let description = if checked {
-            if let Some(reason) = limit_reason {
-                format!(
-                    "{reason}, so this uses your fallback models. {}",
-                    build.card_description
-                )
-            } else {
-                build.card_description
-            }
-        } else if let Some(reason) = limit_reason.filter(|_| task_on_limited_provider) {
-            format!("{reason}, so Roger still moves this build to a fallback model.")
-        } else {
-            let kept = if task_model_label.is_empty() {
-                "current model"
-            } else {
-                task_model_label.as_str()
-            };
-            format!(
-                "Keeps {kept} for this build instead of switching to {}.",
-                build.name
-            )
-        };
-        Some(PlanBuildModelOffer {
-            agent: build_agent.to_string(),
-            model: build_model.to_string(),
-            name: build.name,
-            title: build.card_title,
-            description,
-            checked,
-        })
-    }
-
-    pub fn default_plan_build_model(&self, decision: &OrchDecision) -> Option<TierChoice> {
-        let offer = self.plan_build_model_offer(decision)?;
-        let task = self.task_by_id(&decision.task_id);
-        let choice = BuildModelChoice {
-            is_plan: true,
-            current_model: task.map_or("", |t| t.model.as_str()),
-            current_agent_id: task.map_or("", |t| t.agent_id.as_str()),
-            target_model: Some(&offer.model),
-            target_agent_id: Some(&offer.agent),
-        };
-        let model =
-            resolve_approval_build_model(choice, PlanAction::Approve, offer.checked)?.to_string();
-        Some(TierChoice {
-            agent: offer.agent,
-            model,
-        })
-    }
-
     pub(crate) fn decision_answer(
         &self,
         decision: &OrchDecision,
@@ -839,10 +717,9 @@ impl AppState {
                 (false, false) => format!("{lead}\n\nAdditional guidance:\n{note}"),
             }
         };
-        let build_model = if is_plan && action == PlanAction::Approve {
-            self.default_plan_build_model(decision)
-        } else {
-            None
+        let (build_model, routing) = match self.card_routing(decision) {
+            Some(offer) if action == PlanAction::Approve => offer.sent(),
+            _ => (None, None),
         };
         let mut seen = HashSet::new();
         let mut attachments = Vec::new();
@@ -886,7 +763,7 @@ impl AppState {
             attachments,
             model: build_model.as_ref().map(|choice| choice.model.clone()),
             agent_id: build_model.map(|choice| choice.agent),
-            routing: None,
+            routing,
         })
     }
 
