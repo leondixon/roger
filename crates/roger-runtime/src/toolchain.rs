@@ -358,7 +358,10 @@ fn run_recipe(tool: ToolId) -> Result<(), String> {
     }
 }
 
-#[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
+#[cfg_attr(
+    any(test, feature = "test-support"),
+    expect(dead_code, reason = "tests run stand-in installers instead")
+)]
 mod recipes {
     use super::*;
 

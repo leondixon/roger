@@ -369,7 +369,8 @@ fn worker_settings_list_missing_tools_and_install_them_in_the_terminal_section()
         &mut app,
         json!([
             { "op": "assert_node", "test_id": "worker-missing-tools-mini" },
-            { "op": "assert_node", "test_id": "worker-mini-cargo-nextest-install" }
+            { "op": "assert_node", "test_id": "worker-mini-cargo-nextest-install" },
+            { "op": "scroll", "test_id": "hub-status", "dy": 1700.0 }
         ]),
     );
     shot(&mut app, "settings");
