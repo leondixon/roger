@@ -9,6 +9,7 @@ use super::cli::{
 use super::usage::{parse_claude_rate_limit_info, record_claude_usage};
 use crate::build_team::lead_model;
 use crate::provider_limits;
+use roger_backend_models::worker_types::AgentProblemKind;
 use roger_backend_models::models::{
     AppSettings, IntegrationCheck, ProviderModelOption, ProviderModelsGroup,
 };
@@ -109,7 +110,7 @@ pub async fn claude_auth_status(bin: &Path) -> Result<Value, String> {
 }
 
 pub async fn check_claude_code(settings: &AppSettings) -> IntegrationCheck {
-    let unavailable = |detail: String, binary_path: Option<String>| IntegrationCheck {
+    let unavailable = |problem: AgentProblemKind, detail: String, binary_path: Option<String>| IntegrationCheck {
         id: "claude_code".to_string(),
         name: "Claude Code".to_string(),
         available: false,
@@ -117,10 +118,12 @@ pub async fn check_claude_code(settings: &AppSettings) -> IntegrationCheck {
         version: None,
         detail,
         binary_path,
+        problem: Some(problem),
     };
 
     let Some(bin) = resolve_claude_cli(settings) else {
         return unavailable(
+            AgentProblemKind::NotInstalled,
             "Claude Code CLI (`claude`) not found. Install it and run `claude auth login` to use your Claude subscription.".to_string(),
             None,
         );
@@ -131,6 +134,7 @@ pub async fn check_claude_code(settings: &AppSettings) -> IntegrationCheck {
         Ok(v) => v,
         Err(e) => {
             return unavailable(
+                AgentProblemKind::FailedToRun,
                 format!("Found `claude` at {} but it failed to run: {e}", bin.display()),
                 Some(bin_str),
             )
@@ -139,6 +143,7 @@ pub async fn check_claude_code(settings: &AppSettings) -> IntegrationCheck {
 
     if resolve_claude_acp_command().is_none() {
         return unavailable(
+            AgentProblemKind::NodeMissing,
             "Claude Code needs Node.js to run: neither `npx` nor `bunx` was found.".to_string(),
             Some(bin_str),
         );
@@ -146,10 +151,11 @@ pub async fn check_claude_code(settings: &AppSettings) -> IntegrationCheck {
 
     let status = match claude_auth_status(&bin).await {
         Ok(s) => s,
-        Err(e) => return unavailable(e, Some(bin_str)),
+        Err(e) => return unavailable(AgentProblemKind::FailedToRun, e, Some(bin_str)),
     };
     if !status.get("loggedIn").and_then(Value::as_bool).unwrap_or(false) {
         return unavailable(
+            AgentProblemKind::SignedOut,
             "Claude Code is not signed in. Run `claude auth login` with your Claude subscription account.".to_string(),
             Some(bin_str),
         );
@@ -173,6 +179,7 @@ pub async fn check_claude_code(settings: &AppSettings) -> IntegrationCheck {
         version: Some(version),
         detail,
         binary_path: Some(bin_str),
+        problem: None,
     }
 }
 
@@ -898,3 +905,47 @@ pub async fn stream_claude_code(
     .await
 }
 
+#[cfg(all(test, unix))]
+#[expect(clippy::unwrap_used, reason = "test setup")]
+mod problem_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    async fn problem_of(script: Option<&str>) -> Option<AgentProblemKind> {
+        let dir = std::env::temp_dir().join(format!("roger_claude_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("claude-under-test");
+        if let Some(body) = script {
+            std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let settings = AppSettings {
+            claude_cli_path: bin.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let check = check_claude_code(&settings).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        check.problem
+    }
+
+    #[tokio::test]
+    async fn each_way_claude_can_be_unavailable_is_told_apart() {
+        assert_eq!(problem_of(None).await, Some(AgentProblemKind::NotInstalled));
+        assert_eq!(
+            problem_of(Some("exit 1")).await,
+            Some(AgentProblemKind::FailedToRun)
+        );
+        let status = |logged_in: bool| {
+            format!("[ \"$1\" = --version ] && echo 1.0.0 || echo '{{\"loggedIn\":{logged_in}}}'")
+        };
+        let without_node = resolve_claude_acp_command().is_none();
+        let expect = |kind| Some(if without_node { AgentProblemKind::NodeMissing } else { kind });
+        assert_eq!(
+            problem_of(Some(&status(false))).await,
+            expect(AgentProblemKind::SignedOut)
+        );
+        if !without_node {
+            assert_eq!(problem_of(Some(&status(true))).await, None);
+        }
+    }
+}

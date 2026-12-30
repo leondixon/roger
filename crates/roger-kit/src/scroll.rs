@@ -91,6 +91,8 @@ pub struct ScrollState {
     pin_key: Option<String>,
     #[serde(default)]
     scope_key: Option<String>,
+    #[serde(default)]
+    left_at: HashMap<String, Point>,
     glide: Option<Point>,
     #[serde(skip)]
     followed: Option<String>,
@@ -111,6 +113,7 @@ impl Default for ScrollState {
             sticks: false,
             pin_key: None,
             scope_key: None,
+            left_at: HashMap::new(),
             glide: None,
             followed: None,
             reveal: 0.0,
@@ -225,6 +228,13 @@ impl ScrollState {
         }
     }
 
+    pub(crate) fn start_at(&mut self, y: f32) -> bool {
+        let to = self.clamp(Point::new(self.offset.x, y));
+        let moved = to != self.offset;
+        self.offset = to;
+        moved
+    }
+
     pub(crate) fn follow_target(&self) -> Option<&str> {
         self.followed.as_deref()
     }
@@ -303,8 +313,10 @@ impl ScrollState {
             self.pinned = true;
         }
         if self.scope_key != region.scope_key {
-            self.scope_key = region.scope_key.clone();
-            self.glide = None;
+            let left_at = self.glide.take().unwrap_or(self.offset);
+            if let Some(left) = std::mem::replace(&mut self.scope_key, region.scope_key.clone()) {
+                self.left_at.insert(left, left_at);
+            }
             self.reveal = 0.0;
             self.followed = None;
             self.rows = RowHeights::default();
@@ -473,6 +485,7 @@ pub fn scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) -> Eleme
             pinned: false,
             pin_key: None,
             scope_key: None,
+            start_at: None,
             follow: None,
             follow_smooth: false,
             measure_height: false,
@@ -525,6 +538,29 @@ pub fn scroll_scope(mut area: Element, ui: &Interaction, scope_key: impl Into<St
         spec.thumb = roger_core::Color::TRANSPARENT;
     }
     spec.scope_key = Some(key);
+    area
+}
+
+/// why: a scope seen before reopens where it was left; `start_at` places only a new one.
+pub fn scroll_memory(
+    area: Element,
+    ui: &Interaction,
+    scope_key: impl Into<String>,
+    start_at: Option<&str>,
+) -> Element {
+    let key = scope_key.into();
+    let id = area.test_id.clone().unwrap_or_default();
+    let state = ui.scroll.get(&id);
+    let changed = state.is_some_and(|s| s.scope_key.as_ref() != Some(&key));
+    let left_at = state.and_then(|s| s.left_at.get(&key)).copied();
+    let mut area = scroll_scope(area, ui, key);
+    if changed {
+        let spec = spec_mut(&mut area);
+        match left_at {
+            Some(offset) => spec.offset = offset,
+            None => spec.start_at = start_at.map(str::to_string),
+        }
+    }
     area
 }
 

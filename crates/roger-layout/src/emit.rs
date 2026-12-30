@@ -429,6 +429,7 @@ fn walk_and_emit<'a>(
             thumb_h: None,
             pin_key: spec.pin_key.clone(),
             scope_key: spec.scope_key.clone(),
+            start_at: spec.start_at.clone(),
             follow: spec.follow.clone(),
             follow_smooth: spec.follow_smooth,
             natural_height,
