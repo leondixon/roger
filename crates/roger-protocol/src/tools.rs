@@ -88,6 +88,21 @@ pub struct ToolInstall {
 }
 
 impl ToolInstall {
+    pub fn plan(tool: ToolId, req: &InstallToolReq) -> Self {
+        let retries_agent = matches!(req.then, Some(AfterInstall::RetryThread { .. }));
+        // why: Claude Code runs on Node.js, so a thread needs both before it can start.
+        let needs_both = retries_agent && matches!(tool, ToolId::Node | ToolId::ClaudeCode);
+        let tools = if needs_both && !req.sign_in_only {
+            vec![ToolId::Node, ToolId::ClaudeCode]
+        } else {
+            vec![tool]
+        };
+        Self {
+            sign_in: tools.iter().any(|tool| tool.can_sign_in()),
+            tools,
+        }
+    }
+
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["tools".to_string(), "install".to_string()];
         args.extend(self.tools.iter().map(|tool| tool.slug().to_string()));

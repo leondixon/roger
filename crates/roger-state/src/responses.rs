@@ -817,7 +817,8 @@ impl AppState {
                     TerminalCardOrigin::Agent => self.select_terminal_card(&card_id),
                 }
             }
-            RunReply::InstallMachineTool(card) | RunReply::RenameTerminalCard(card) => self.receive_terminal_card(*card),
+            RunReply::InstallMachineTool(card) => self.tool_install_opened(*card),
+            RunReply::RenameTerminalCard(card) => self.receive_terminal_card(*card),
             RunReply::StartTerminalCard(card) | RunReply::EndTerminalCard(card) => {
                 self.terminal_card_replied(*card);
             }

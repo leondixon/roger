@@ -10,6 +10,7 @@ use crate::state::AuthContext;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use roger_protocol::{ActionState, TerminalBufferResponse, TerminalCard, ToolId};
 use serde_json::{json, Value};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -38,22 +39,27 @@ impl Bench {
             .find(|path| path.is_file())
             .unwrap();
         let dir = tools.path().display().to_string();
-        tools.script(
-            "cargo",
-            &format!(
-                "[ -f '{dir}/no-rust' ] && exit 127\n\
+        let shims = f.tmp.join("shims");
+        std::fs::create_dir_all(&shims).unwrap();
+        let shim = shims.join("cargo");
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\n[ -f '{dir}/no-rust' ] && exit 127\n\
                  [ \"$1\" = nextest ] || exec '{}' \"$@\"\n\
                  [ -f '{dir}/cargo-nextest' ] || {{ echo 'error: no such command: `nextest`' >&2; exit 101; }}\n\
                  exit 0",
                 real.display()
             ),
-        );
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
         for tool in ["git", "node", "claude-code", "github-cli", "rust"] {
             tools.script(tool, "echo 1.0");
         }
         std::env::set_var("SHELL", "/bin/sh");
         let path = std::env::var_os("PATH").unwrap();
-        let dirs = std::iter::once(tools.path().to_path_buf()).chain(std::env::split_paths(&path));
+        let dirs = std::iter::once(shims).chain(std::env::split_paths(&path));
         std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
         Self {
             tools,

@@ -60,6 +60,9 @@ pub fn terminal_card_session_id(card: &TerminalCard) -> Option<&str> {
         {
             Some(terminal_id.as_str())
         }
+        TerminalCardStatus::Ended { .. } if card.action.is_some() => {
+            card.action_terminal_id.as_deref()
+        }
         _ => None,
     }
 }
@@ -429,6 +432,11 @@ impl AppState {
         if let Some(index) = cards.iter().position(|card| card.id == deck_id) {
             self.selected_deck_index = index;
             self.features.cards.viewed_card = Some((deck_id, index));
+        } else if self
+            .terminal_card(card_id)
+            .is_some_and(|card| card.action.is_some())
+        {
+            self.show_action_terminal(card_id);
         }
     }
 

@@ -43,7 +43,7 @@ async fn start(
     let tool = ToolId::parse(slug).ok_or_else(|| {
         TerminalCardError::Invalid(format!("Roger doesn't know how to install '{slug}'."))
     })?;
-    let install = plan(tool, &req);
+    let install = ToolInstall::plan(tool, &req);
     let target = if machine == LOCAL_MACHINE {
         TerminalTarget::Local
     } else {
@@ -82,21 +82,6 @@ async fn start(
         .terminal_cards
         .run_install(state, target, source.as_ref(), action, size)
         .await
-}
-
-fn plan(tool: ToolId, req: &InstallToolReq) -> ToolInstall {
-    let retries_agent = matches!(req.then, Some(AfterInstall::RetryThread { .. }));
-    // why: Claude Code runs on Node.js, so a thread needs both before it can start.
-    let needs_both = retries_agent && matches!(tool, ToolId::Node | ToolId::ClaudeCode);
-    let tools = if needs_both && !req.sign_in_only {
-        vec![ToolId::Node, ToolId::ClaudeCode]
-    } else {
-        vec![tool]
-    };
-    ToolInstall {
-        sign_in: tools.iter().any(|tool| tool.can_sign_in()),
-        tools,
-    }
 }
 
 fn ensure_installs(view: &WorkerNodeView, install: &ToolInstall) -> Result<(), TerminalCardError> {

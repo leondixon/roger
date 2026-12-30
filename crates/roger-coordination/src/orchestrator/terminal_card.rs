@@ -2939,7 +2939,7 @@ mod tests {
         assert!(matches!(out, ToolOutput::Json(_)));
         let agent = fx.state.terminal_cards.list().pop().unwrap();
         assert_eq!(agent.origin, TerminalCardOrigin::Agent);
-        assert_eq!(agent.title, None);
+        assert_eq!(agent.title.as_deref(), Some("Sign in"));
 
         fx.state
             .terminal_cards
