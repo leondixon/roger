@@ -1097,6 +1097,8 @@ pub struct IntegrationCheck {
     pub version: Option<String>,
     pub detail: String,
     pub binary_path: Option<String>,
+    #[serde(skip)]
+    pub problem: Option<roger_protocol::AgentProblemKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

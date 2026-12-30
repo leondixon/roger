@@ -639,6 +639,14 @@ impl Interaction {
         for region in &f.scrolls {
             let state = self.scroll.entry(&region.id);
             again |= state.sync(region);
+            let start = region
+                .start_at
+                .as_deref()
+                .and_then(|id| frame.ui_tree.find_by_test_id(id))
+                .filter(|n| region.span.contains(n.id));
+            if let Some(node) = start {
+                again |= state.start_at(node.bounds.y - region.bounds.y + region.offset.y);
+            }
             match region.follow.as_deref() {
                 Some(child_id) if state.follow_target() != Some(child_id) => {
                     if let Some(node) = frame
