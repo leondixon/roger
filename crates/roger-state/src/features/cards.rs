@@ -13,6 +13,7 @@ mod settle;
 mod side_chats;
 pub mod terminal;
 pub mod ticket;
+pub mod tool_fix;
 pub mod vault;
 pub mod worker_pair;
 pub mod workspace_repo;
@@ -110,6 +111,8 @@ pub struct CardsState {
     pub machine_runs: machine_run::MachineRunCards,
     #[serde(skip)]
     pub terminal: terminal::TerminalCards,
+    #[serde(skip)]
+    pub(crate) panels: tool_fix::ActionPanels,
     #[serde(skip)]
     pub vault: vault::VaultCards,
     #[serde(skip)]
@@ -368,6 +371,14 @@ impl AppState {
             CardsAction::TerminalCard { card_id, action } => {
                 return self.apply_terminal_card(&card_id, action)
             }
+            CardsAction::InstallTool {
+                machine,
+                tool,
+                sign_in_only,
+                then,
+            } => return self.install_tool(machine, tool, sign_in_only, then),
+            CardsAction::ShowActionTerminal(card_id) => self.show_action_terminal(&card_id),
+            CardsAction::CloseActionPanel(deck_id) => self.close_action_panel(&deck_id),
             CardsAction::OpenTerminalForTarget(target) => {
                 return self.open_terminal_for_target(target)
             }
@@ -452,7 +463,14 @@ impl AppState {
                     .into(),
                 )
             }
-            DeckCardKind::Failed => Some(roger_core::DockAction::Resume(card.task_id).into()),
+            DeckCardKind::Failed => {
+                let offer = self
+                    .task_by_id(&card.task_id)
+                    .and_then(|task| self.failed_tool_offer(task));
+                offer
+                    .and_then(|offer| offer.primary_action())
+                    .or_else(|| Some(roger_core::DockAction::Resume(card.task_id).into()))
+            }
             DeckCardKind::Thread => {
                 let task = self.task_by_id(&card.task_id)?;
                 if crate::features::dock::can_resume(task, false) {

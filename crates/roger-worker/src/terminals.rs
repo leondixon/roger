@@ -7,13 +7,15 @@ use roger_mcp::vault::drops::{KEYS_DONE_ENV, KEY_FILE_ENV_PREFIX};
 use roger_runtime::terminal::{
     default_shell, pty_left_canonical_mode, resolve_cwd, run_pty_batch_reader, set_pty_size,
     spawn_login_shell, terminate_pid_tree, block_input, bracketed_paste_enabled, BlockInput,
-    PendingBlock, MAX_SCROLLBACK_BYTES, PROMPT_WAIT_LIMIT,
+    running_action_state, spawn_action, watch_action, ActionProgram, PendingBlock,
+    MAX_SCROLLBACK_BYTES, PROMPT_WAIT_LIMIT,
 };
 use axum::extract::ws::{Message, WebSocket};
 use axum::http::StatusCode;
 use futures_util::StreamExt;
 use roger_protocol::{
-    delivery_for, validate_block, BlockDelivery, TerminalEndReason, MAX_TERMINALS_PER_MACHINE,
+    delivery_for, validate_block, ActionState, BlockDelivery, TerminalEndReason, ToolId,
+    MAX_TERMINALS_PER_MACHINE,
 };
 use std::collections::HashMap;
 use std::fs::File;
@@ -81,6 +83,7 @@ impl WorkerTerminalError {
 
 enum TerminalStreamEvent {
     Output(Vec<u8>),
+    Action(ActionState),
     Exit {
         exit_code: Option<i32>,
         reason: TerminalEndReason,
@@ -100,9 +103,20 @@ struct WorkerTerminalSession {
     detached_since: Option<Instant>,
     attachment_gen: u64,
     live_tx: Option<(u64, mpsc::UnboundedSender<TerminalStreamEvent>)>,
+    action: Option<ActionState>,
 }
 
 impl WorkerTerminalSession {
+    fn set_action(&mut self, state: ActionState) {
+        if self.action == Some(state) {
+            return;
+        }
+        self.action = Some(state);
+        if let Some((_, tx)) = &self.live_tx {
+            let _ = tx.send(TerminalStreamEvent::Action(state));
+        }
+    }
+
     fn wipe_scrollback(&mut self) {
         self.scrollback.fill(0);
         self.scrollback.clear();
@@ -204,6 +218,13 @@ impl WorkerTerminalManager {
         self.open_count() > 0
     }
 
+    pub fn is_running(&self, id: &str) -> bool {
+        let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(id)
+            .is_some_and(|s| s.lock().unwrap_or_else(|e| e.into_inner()).running)
+    }
+
     pub fn exists(&self, id: &str) -> bool {
         let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         guard.contains_key(id)
@@ -235,6 +256,25 @@ impl WorkerTerminalManager {
                 "A terminal can't have both a command and a block".to_string(),
             ));
         }
+        let action = match (&req.install, &runnable_cmd) {
+            (Some(_), _) if req.block.is_some() || runnable_cmd.is_some() => {
+                return Err(WorkerTerminalError::BadRequest(
+                    "An install can't have its own command or block".to_string(),
+                ));
+            }
+            (Some(install), _)
+                if install.tools.is_empty() || install.tools.contains(&ToolId::Unknown) =>
+            {
+                return Err(WorkerTerminalError::BadRequest(
+                    "This worker doesn't know that tool".to_string(),
+                ));
+            }
+            (Some(install), _) => Some(ActionProgram::Install(install.clone())),
+            (None, Some(command)) if req.run_as_action => {
+                Some(ActionProgram::Shell(command.clone()))
+            }
+            _ => None,
+        };
         let block = match req.block.as_ref() {
             Some(block) => {
                 let code = validate_block(&block.lang, &block.code)
@@ -290,9 +330,11 @@ impl WorkerTerminalManager {
         let rows = req.rows.clamp(2, 200);
         let cwd = resolve_cwd(worktree.as_deref().and_then(|path| path.to_str()));
 
-        let (master_fd, read_fd, mut child) =
-            spawn_login_shell(&cwd, cols, rows, &key_files, block.is_some())
-                .map_err(WorkerTerminalError::Internal)?;
+        let (master_fd, read_fd, mut child) = match &action {
+            Some(program) => spawn_action(&cwd, program, &key_files, cols, rows),
+            None => spawn_login_shell(&cwd, cols, rows, &key_files, block.is_some()),
+        }
+        .map_err(WorkerTerminalError::Internal)?;
         let child_pid = child.id();
         // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_login_shell`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
@@ -306,13 +348,16 @@ impl WorkerTerminalManager {
             exit_code: None,
             end_reason: None,
             exited_at: None,
-            scrollback: Vec::with_capacity(8192),
+            scrollback: action
+                .as_ref()
+                .map_or_else(|| Vec::with_capacity(8192), ActionProgram::first_line),
             write_file: Some(write_file),
             last_activity: now,
             idle_timeout: req.idle_timeout_secs.map(Duration::from_secs),
             detached_since: Some(now),
             attachment_gen: 0,
             live_tx: None,
+            action: action.is_some().then_some(ActionState::Running),
         }));
 
         {
@@ -357,7 +402,11 @@ impl WorkerTerminalManager {
                 }
                 let reason = guard.end_reason.unwrap_or(TerminalEndReason::Exited);
                 guard.end_reason = Some(reason);
-                guard.wipe_scrollback();
+                if guard.action.is_some() {
+                    guard.set_action(ActionState::from_exit(exit_code));
+                } else {
+                    guard.wipe_scrollback();
+                }
                 if let Some((_, tx)) = guard.live_tx.take() {
                     let _ = tx.send(TerminalStreamEvent::Exit { exit_code, reason });
                 }
@@ -370,7 +419,22 @@ impl WorkerTerminalManager {
             )));
         }
 
-        if let Some(cmd_text) = runnable_cmd {
+        if action.is_some() {
+            let watched = inner.clone();
+            watch_action(move || {
+                let mut guard = watched.lock().unwrap_or_else(|e| e.into_inner());
+                if !guard.running {
+                    return false;
+                }
+                if let Some(file) = guard.write_file.as_ref() {
+                    let state =
+                        running_action_state(file.as_raw_fd(), guard.last_activity.elapsed());
+                    guard.set_action(state);
+                }
+                true
+            })
+            .map_err(WorkerTerminalError::Internal)?;
+        } else if let Some(cmd_text) = runnable_cmd {
             let mgr = self.clone();
             let sid = id.clone();
             tokio::spawn(async move {
@@ -539,10 +603,12 @@ impl WorkerTerminalManager {
             Exited {
                 exit_code: Option<i32>,
                 reason: TerminalEndReason,
+                action: Option<(ActionState, Vec<u8>)>,
             },
             Attached {
                 gen: u64,
                 replay: Vec<u8>,
+                action: Option<ActionState>,
                 rx: mpsc::UnboundedReceiver<TerminalStreamEvent>,
             },
         }
@@ -553,6 +619,7 @@ impl WorkerTerminalManager {
                 AttachState::Exited {
                     exit_code: guard.exit_code,
                     reason: guard.end_reason.unwrap_or(TerminalEndReason::Exited),
+                    action: guard.action.map(|state| (state, guard.scrollback.clone())),
                 }
             } else {
                 let (tx, rx) = mpsc::unbounded_channel();
@@ -561,12 +628,35 @@ impl WorkerTerminalManager {
                 guard.live_tx = Some((gen, tx));
                 guard.detached_since = None;
                 let replay = guard.scrollback.clone();
-                AttachState::Attached { gen, replay, rx }
+                AttachState::Attached {
+                    gen,
+                    replay,
+                    action: guard.action,
+                    rx,
+                }
             }
         };
 
-        let (gen, replay, mut rx) = match attach_state {
-            AttachState::Exited { exit_code, reason } => {
+        let (gen, replay, action, mut rx) = match attach_state {
+            AttachState::Exited {
+                exit_code,
+                reason,
+                action,
+            } => {
+                if let Some((state, output)) = action {
+                    let sent = send_msg(
+                        &mut socket,
+                        &WorkerTerminalWorkerMsg::Attached {
+                            replay_bytes: output.len(),
+                        },
+                    )
+                    .await
+                        && send_replay(&mut socket, &output).await
+                        && send_msg(&mut socket, &WorkerTerminalWorkerMsg::Action { state }).await;
+                    if !sent {
+                        return;
+                    }
+                }
                 if let Ok(text) =
                     serde_json::to_string(&WorkerTerminalWorkerMsg::Exit { exit_code, reason })
                 {
@@ -575,29 +665,25 @@ impl WorkerTerminalManager {
                 let _ = socket.send(Message::Close(None)).await;
                 return;
             }
-            AttachState::Attached { gen, replay, rx } => (gen, replay, rx),
+            AttachState::Attached {
+                gen,
+                replay,
+                action,
+                rx,
+            } => (gen, replay, action, rx),
         };
 
-        let attached_msg = WorkerTerminalWorkerMsg::Attached {
+        let attached = WorkerTerminalWorkerMsg::Attached {
             replay_bytes: replay.len(),
         };
-        let Ok(attached_text) = serde_json::to_string(&attached_msg) else {
-            self.detach_session(&session, gen);
-            return;
-        };
-        if socket.send(Message::Text(attached_text.into())).await.is_err() {
-            self.detach_session(&session, gen);
-            return;
+        let mut sent =
+            send_msg(&mut socket, &attached).await && send_replay(&mut socket, &replay).await;
+        if let (true, Some(state)) = (sent, action) {
+            sent = send_msg(&mut socket, &WorkerTerminalWorkerMsg::Action { state }).await;
         }
-        for chunk in replay.chunks(REPLAY_CHUNK_BYTES) {
-            if socket
-                .send(Message::Binary(chunk.to_vec().into()))
-                .await
-                .is_err()
-            {
-                self.detach_session(&session, gen);
-                return;
-            }
+        if !sent {
+            self.detach_session(&session, gen);
+            return;
         }
 
         loop {
@@ -606,6 +692,12 @@ impl WorkerTerminalManager {
                     match ev {
                         Some(TerminalStreamEvent::Output(bytes)) => {
                             if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(TerminalStreamEvent::Action(state)) => {
+                            let msg = WorkerTerminalWorkerMsg::Action { state };
+                            if !send_msg(&mut socket, &msg).await {
                                 break;
                             }
                         }
@@ -664,6 +756,25 @@ impl WorkerTerminalManager {
     }
 }
 
+async fn send_msg(socket: &mut WebSocket, msg: &WorkerTerminalWorkerMsg) -> bool {
+    match serde_json::to_string(msg) {
+        Ok(text) => socket.send(Message::Text(text.into())).await.is_ok(),
+        Err(e) => {
+            eprintln!("[worker-terminal] could not encode a message: {e}");
+            false
+        }
+    }
+}
+
+async fn send_replay(socket: &mut WebSocket, output: &[u8]) -> bool {
+    for chunk in output.chunks(REPLAY_CHUNK_BYTES) {
+        if socket.send(Message::Binary(chunk.to_vec().into())).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
 async fn stop_session(session: Arc<StdMutex<WorkerTerminalSession>>, reason: TerminalEndReason) {
     let (pid, was_running, live_tx) = {
         let mut guard = session.lock().unwrap_or_else(|e| e.into_inner());
@@ -676,6 +787,9 @@ async fn stop_session(session: Arc<StdMutex<WorkerTerminalSession>>, reason: Ter
         }
         if guard.exited_at.is_none() {
             guard.exited_at = Some(Instant::now());
+        }
+        if guard.action.is_some() && was_running {
+            guard.set_action(ActionState::Failed { exit_code: None });
         }
         guard.wipe_scrollback();
         let tx = guard.live_tx.take().map(|(_, tx)| tx);
@@ -731,7 +845,10 @@ async fn reaper_loop(sessions: Weak<StdMutex<SessionMap>>, config: WorkerTermina
                 }
             }
             for id in expired_ids {
-                map.remove(&id);
+                if let Some(session) = map.remove(&id) {
+                    let mut guard = session.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.wipe_scrollback();
+                }
             }
         }
         for (sess, reason) in to_stop {
@@ -820,6 +937,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                install: None,
+                run_as_action: false,
                 block: None,
                 folder: None,
             })
@@ -989,6 +1108,8 @@ mod tests {
                     rows: 24,
                     key_files: Default::default(),
                     idle_timeout_secs: None,
+                    install: None,
+                    run_as_action: false,
                     block: None,
                     folder: None,
                 })
@@ -1009,6 +1130,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                install: None,
+                run_as_action: false,
                 block: None,
                 folder: None,
             })
@@ -1087,6 +1210,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                install: None,
+                run_as_action: false,
                 block: None,
                 folder: None,
             })
@@ -1124,6 +1249,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                install: None,
+                run_as_action: false,
                 block: None,
                 folder: None,
             })
@@ -1171,6 +1298,8 @@ mod tests {
             rows: 24,
             key_files: Default::default(),
             idle_timeout_secs,
+            install: None,
+            run_as_action: false,
         };
         let long_default = manager(Duration::from_secs(60));
         long_default
@@ -1300,6 +1429,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                install: None,
+                run_as_action: false,
                 block: None,
                 folder: None,
             })
@@ -1373,6 +1504,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                install: None,
+                run_as_action: false,
                 block: None,
                 folder: None,
             })
@@ -1430,6 +1563,8 @@ mod tests {
             cols: 80,
             rows: 24,
             idle_timeout_secs: None,
+            install: None,
+            run_as_action: false,
             key_files: [(name.to_string(), file.to_string_lossy().into_owned())].into(),
         };
         assert!(mgr.create_session(open("bad", "LD_PRELOAD")).await.is_err());

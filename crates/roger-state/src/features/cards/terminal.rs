@@ -60,6 +60,9 @@ pub fn terminal_card_session_id(card: &TerminalCard) -> Option<&str> {
         {
             Some(terminal_id.as_str())
         }
+        TerminalCardStatus::Ended { .. } if card.action.is_some() => {
+            card.action_terminal_id.as_deref()
+        }
         _ => None,
     }
 }
@@ -236,6 +239,7 @@ impl AppState {
         self.request(RunCommand::CreateTerminalCard {
             body: CreateTerminalCardReq {
                 target,
+                title: None,
                 reason: None,
                 command: None,
                 block: None,
@@ -337,6 +341,9 @@ impl AppState {
             passed_keys: Vec::new(),
             title: None,
             origin: roger_protocol::TerminalCardOrigin::Agent,
+            action: None,
+            action_state: None,
+            action_terminal_id: None,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -365,6 +372,7 @@ impl AppState {
         let command = RunCommand::CreateTerminalCard {
             body: CreateTerminalCardReq {
                 target,
+                title: Some(roger_protocol::terminal_title_from(&option.label)),
                 reason: Some(option.label),
                 command: action.command,
                 block: None,
@@ -391,6 +399,7 @@ impl AppState {
         let command = RunCommand::CreateTerminalCard {
             body: CreateTerminalCardReq {
                 target,
+                title: None,
                 reason: Some("Run a code block".to_string()),
                 command: None,
                 block: Some(Box::new(BlockRun {
@@ -423,6 +432,11 @@ impl AppState {
         if let Some(index) = cards.iter().position(|card| card.id == deck_id) {
             self.selected_deck_index = index;
             self.features.cards.viewed_card = Some((deck_id, index));
+        } else if self
+            .terminal_card(card_id)
+            .is_some_and(|card| card.action.is_some())
+        {
+            self.show_action_terminal(card_id);
         }
     }
 

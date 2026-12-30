@@ -13,7 +13,7 @@ use super::types::{
 };
 use crate::state::AppState;
 use crate::models::Attachment;
-use crate::runtime::build_slots;
+use crate::runtime::{build_slots, locate};
 use crate::runtime::process_tree::{self, ProcessSnapshot};
 use crate::worker::protocol::WorkerExecState;
 use crate::workspace::git_diff;
@@ -443,7 +443,7 @@ pub(super) fn shell_command(script: &str, dir: &std::path::Path, tag: &str) -> C
     let (shell, shell_args) = resolve_login_shell();
     let mut cmd = Command::new(shell);
     cmd.args(shell_args)
-        .arg(script)
+        .arg(locate::with_tool_path(script))
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -452,6 +452,7 @@ pub(super) fn shell_command(script: &str, dir: &std::path::Path, tag: &str) -> C
         .env_remove("ROGER_BACKEND_TOKEN")
         .env_remove("ROGER_SESSION_TOKEN")
         .env(process_tree::CHAT_ID_ENV, tag);
+    cmd.env(locate::TOOL_PATH_ENV, locate::augmented_path_os());
     build_slots::forget_inherited_slot(&mut cmd);
     #[cfg(test)]
     if let Some(path) = std::env::var_os("PATH") {

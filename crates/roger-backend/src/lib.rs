@@ -141,11 +141,13 @@ fn format_top_level_help() -> String {
          \x20 roger-backend                       Start the local Roger backend server\n\
          \x20 roger-backend hub <subcommand>      Manage and run a Roger hub service\n\
          \x20 roger-backend worker <subcommand>   Manage and run a remote Roger worker\n\
+         \x20 roger-backend tools <subcommand>    Check and install the tools Roger needs\n\
          \x20 roger-backend secrets reset         Set aside saved keys that can't be opened\n\
          \x20 roger-backend --version | -V        Print version information and exit\n\
          \x20 roger-backend --help | -h           Print this help message and exit\n\n\
          Hub subcommands:    init, serve, status, install, uninstall\n\
-         Worker subcommands: init, serve, status, rotate, uninstall\n\n\
+         Worker subcommands: init, serve, status, rotate, uninstall\n\
+         Tools subcommands:  check, install\n\n\
          Environment (local backend mode):\n\
          \x20 ROGER_PORT        Listening port (default: 47821)\n\
          \x20 ROGER_BIND        Bind IP address (default: 127.0.0.1)\n\
@@ -162,6 +164,9 @@ pub fn main() {
         std::process::exit(code);
     }
     if let Some(code) = worker::cli::run_if_requested(hub::transfer::receive::worker_routes) {
+        std::process::exit(code);
+    }
+    if let Some(code) = runtime::toolchain::run_if_requested() {
         std::process::exit(code);
     }
     if let Some(code) = hub::cli::run_if_requested() {

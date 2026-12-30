@@ -214,6 +214,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
     let mut projects_dir_arg = DEFAULT_WORKER_PROJECTS_ROOT.to_string();
     let mut allow_non_tailscale = false;
     let mut no_service = false;
+    let mut skip_tools = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -235,6 +236,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
             }
             "--allow-non-tailscale" => allow_non_tailscale = true,
             "--no-launchd" | "--no-service" => no_service = true,
+            "--skip-tools" => skip_tools = true,
             other => return Err(format!("Unknown option '{other}' for worker init")),
         }
         i += 1;
@@ -275,6 +277,10 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
         projects_root: Some(projects_root_str.clone()),
     };
     save_config(&config_path, &cfg)?;
+
+    if !skip_tools {
+        roger_runtime::toolchain::setup_step();
+    }
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -711,6 +717,47 @@ fn cmd_uninstall(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use roger_protocol::ToolId;
+    use roger_runtime::toolchain::{missing_tools, stand_ins::StandIns};
+
+    #[test]
+    fn worker_init_installs_what_is_missing_and_finishes_when_one_fails() {
+        let tools = StandIns::new();
+        let dir = tools.path().display().to_string();
+        for present in ["git", "node", "claude-code", "github-cli"] {
+            tools.script(present, "echo 1.0");
+            tools.script(&format!("install-{present}"), &format!("touch {dir}/again"));
+        }
+        tools.script("install-rust", &format!("cp {dir}/git {dir}/rust"));
+        tools.script("install-cargo-nextest", "exit 6");
+        let init = |name: &str, extra: &[&str]| {
+            let root = tools.path().join(name);
+            let path = |leaf: &str| root.join(leaf).display().to_string();
+            let mut args: Vec<String> = [
+                "--bind",
+                "127.0.0.1",
+                "--allow-non-tailscale",
+                "--no-service",
+                "--data-dir",
+                &path("data"),
+                "--config-dir",
+                &path("config"),
+                "--projects-dir",
+                &path("projects"),
+            ]
+            .map(str::to_string)
+            .to_vec();
+            args.extend(extra.iter().map(|arg| arg.to_string()));
+            cmd_init(&args).unwrap();
+            assert!(root.join("config/config.json").is_file());
+        };
+
+        init("skipped", &["--skip-tools"]);
+        assert_eq!(missing_tools(), [ToolId::Rust, ToolId::CargoNextest]);
+        init("checked", &[]);
+        assert_eq!(missing_tools(), [ToolId::CargoNextest]);
+        assert!(!tools.path().join("again").exists());
+    }
 
     #[test]
     fn worker_install_print_renders_platform_service() {

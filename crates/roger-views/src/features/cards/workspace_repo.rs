@@ -1,4 +1,5 @@
 use super::shell::{body, footer, head_with_controls, prose, row, CardButton};
+use super::{tool_buttons, tool_note};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -68,6 +69,7 @@ pub fn build_workspace_repo_card(
             Vec::new(),
         ));
     }
+    let offer = ctx.state.repo_card_tool_offer(card);
     if let Some(error) = ctx.state.workspace_repo_error(card) {
         content = content.child(banner(
             ctx,
@@ -75,8 +77,16 @@ pub fn build_workspace_repo_card(
             Tone::Danger,
             "",
             error,
-            Vec::new(),
+            offer
+                .as_ref()
+                .map(|offer| tool_buttons(ctx, "workspace-repo", offer, None))
+                .unwrap_or_default(),
         ));
+        content = content.children(
+            offer
+                .as_ref()
+                .and_then(|offer| tool_note(ctx, "workspace-repo", offer)),
+        );
     }
     content = content.child(repo_section(ctx, card));
     if !done {
