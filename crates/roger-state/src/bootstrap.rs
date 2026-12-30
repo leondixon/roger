@@ -66,6 +66,7 @@ impl AppState {
         }
         self.restore_reply_cards();
         self.load_the_rest();
+        self.load_hub_update();
         if self.connection.is_live() {
             self.check_first_run();
             self.notice_restart_resume();

@@ -1,6 +1,7 @@
 use super::{now_rfc3339, PLAN_REPLY_ID_PREFIX};
 use super::super::types::{OrchPlanChange, OrchPlanReply, OrchPlanReplyQuote};
 use crate::db::Database;
+use crate::orchestrator::update_hold::HUB_UPDATE_WAIT_REASON;
 use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
 
@@ -139,6 +140,23 @@ pub fn start_plan_reply_turn(db: &Database, id: &str) -> Result<bool, String> {
 }
 
 
+pub fn set_plan_reply_held(db: &Database, id: &str, reason: Option<&str>) -> Result<bool, String> {
+    update_plan_reply(
+        db,
+        "UPDATE orch_plan_replies SET error = ?2, updated_at = ?3 WHERE id = ?1 AND working = 1",
+        params![id, reason, now_rfc3339()],
+    )
+}
+
+pub fn list_held_plan_replies(db: &Database) -> Result<Vec<OrchPlanReply>, String> {
+    query_plan_replies(
+        db,
+        "working = 1 AND error = ?1",
+        params![HUB_UPDATE_WAIT_REASON],
+    )
+}
+
+
 /// `change` is `None` to keep the drafted change, `Some(None)` to withdraw it.
 pub fn end_plan_reply_turn(
     db: &Database,
@@ -198,8 +216,8 @@ pub fn reset_interrupted_plan_replies(db: &Database) -> Result<usize, String> {
             .execute(
                 "UPDATE orch_plan_replies
                  SET working = 0, error = 'Interrupted when Roger restarted. Try again.', updated_at = ?1
-                 WHERE working = 1",
-                params![now_rfc3339()],
+                 WHERE working = 1 AND error IS NOT ?2",
+                params![now_rfc3339(), HUB_UPDATE_WAIT_REASON],
             )
             .map_err(|e| format!("reset interrupted plan replies: {e}"))?;
         // A restart between finishing the last reply and sending the update would otherwise

@@ -242,7 +242,7 @@ async fn hub_devices(
     if state.hub_identity.hub {
         return list_local(&state);
     }
-    crate::sync::forward_to_hub(&state, reqwest::Method::GET, "/api/hub/devices").await
+    crate::sync::forward_to_hub(&state, reqwest::Method::GET, "/api/hub/devices", None).await
 }
 
 async fn hub_pairing(
@@ -255,7 +255,7 @@ async fn hub_pairing(
     if state.hub_identity.hub {
         return issue_pairing(&state);
     }
-    crate::sync::forward_to_hub(&state, reqwest::Method::POST, "/api/hub/devices/pairings").await
+    crate::sync::forward_to_hub(&state, reqwest::Method::POST, "/api/hub/devices/pairings", None).await
 }
 
 async fn hub_revoke(
@@ -276,6 +276,7 @@ async fn hub_revoke(
         &state,
         reqwest::Method::DELETE,
         &format!("/api/hub/devices/{id}"),
+        None,
     )
     .await
 }

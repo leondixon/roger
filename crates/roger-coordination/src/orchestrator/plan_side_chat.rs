@@ -11,6 +11,7 @@ use super::thread_proposals::{
     build_thread_proposal_context_block, parse_proposal_block, persist_parsed_proposals,
     strip_thread_proposals, ParsedProposal, ProposalScanEvent, ThreadProposalScanner,
 };
+use super::update_hold::HUB_UPDATE_WAIT_REASON;
 use super::types::{
     cap_text, compact_single_line, OrchArtifact, OrchDecision, OrchDecisionQuestion, OrchEvent,
     OrchPlanEdit, OrchPlanQuestionUpdate, OrchPlanReplyQuote, OrchPlanSideChat,
@@ -1709,8 +1710,19 @@ async fn run_detached_side_chat_turn(
     state: AppState,
     side_chat: OrchPlanSideChat,
     run_id: String,
-    cancel_rx: oneshot::Receiver<()>,
+    mut cancel_rx: oneshot::Receiver<()>,
 ) {
+    if state.orchestrator.update_hold().holds(true) {
+        record_held(&state, &side_chat, Some(HUB_UPDATE_WAIT_REASON));
+        if !state
+            .orchestrator
+            .wait_for_reply_turn(&side_chat.id, &mut cancel_rx)
+            .await
+        {
+            return;
+        }
+        record_held(&state, &side_chat, None);
+    }
     let result = stream_detached_side_chat_turn(&state, &side_chat, &run_id, cancel_rx).await;
     let session_id = decision_chat_session_id(&side_chat.decision_id, &side_chat.id);
 
@@ -1806,6 +1818,34 @@ async fn run_detached_side_chat_turn(
             &state,
             OrchEvent::PlanSideChatUpdated { side_chat: updated },
         );
+    }
+}
+
+fn record_held(state: &AppState, side_chat: &OrchPlanSideChat, reason: Option<&str>) {
+    if let Err(e) = store::set_plan_side_chat_working(&state.db, &side_chat.id, true, reason) {
+        eprintln!("[side_chat] could not record a held turn on {}: {e}", side_chat.id);
+    }
+    if let Ok(updated) = load_side_chat(&state.db, &side_chat.decision_id, &side_chat.id) {
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::PlanSideChatUpdated { side_chat: updated },
+        );
+    }
+}
+
+pub(super) async fn resume_held_side_chats(state: &AppState) {
+    let held = store::list_held_plan_side_chats(&state.db).unwrap_or_else(|e| {
+        eprintln!("[side_chat] cannot look for held turns: {e}");
+        Vec::new()
+    });
+    for chat in held {
+        if state.orchestrator.has_plan_reply_turn(&chat.id).await {
+            continue;
+        }
+        match load_side_chat(&state.db, &chat.decision_id, &chat.id) {
+            Ok(loaded) => launch_detached_side_chat_turn(state, loaded).await,
+            Err((_, e)) => eprintln!("[side_chat] cannot resume {}: {e}", chat.id),
+        }
     }
 }
 
@@ -2109,6 +2149,7 @@ pub(super) async fn api_stream_side_chat(
             env_overrides: Default::default(),
         };
 
+        let _turn = state_clone.orchestrator.begin_local_turn().await;
         let acp_mgr = state_clone.acp_manager.clone();
         let turn_handle =
             tokio::spawn(async move { acp_mgr.stream_turn(turn_req, acp_tx, cancel_rx).await });

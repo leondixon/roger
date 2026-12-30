@@ -1093,6 +1093,7 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
         }
         return Attempt::NeedsNewTests;
     }
+    let tested = merge_gate::tested_merge(state, &task).await;
     let wip_commit_message = state
         .orchestrator
         .take_queued_merge_wip_message(&task.id)
@@ -1108,6 +1109,7 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
             strategy: git_strategy,
             wip_commit_message,
             auto_push_to_origin,
+            tested,
         },
     )
     .await;
@@ -1396,7 +1398,10 @@ pub(crate) async fn maybe_run_queued_merge(state: AppState, task_id: String) {
         return;
     }
     tokio::spawn(async move {
-        let retry = run_queued_merge_inner(&state, &task_id).await;
+        let retry = {
+            let _run = state.orchestrator.begin_merge_run(&task_id).await;
+            run_queued_merge_inner(&state, &task_id).await
+        };
         state
             .orchestrator
             .release_queued_merge_runner(&task_id)

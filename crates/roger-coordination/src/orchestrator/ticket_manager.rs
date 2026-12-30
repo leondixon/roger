@@ -2,7 +2,7 @@ use super::checkout_queue;
 use super::turbo;
 use super::nodes::{NodePlacement, WorkerNodeManager};
 use super::runner::{
-    spawn_pinned_task_turn, spawn_restart_resume_turn, spawn_task_turn,
+    continue_task_turn, spawn_pinned_task_turn, spawn_restart_resume_turn, spawn_task_turn,
     spawn_task_turn_with_attachments,
 };
 use super::store::{self, CreateOrchTaskParams, QueuedStart, UpdateOrchTaskParams};
@@ -10,6 +10,8 @@ use super::ticket_graph::{
     build_ticket_waves, TicketReadiness, TicketWaveCandidate, TicketWaveResponse,
 };
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
+use super::update_hold::{UpdateHold, HUB_UPDATE_WAIT_REASON};
+use crate::models::{AppSettings, Project};
 use crate::state::AppState;
 use crate::integrations::external::{ExternalIntegrations, LinearIssueScope, LinearUpdateReq};
 use crate::runtime::compute_monitor::{evaluate_thread_cap, AutoPauseTrigger};
@@ -370,6 +372,7 @@ pub async fn start_new_thread(
     let start = QueuedStart {
         attachments,
         restart_resume: false,
+        held: None,
     };
     start_or_hold(state, task_id, prompt, start).await
 }
@@ -395,17 +398,17 @@ pub(super) async fn start_or_hold(
         .project_id
         .as_deref()
         .and_then(|pid| state.db.get_project(pid).ok().flatten());
-    let local_err = match evaluate_thread_cap(&settings, turbo::running_here(state)) {
-        Err(reason) => Some(reason),
-        Ok(())
-            if settings.compute_caps_enabled
-                && !start.restart_resume
-                && next_cap_queued(state, Some(task_id)).await?.is_some() =>
+    let hold = state.orchestrator.update_hold();
+    let local_err = match local_start_refusal(state, &settings) {
+        Some(reason) => Some(reason),
+        None if settings.compute_caps_enabled
+            && !start.restart_resume
+            && next_cap_queued(state, Some(task_id)).await?.is_some() =>
         {
             state.compute.notify_change();
             Some("Waiting for a free thread (others are ahead in line)".to_string())
         }
-        Ok(()) => None,
+        None => None,
     };
 
     let mut wait_offline_node: Option<String> = None;
@@ -416,6 +419,7 @@ pub(super) async fn start_or_hold(
         local_err.as_deref(),
     );
     let wait = match &placement {
+        _ if hold == UpdateHold::Everything => Some(HUB_UPDATE_WAIT_REASON.to_string()),
         NodePlacement::Remote(node_id) => {
             if task.node_id.as_deref() != Some(node_id.as_str()) {
                 let _ = store::update_task(
@@ -485,6 +489,18 @@ pub(super) async fn start_or_hold(
     Ok(queued_task)
 }
 
+fn show_queue_reason(state: &AppState, task: &OrchTask, reason: &str) {
+    if task.queue_reason.as_deref() == Some(reason) {
+        return;
+    }
+    let _ = store::set_queue_reason(&state.db, &task.id, Some(reason));
+    if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+    }
+}
+
 fn wait_in_line(state: &AppState, task_id: &str, reason: &str) -> Result<OrchTask, String> {
     store::set_queue_reason(&state.db, task_id, Some(reason))?;
     let task = store::update_task(
@@ -514,11 +530,21 @@ pub(super) async fn start_held_or_wait(
         .project_id
         .as_deref()
         .and_then(|pid| state.db.get_project(pid).ok().flatten());
-    let local_err = evaluate_thread_cap(&settings, turbo::running_here(state)).err();
-    let placement = WorkerNodeManager::select_node_for_task(
+    let hold = state.orchestrator.update_hold();
+    if hold == UpdateHold::Everything {
+        if task.status != OrchTaskStatus::Queued
+            || task.queue_reason.as_deref() != Some(HUB_UPDATE_WAIT_REASON)
+        {
+            wait_in_line(state, &task.id, HUB_UPDATE_WAIT_REASON)?;
+        }
+        return Ok(false);
+    }
+    let local_err = local_start_refusal(state, &settings);
+    let placement = queued_placement(
         state,
         task,
         project.as_ref(),
+        start.held.is_some(),
         local_err.as_deref(),
     );
     match &placement {
@@ -564,27 +590,71 @@ pub(super) async fn start_held_or_wait(
     if let NodePlacement::Remote(ref node_id) = placement {
         state.workers.record_dispatch(node_id, &task.id);
     }
-    start_held(state, task, start.restart_resume).await?;
+    start_held(state, task, start).await?;
     Ok(true)
 }
 
-async fn start_held(state: &AppState, task: &OrchTask, restart_resume: bool) -> Result<(), String> {
+async fn start_held(state: &AppState, task: &OrchTask, start: &QueuedStart) -> Result<(), String> {
     let prompt = resolve_held_or_goal_prompt(state, task)?;
+    let held = start.held.unwrap_or_default();
+    let (state, id) = (state.clone(), task.id.clone());
     state.compute.record_spawn();
-    if restart_resume {
-        spawn_restart_resume_turn(state.clone(), task.id.clone(), prompt).await?;
+    if held.keeps_resolution && !start.restart_resume {
+        continue_task_turn(state, id, prompt, Vec::new()).await?;
+    } else if held.pinned {
+        spawn_pinned_task_turn(state, id, prompt, start.restart_resume).await?;
+    } else if start.restart_resume {
+        spawn_restart_resume_turn(state, id, prompt).await?;
     } else {
-        spawn_task_turn(state.clone(), task.id.clone(), prompt).await?;
+        spawn_task_turn(state, id, prompt).await?;
     }
     Ok(())
+}
+
+fn local_start_refusal(state: &AppState, settings: &AppSettings) -> Option<String> {
+    if state.orchestrator.update_hold().holds(true) {
+        return Some(HUB_UPDATE_WAIT_REASON.to_string());
+    }
+    evaluate_thread_cap(settings, turbo::running_here(state)).err()
+}
+
+fn local_admission_refusal(
+    state: &AppState,
+    settings: &AppSettings,
+    force_override: bool,
+) -> Option<String> {
+    if state.orchestrator.update_hold().holds(true) {
+        return Some(HUB_UPDATE_WAIT_REASON.to_string());
+    }
+    state
+        .compute
+        .evaluate_admission(settings, turbo::running_here(state), force_override)
+        .err()
+}
+
+/// why: a turn that was held back carries on where its thread's files already are.
+fn queued_placement(
+    state: &AppState,
+    task: &OrchTask,
+    project: Option<&Project>,
+    was_held: bool,
+    local_err: Option<&str>,
+) -> NodePlacement {
+    if was_held && task.node_id.as_deref().is_none_or(|n| n.trim().is_empty()) {
+        return NodePlacement::Local;
+    }
+    WorkerNodeManager::select_node_for_task(state, task, project, local_err)
 }
 
 async fn next_cap_queued(
     state: &AppState,
     except: Option<&str>,
 ) -> Result<Option<(OrchTask, QueuedStart)>, String> {
+    if state.orchestrator.update_hold() == UpdateHold::Everything {
+        return Ok(None);
+    }
     let settings = state.db.get_settings().unwrap_or_default();
-    let local_err = evaluate_thread_cap(&settings, turbo::running_here(state)).err();
+    let local_err = local_start_refusal(state, &settings);
     let all_queued = store::list_compute_queued_tasks(&state.db)?;
     let mut paused_remote_nodes: HashSet<String> = HashSet::new();
     for t in &all_queued {
@@ -628,12 +698,11 @@ async fn can_leave_queue_avoiding_paused_nodes(
         .as_deref()
         .and_then(|pid| state.db.get_project(pid).ok().flatten());
     // why: a thread waiting for one machine must not hold up those behind it in line.
-    let placed = match WorkerNodeManager::select_node_for_task(
-        state,
-        task,
-        project.as_ref(),
-        local_err,
-    ) {
+    let was_held = matches!(
+        store::queued_start(&state.db, &task.id),
+        Ok(Some(start)) if start.held.is_some()
+    );
+    let placed = match queued_placement(state, task, project.as_ref(), was_held, local_err) {
         NodePlacement::WaitForNode { .. } => false,
         NodePlacement::Local => local_err.is_none(),
         NodePlacement::Remote(node_id) => {
@@ -667,14 +736,8 @@ pub async fn admit_or_queue_task(
         .as_ref()
         .and_then(|t| t.project_id.as_deref())
         .and_then(|pid| state.db.get_project(pid).ok().flatten());
-    let local_err = state
-        .compute
-        .evaluate_admission(
-            &settings,
-            turbo::running_here(state),
-            force_override,
-        )
-        .err();
+    let local_err = local_admission_refusal(state, &settings, force_override);
+    let holds_everything = state.orchestrator.update_hold() == UpdateHold::Everything;
 
     let mut wait_offline_node: Option<String> = None;
     let mut chosen_placement = NodePlacement::Local;
@@ -687,6 +750,7 @@ pub async fn admit_or_queue_task(
         );
         chosen_placement = placement.clone();
         match placement {
+            _ if holds_everything => Some(HUB_UPDATE_WAIT_REASON.to_string()),
             NodePlacement::Remote(node_id) => {
                 if task.node_id.as_deref() != Some(node_id.as_str()) {
                     let _ = store::update_task(
@@ -735,6 +799,7 @@ pub async fn admit_or_queue_task(
                 &QueuedStart {
                     attachments: Vec::new(),
                     restart_resume: false,
+                    held: None,
                 },
             )?;
             wait_in_line(state, task_id, &plan.queue_reason)?;
@@ -900,10 +965,21 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
     };
     queued.retain(|task| matches!(store::awaited_run_for_task(&state.db, &task.id), Ok(None)));
 
-    let local_err = state
-        .compute
-        .evaluate_admission(&settings, turbo::running_here(state), false)
-        .err();
+    let hold = state.orchestrator.update_hold();
+    if hold != UpdateHold::None {
+        for task in &queued {
+            let runs_here = task.node_id.as_deref().is_none_or(|n| n.trim().is_empty());
+            if hold.holds(runs_here)
+                && matches!(store::queued_start(&state.db, &task.id), Ok(None))
+            {
+                show_queue_reason(state, task, HUB_UPDATE_WAIT_REASON);
+            }
+        }
+    }
+    if hold == UpdateHold::Everything {
+        return false;
+    }
+    let local_err = local_admission_refusal(state, &settings, false);
     let mut compute_queued = Vec::new();
     let mut next_task = None;
     for task in queued {
@@ -945,17 +1021,18 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
                 continue;
             }
             if let Some(ref reason) = local_err {
+                if queued_task.queue_reason.as_deref() == Some(HUB_UPDATE_WAIT_REASON) {
+                    if hold == UpdateHold::None {
+                        show_queue_reason(state, &queued_task, reason);
+                    }
+                    continue;
+                }
                 if queued_task.compute_paused_at.is_none() {
                     continue;
                 }
-                let formatted = format!("Paused for compute: {reason}");
-                if queued_task.queue_reason.as_deref() != Some(formatted.as_str()) {
-                    let _ = store::set_queue_reason(&state.db, &queued_task.id, Some(&formatted));
-                    if let Ok(Some(updated)) = store::get_task(&state.db, &queued_task.id) {
-                        state
-                            .orchestrator
-                            .publish_event(state, OrchEvent::TaskUpdated { task: updated });
-                    }
+                if hold == UpdateHold::None {
+                    let formatted = format!("Paused for compute: {reason}");
+                    show_queue_reason(state, &queued_task, &formatted);
                 }
             }
         }
@@ -1026,7 +1103,7 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
         return false;
     }
 
-    if let Err(err) = start_held(state, &task, false).await {
+    if let Err(err) = start_held(state, &task, &QueuedStart::default()).await {
         eprintln!(
             "[ticket_manager] failed to start compute-queued task {}: {err}",
             task.id
@@ -1065,10 +1142,11 @@ pub async fn start_retargeted_queued_task(state: &AppState, task_id: &str) -> Re
         .project_id
         .as_deref()
         .and_then(|pid| state.db.get_project(pid).ok().flatten());
-    let local_err = state
-        .compute
-        .evaluate_admission(&settings, turbo::running_here(state), false)
-        .err();
+    let local_err = local_admission_refusal(state, &settings, false);
+    if state.orchestrator.update_hold() == UpdateHold::Everything {
+        wait_in_line(state, &task.id, HUB_UPDATE_WAIT_REASON)?;
+        return Ok(false);
+    }
     match WorkerNodeManager::select_node_for_task(
         state,
         &task,
@@ -1098,7 +1176,7 @@ pub async fn start_retargeted_queued_task(state: &AppState, task_id: &str) -> Re
             }
         }
     }
-    start_held(state, &task, false).await?;
+    start_held(state, &task, &QueuedStart::default()).await?;
     state.compute.notify_change();
     Ok(true)
 }
@@ -1177,6 +1255,7 @@ pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<
                 &QueuedStart {
                     attachments: Vec::new(),
                     restart_resume,
+                    held: None,
                 },
             )?;
         }
@@ -1230,6 +1309,7 @@ pub(super) async fn resume_after_checkout(
     let start = store::queued_start(&state.db, task_id)?.unwrap_or(QueuedStart {
         attachments: Vec::new(),
         restart_resume: false,
+        held: None,
     });
     let started = start_held_or_wait(state, &task, &start).await?;
     if started {
@@ -1277,6 +1357,7 @@ pub async fn retry_checkout_for_resume(
             &QueuedStart {
                 attachments: Vec::new(),
                 restart_resume: false,
+                held: None,
             },
         )?;
     }
@@ -1297,6 +1378,7 @@ pub async fn maybe_run_autopilot_tick(state: &AppState) {
     let settings = state.db.get_settings().unwrap_or_default();
     if !settings.ticket_manager_autopilot
         || settings.compute_queue_paused
+        || state.orchestrator.update_hold() == UpdateHold::Everything
         || ExternalIntegrations::linear_api_key(&settings).is_none()
     {
         return;

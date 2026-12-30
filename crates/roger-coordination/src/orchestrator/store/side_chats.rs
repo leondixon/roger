@@ -8,6 +8,7 @@ use super::super::types::{
     OrchSideChatQuote, OrchStandaloneChat, OrchStandaloneChatMessage,
 };
 use crate::db::Database;
+use crate::orchestrator::update_hold::HUB_UPDATE_WAIT_REASON;
 use crate::models::{AttachedContextItem, Attachment, ToolCallRecord};
 use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
@@ -270,11 +271,20 @@ pub fn reset_interrupted_plan_side_chats(db: &Database) -> Result<usize, String>
         conn.execute(
             "UPDATE orch_plan_side_chats
              SET working = 0, error = 'Interrupted when Roger restarted. Try again.', updated_at = ?1
-             WHERE working = 1",
-            params![now_rfc3339()],
+             WHERE working = 1 AND error IS NOT ?2",
+            params![now_rfc3339(), HUB_UPDATE_WAIT_REASON],
         )
         .map_err(|e| format!("reset interrupted plan side chats: {e}"))
     })
+}
+
+
+pub fn list_held_plan_side_chats(db: &Database) -> Result<Vec<OrchPlanSideChat>, String> {
+    query_plan_side_chats(
+        db,
+        "working = 1 AND error = ?1",
+        params![HUB_UPDATE_WAIT_REASON],
+    )
 }
 
 

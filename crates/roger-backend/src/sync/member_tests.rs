@@ -252,3 +252,34 @@ async fn a_mac_that_is_not_connected_cannot_manage_hub_devices() {
 
     assert_eq!(status, 409, "{body}");
 }
+
+#[tokio::test]
+async fn a_connected_mac_sees_and_steers_the_hub_update_but_an_agent_cannot() {
+    let hub = Mac::start("mini", true).await;
+    let book = Mac::start("book", false).await;
+    book.connect(&hub).await;
+    book.in_step().await;
+
+    let (status, body) = book.call(Method::GET, "/api/hub/update", Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["hub_name"], "mini");
+    assert_eq!(body["follow_main"], true);
+
+    let off = json!({ "follow_main": false });
+    let (status, body) = book.call(Method::PUT, "/api/hub/update", off.clone()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["follow_main"], false);
+    let (_, on_hub) = hub.call(Method::GET, "/api/hub/update", Value::Null).await;
+    assert_eq!(on_hub["follow_main"], false);
+    let check = json!({ "action": "check" });
+    let (status, _) = book.call(Method::POST, "/api/hub/update", check.clone()).await;
+    assert_eq!(status, 200);
+
+    let agent = hub
+        .state
+        .session_tokens
+        .mint("chat-1", "claude", &hub.dir.to_string_lossy())
+        .token;
+    assert_eq!(as_member(&hub, &agent, Method::PUT, "/api/hub/update", off).await.0, 403);
+    assert_eq!(as_member(&hub, &agent, Method::POST, "/api/hub/update", check).await.0, 403);
+}

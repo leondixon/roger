@@ -587,6 +587,7 @@ pub async fn api_stream_decision_chat(
             env_overrides: Default::default(),
         };
 
+        let _turn = state_clone.orchestrator.begin_local_turn().await;
         let acp_mgr = state_clone.acp_manager.clone();
         let turn_handle =
             tokio::spawn(async move { acp_mgr.stream_turn(turn_req, acp_tx, cancel_rx).await });

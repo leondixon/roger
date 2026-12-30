@@ -126,6 +126,14 @@ scripts/dev.sh
 | `cargo clippy --workspace --all-targets -- -D warnings` | Runs workspace lints |
 | `cargo nextest run --workspace` | Runs the test suite (build `roger-backend` bins first) |
 
+#### Tests before a push to main
+
+`scripts/install-hooks.sh` turns on the repo's git hooks, and `scripts/dev.sh` runs it for you. A push to `main` then runs the tests of every crate it affects and is blocked if they fail or take longer than `timeout_minutes` in `.agents/roger/merge-gate.toml`. Merges Roger already tested are not tested again. The hook needs [cargo-nextest](https://nexte.st).
+
+Update Roger itself before you install the hook. Older versions cannot tell the hook what they have tested, so their pushes to `main` would time out.
+
+In an emergency a person can skip the hook with `git push --no-verify`. Nothing tests those commits later.
+
 Sandboxes ("Try it live") inject `crates/roger-coordination/src/sandbox/client.js`, which is committed. After changing `crates/roger-backend/sandbox-client`, rebuild it with `scripts/build-sandbox-client.sh` (needs [Bun](https://bun.sh)).
 
 ### Threads on another Mac

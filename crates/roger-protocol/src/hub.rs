@@ -221,3 +221,74 @@ pub struct HubWorkersResponse {
     pub as_of: Option<String>,
     pub workers: Vec<HubWorkerView>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubUpdateState {
+    #[default]
+    UpToDate,
+    Building,
+    Rehearsing,
+    NeedsApproval,
+    WaitingForIdle,
+    Restarting,
+    Failed,
+    RolledBack,
+    Offline,
+    CustomBuild,
+    Unsupported,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HubUpdateStatus {
+    pub hub_name: String,
+    pub follow_main: bool,
+    pub state: HubUpdateState,
+    pub running_commit: Option<String>,
+    pub target_commit: Option<String>,
+    pub last_checked_at: Option<String>,
+    pub waiting_since: Option<String>,
+    pub detail: Option<String>,
+    pub error: Option<String>,
+    pub failed_commit: Option<String>,
+    pub rolled_back_from: Option<String>,
+}
+
+impl Default for HubUpdateStatus {
+    fn default() -> Self {
+        Self {
+            hub_name: String::new(),
+            follow_main: true,
+            state: HubUpdateState::default(),
+            running_commit: None,
+            target_commit: None,
+            last_checked_at: None,
+            waiting_since: None,
+            detail: None,
+            error: None,
+            failed_commit: None,
+            rolled_back_from: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubUpdateAction {
+    Check,
+    UpdateNow,
+    Retry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubUpdateAsk {
+    pub action: HubUpdateAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubUpdateSettings {
+    pub follow_main: bool,
+}

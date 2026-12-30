@@ -173,6 +173,10 @@ pub(super) async fn try_flush_wakeups(state: &AppState) -> Option<Duration> {
             return Some(rem_last.min(rem_first).max(Duration::from_millis(50)));
         }
 
+        if state.orchestrator.update_hold().holds(true) {
+            return Some(DISPATCH_RETRY_INTERVAL);
+        }
+
         let Ok(Some(chat)) = state.db.get_active_orchestrator_chat() else {
             return Some(DISPATCH_RETRY_INTERVAL);
         };
@@ -258,6 +262,7 @@ async fn run_wakeup_turn(
         let state = state.clone();
         move || async move { retarget_wakeup(&state).await }
     };
+    let _turn = state.orchestrator.begin_local_turn().await;
     let turn = tokio::spawn(fallback::run_turn_with_fallback(
         state.clone(),
         request,

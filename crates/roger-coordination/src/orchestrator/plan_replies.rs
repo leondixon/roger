@@ -8,6 +8,7 @@ use super::decision_chat::{
 };
 use super::routes::resolve_decision_locked;
 use super::store::{self, CreateOrchPlanReplyParams};
+use super::update_hold::HUB_UPDATE_WAIT_REASON;
 use super::types::{
     cap_text, compact_single_line, OrchDecision, OrchEvent, OrchPlanChange, OrchPlanReply,
     OrchPlanReplyQuote, OrchTask, OrchTaskStatus,
@@ -932,8 +933,19 @@ async fn run_reply_turn(
     state: AppState,
     reply: OrchPlanReply,
     run_id: String,
-    cancel_rx: oneshot::Receiver<()>,
+    mut cancel_rx: oneshot::Receiver<()>,
 ) {
+    if state.orchestrator.update_hold().holds(true) {
+        record_held(&state, &reply.id, Some(HUB_UPDATE_WAIT_REASON));
+        if !state
+            .orchestrator
+            .wait_for_reply_turn(&reply.id, &mut cancel_rx)
+            .await
+        {
+            return;
+        }
+        record_held(&state, &reply.id, None);
+    }
     let result = stream_reply_turn(&state, &reply, &run_id, cancel_rx).await;
 
     let lock = state
@@ -968,6 +980,25 @@ async fn run_reply_turn(
         }
     }
     publish_reply(&state, &reply.id);
+}
+
+fn record_held(state: &AppState, reply_id: &str, reason: Option<&str>) {
+    if let Err(e) = store::set_plan_reply_held(&state.db, reply_id, reason) {
+        eprintln!("[plan_replies] could not record a held turn on {reply_id}: {e}");
+    }
+    publish_reply(state, reply_id);
+}
+
+pub(super) async fn resume_held_replies(state: &AppState) {
+    let held = store::list_held_plan_replies(&state.db).unwrap_or_else(|e| {
+        eprintln!("[plan_replies] cannot look for held turns: {e}");
+        Vec::new()
+    });
+    for reply in held {
+        if !state.orchestrator.has_plan_reply_turn(&reply.id).await {
+            launch_turn(state, reply).await;
+        }
+    }
 }
 
 /// The reply must already be marked working.
