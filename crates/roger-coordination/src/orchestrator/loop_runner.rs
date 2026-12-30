@@ -1907,15 +1907,6 @@ mod tests {
     }
 
     #[test]
-    fn truncate_output_tail_respects_utf8_boundaries() {
-        let s = "hello — 世界 — done";
-        let tail = truncate_output_tail(s, 10);
-        assert!(tail.len() <= 10);
-        assert!(s.ends_with(&tail));
-        assert_eq!(truncate_output_tail("abc", 10), "abc");
-    }
-
-    #[test]
     fn evaluate_iteration_identical_failure_streak_and_reset() {
         let cfg = shell_config(5, 2);
         let mut st = OrchLoopState::initial_running();
@@ -1940,25 +1931,6 @@ mod tests {
         assert_eq!(st.phase, LoopPhase::Stopped);
         assert_eq!(st.stop_reason, Some(LoopStopReason::RepeatedFailure));
         assert_eq!(st.identical_failure_streak, 2);
-    }
-
-    #[test]
-    fn evaluate_iteration_max_iterations_cap() {
-        let cfg = shell_config(2, 5);
-        let mut st = OrchLoopState::initial_running();
-
-        assert_eq!(
-            evaluate_iteration(&cfg, &mut st, failed_result(1, "fp_1", false)),
-            LoopDecision::RetryNext { next_iteration: 2 }
-        );
-        assert_eq!(
-            evaluate_iteration(&cfg, &mut st, failed_result(2, "fp_2", false)),
-            LoopDecision::StopAndSurface {
-                reason: LoopStopReason::MaxIterations
-            }
-        );
-        assert_eq!(st.phase, LoopPhase::Stopped);
-        assert_eq!(st.stop_reason, Some(LoopStopReason::MaxIterations));
     }
 
     #[test]

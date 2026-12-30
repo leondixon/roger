@@ -873,7 +873,6 @@ pub(super) async fn api_discard_side_chat(
 mod tests {
     use super::*;
     use crate::test_app::build_router;
-    use crate::runtime::acp_manager::is_decision_chat_id;
     use crate::runtime::agent_registry::AgentRegistry;
     use serde_json::Value;
     use tokio::net::TcpListener;
@@ -893,68 +892,6 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (format!("http://{addr}"), state, tmp)
-    }
-
-    #[test]
-    fn standalone_chat_store_crud_and_ordering() {
-        let tmp = std::env::temp_dir().join(format!("roger-schat-store-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&tmp).unwrap();
-        let db = Database::open(&tmp).unwrap();
-
-        let c1 = store::create_standalone_chat(
-            &db,
-            CreateOrchStandaloneChatParams {
-                project_id: None,
-                title: "First",
-                model_override: None,
-                context_items: &[],
-            },
-        )
-        .unwrap();
-        let c2 = store::create_standalone_chat(
-            &db,
-            CreateOrchStandaloneChatParams {
-                project_id: None,
-                title: "Second",
-                model_override: Some("fast"),
-                context_items: &[],
-            },
-        )
-        .unwrap();
-        assert_eq!(c1.position, 0);
-        assert_eq!(c2.position, 1);
-        assert_eq!(c1.scope, "standalone");
-        assert!(c1.task_id.is_none());
-        assert!(c1.decision_id.is_none());
-        assert!(c1.artifact_id.is_none());
-        assert!(standalone_chat_session_id(&c1.id).starts_with("schat_"));
-
-        let listed = store::list_standalone_chats(&db).unwrap();
-        assert_eq!(listed.len(), 2);
-        assert_eq!(listed[0].id, c1.id);
-        assert_eq!(listed[1].id, c2.id);
-
-        let updated = store::update_standalone_chat(
-            &db,
-            &c2.id,
-            Some("Renamed"),
-            None,
-            Some(None),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(updated.title, "Renamed");
-        assert_eq!(updated.model_override, None);
-
-        store::set_standalone_chat_status(&db, &c1.id, "discarded").unwrap();
-        let remaining = store::list_standalone_chats(&db).unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].id, c2.id);
-
-        assert!(is_decision_chat_id("schat_test"));
-        assert!(is_decision_chat_id(&standalone_chat_session_id(&c2.id)));
-
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]
@@ -1153,6 +1090,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(after_snap["standalone_chats"].as_array().unwrap().len(), 0);
+
+        for title in ["First", "Second"] {
+            let resp = client
+                .post(format!("{base}/api/orchestrator/side-chats"))
+                .json(&json!({ "title": title }))
+                .send()
+                .await
+                .unwrap();
+            assert!(resp.status().is_success());
+        }
+        let ordered: Value = client
+            .get(format!("{base}/api/orchestrator/side-chats"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let titles: Vec<_> = ordered["side_chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|chat| chat["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles, ["First", "Second"]);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

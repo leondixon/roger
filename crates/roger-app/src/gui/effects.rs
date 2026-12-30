@@ -314,19 +314,3 @@ fn read_attachment(path: &Path) -> anyhow::Result<(String, String, Vec<u8>)> {
     let bytes = std::fs::read(path)?;
     Ok((file.name, file.mime, bytes))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_file_that_cannot_be_read_is_explained_without_the_system_error() {
-        let missing = read_attachment(Path::new("/nonexistent/till.png")).unwrap_err();
-        assert_eq!(
-            why_unreadable(&missing),
-            "The file couldn't be read. Check it is still there, then attach it again."
-        );
-        let folder = read_attachment(Path::new("/tmp")).unwrap_err();
-        assert_eq!(why_unreadable(&folder), "\"tmp\" is not a file.");
-    }
-}

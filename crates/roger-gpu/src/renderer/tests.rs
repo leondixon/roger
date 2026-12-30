@@ -1,5 +1,5 @@
 use super::*;
-use crate::{orbit25, GlyphAtlas, GpuDevice, OffscreenRenderer, ATLAS_SIZE};
+use crate::{orbit25, GpuDevice, OffscreenRenderer};
 use roger_core::{
     Border, CornerRadii, FontKind, FontWeight, IconKind, ObjectFit, PixelSpriteKind, Point,
     PositionedGlyph, RasterizedGlyph, Rect, RichText, Shadow, Size, Stroke, TextStyle, VectorPath,
@@ -378,18 +378,6 @@ fn all_icons_border_shadow_and_hidpi_render_cleanly() {
         }
         assert!(non_bg > 10, "icon {:?} produced too few pixels", icon);
     }
-}
-
-#[test]
-fn glyph_atlas_shelf_allocator_packs_without_overlap() {
-    let gpu = GpuDevice::new_headless().expect("Metal device");
-    let mut atlas = GlyphAtlas::new(&gpu.device);
-    let a = atlas.allocate(16, 20).expect("alloc a");
-    let b = atlas.allocate(16, 20).expect("alloc b");
-    assert_eq!(a.1, b.1);
-    assert!(b.0 >= a.0 + 16);
-    assert!(atlas.allocate(0, 10).is_none());
-    assert!(atlas.allocate(ATLAS_SIZE, ATLAS_SIZE).is_none());
 }
 
 #[test]

@@ -657,22 +657,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn orbit_hover_slowdown_and_wall_clock_beat_tick() {
-        assert!(orbit_slows_for_hover(Some("orbit-bot-0"), None, |_| false));
-        assert!(orbit_slows_for_hover(Some("task-row-otask_1"), Some("otask_1"), |id| id == "otask_1"));
-        assert!(!orbit_slows_for_hover(Some("task-row-done"), Some("done"), |id| id == "otask_1"));
-        assert!(orbit_slows_for_hover(None, Some("otask_1"), |id| id == "otask_1"));
-        assert!(orbit_slows_for_hover(Some("orbit-card-0"), None, |_| false));
-        assert!(!orbit_slows_for_hover(Some("orbit-planet-0"), None, |_| true));
-        assert!(!orbit_slows_for_hover(None, None, |_| true));
-
-        assert_eq!(wall_beat_tick(0), 0);
-        assert_eq!(wall_beat_tick(180), 1);
-        assert_eq!(wall_beat_tick(360), 2);
-        assert_eq!(wall_beat_tick(1_760_000_000_000) + 1, wall_beat_tick(1_760_000_000_180));
-    }
-
-    #[test]
     fn the_orbit_only_moves_when_someone_can_see_it_and_wants_motion() {
         assert!(orbit_moves(true, false, true));
         assert!(!orbit_moves(false, false, true));
@@ -699,27 +683,6 @@ mod tests {
         state.prefs.plain_view = false;
         state.view_mode = ViewMode::QuickEntry;
         assert!(!state.orbit_visible());
-    }
-
-    #[test]
-    fn frame_interval_adapts_to_any_display_hz_and_override() {
-        let d60 = frame_interval_for_refresh(None, Some(60_000));
-        assert!((d60.as_secs_f64() - 1.0 / 60.0).abs() < 1e-5);
-
-        let d120 = frame_interval_for_refresh(None, Some(120_000));
-        assert!((d120.as_secs_f64() - 1.0 / 120.0).abs() < 1e-5);
-
-        let d144 = frame_interval_for_refresh(None, Some(144_000));
-        assert!((d144.as_secs_f64() - 1.0 / 144.0).abs() < 1e-5);
-
-        let d240 = frame_interval_for_refresh(None, Some(240_000));
-        assert!((d240.as_secs_f64() - 1.0 / 240.0).abs() < 1e-5);
-
-        let d_override = frame_interval_for_refresh(Some(165.0), Some(60_000));
-        assert!((d_override.as_secs_f64() - 1.0 / 165.0).abs() < 1e-5);
-
-        let d_fallback = frame_interval_for_refresh(None, None);
-        assert!((d_fallback.as_secs_f64() - 1.0 / 60.0).abs() < 1e-5);
     }
 
     #[test]

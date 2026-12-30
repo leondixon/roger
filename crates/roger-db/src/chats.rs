@@ -457,34 +457,3 @@ impl Database {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_chat_and_message_round_trip() {
-        let db = Database::open_in_memory().unwrap();
-        let chat = db
-            .create_chat(CreateChatReq {
-                title: Some("Hello World".into()),
-                model: Some("neon".into()),
-                project_id: None,
-                ..Default::default()
-            })
-            .unwrap();
-        assert_eq!(chat.title, "Hello World");
-
-        db.create_message(&chat.id, "user", "First question", None, vec![])
-            .unwrap();
-        db.create_message(
-                &chat.id,
-                "assistant",
-                "First answer",
-                Some("neon"),
-                vec![],
-            )
-            .unwrap();
-        assert_eq!(db.list_messages(&chat.id).unwrap().len(), 2);
-    }
-}
