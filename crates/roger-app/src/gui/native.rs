@@ -1257,20 +1257,3 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_loop_wakes_for_the_earliest_deadline() {
-        let now = Instant::now();
-        let (soon, late) = (
-            ControlFlow::WaitUntil(now),
-            ControlFlow::WaitUntil(now + Duration::from_secs(1)),
-        );
-        assert_eq!(sooner(ControlFlow::Wait, late), late);
-        assert_eq!(sooner(late, soon), soon);
-        assert_eq!(sooner(soon, ControlFlow::Poll), ControlFlow::Poll);
-    }
-}

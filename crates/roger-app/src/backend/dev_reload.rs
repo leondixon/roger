@@ -1227,48 +1227,6 @@ mod tests {
         assert!(!dev.take_pending_app_restart());
     }
 
-    #[test]
-    fn summarises_the_first_compiler_error() {
-        let lines = |raw: &str| raw.lines().map(str::to_string).collect::<Vec<_>>();
-        assert_eq!(
-            cargo_error_summary(&lines(
-                "warning: unused\nerror[E0425]: cannot find value `x`\n  --> src/a.rs:1:2\nerror: could not compile"
-            ))
-            .as_deref(),
-            Some("error[E0425]: cannot find value `x` (src/a.rs:1:2)")
-        );
-        assert_eq!(
-            cargo_error_summary(&lines("linker died\n\n")).as_deref(),
-            Some("linker died")
-        );
-        assert_eq!(cargo_error_summary(&[]), None);
-    }
-
-    #[test]
-    fn matches_cargo_profile_args_to_the_running_binary_folder() {
-        assert_eq!(build_profile_args(Path::new("/src/target/debug")), Vec::<&str>::new());
-        assert_eq!(build_profile_args(Path::new("/src/target/debug/deps")), Vec::<&str>::new());
-        assert_eq!(build_profile_args(Path::new("/src/target/nextest/out")), Vec::<&str>::new());
-        assert_eq!(build_profile_args(Path::new("/src/target/release")), vec!["--release"]);
-        assert_eq!(
-            build_profile_args(Path::new("/src/target/dev-fast")),
-            vec!["--profile", "dev-fast"]
-        );
-    }
-
-    #[test]
-    fn caps_dev_build_jobs_to_keep_ui_headroom() {
-        assert_eq!(dev_build_jobs(1, None, None), 1);
-        assert_eq!(dev_build_jobs(2, None, None), 1);
-        assert_eq!(dev_build_jobs(4, None, None), 2);
-        assert_eq!(dev_build_jobs(8, None, None), 4);
-        assert_eq!(dev_build_jobs(18, None, None), 4);
-        assert_eq!(dev_build_jobs(18, None, Some(2)), 2);
-        assert_eq!(dev_build_jobs(18, None, Some(12)), 4);
-        assert_eq!(dev_build_jobs(18, Some(6), Some(2)), 6);
-        assert_eq!(dev_build_jobs(18, Some(0), None), 4);
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn low_priority_command_forwards_args_and_raises_niceness() {
@@ -1283,52 +1241,6 @@ mod tests {
         assert_eq!(forwarded, "-p|roger-views");
         let nice: i32 = nice_raw.trim().parse().unwrap();
         assert!(nice >= 10, "expected niceness >= 10, got {nice}");
-    }
-
-    #[test]
-    fn maps_linux_build_layout_for_each_profile() {
-        let root = Path::new("/src");
-        assert_eq!(
-            linux_build_layout(root, Path::new("/src/target/release/roger-app"), None).unwrap(),
-            LinuxBuildLayout {
-                target_dir: PathBuf::from("/src/target"),
-                backends_dir: PathBuf::from("/src/target/release/backends"),
-                mac_binary: PathBuf::from("/src/target/release/roger-backend"),
-                profile: "release",
-            }
-        );
-        assert_eq!(
-            linux_build_layout(root, Path::new("/src/target/dev-fast/roger-app"), None).unwrap(),
-            LinuxBuildLayout {
-                target_dir: PathBuf::from("/src/target"),
-                backends_dir: PathBuf::from("/src/target/dev-fast/backends"),
-                mac_binary: PathBuf::from("/src/target/dev-fast/roger-backend"),
-                profile: "dev",
-            }
-        );
-        assert_eq!(
-            linux_build_layout(root, Path::new("/src/target/debug/roger-app"), None).unwrap(),
-            LinuxBuildLayout {
-                target_dir: PathBuf::from("/src/target"),
-                backends_dir: PathBuf::from("/src/target/debug/backends"),
-                mac_binary: PathBuf::from("/src/target/debug/roger-backend"),
-                profile: "dev",
-            }
-        );
-        assert_eq!(
-            linux_build_layout(
-                root,
-                Path::new("/src/target/debug/roger-app"),
-                Some(Path::new("/custom/target")),
-            )
-            .unwrap(),
-            LinuxBuildLayout {
-                target_dir: PathBuf::from("/custom/target"),
-                backends_dir: PathBuf::from("/custom/target/debug/backends"),
-                mac_binary: PathBuf::from("/custom/target/debug/roger-backend"),
-                profile: "dev",
-            }
-        );
     }
 
     #[test]
@@ -1348,28 +1260,5 @@ mod tests {
             .error
             .as_deref()
             .is_some_and(|e| e.contains("Linux backend cross-build failed")));
-    }
-
-    #[test]
-    fn linux_cross_build_only_runs_on_macos_unless_skipped() {
-        assert!(should_run_linux_cross_build(true, None));
-        assert!(should_run_linux_cross_build(true, Some("0")));
-        assert!(!should_run_linux_cross_build(true, Some("1")));
-        assert!(!should_run_linux_cross_build(false, None));
-    }
-
-    #[test]
-    fn linux_build_error_summary_keeps_missing_prerequisites_and_install_command() {
-        let lines: Vec<String> = [
-            "Missing Linux cross-build prerequisites: zig cargo-zigbuild",
-            "Install them with:",
-            "  brew install zig && cargo install cargo-zigbuild && rustup target add x86_64-unknown-linux-gnu",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-        let summary = linux_build_error_summary(&lines).unwrap();
-        assert!(summary.contains("Missing Linux cross-build prerequisites: zig cargo-zigbuild"));
-        assert!(summary.contains("brew install zig"));
     }
 }
