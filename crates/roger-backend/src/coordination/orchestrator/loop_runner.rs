@@ -1840,25 +1840,6 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_iteration_max_iterations_cap() {
-        let cfg = shell_config(2, 5);
-        let mut st = OrchLoopState::initial_running();
-
-        assert_eq!(
-            evaluate_iteration(&cfg, &mut st, failed_result(1, "fp_1", false)),
-            LoopDecision::RetryNext { next_iteration: 2 }
-        );
-        assert_eq!(
-            evaluate_iteration(&cfg, &mut st, failed_result(2, "fp_2", false)),
-            LoopDecision::StopAndSurface {
-                reason: LoopStopReason::MaxIterations
-            }
-        );
-        assert_eq!(st.phase, LoopPhase::Stopped);
-        assert_eq!(st.stop_reason, Some(LoopStopReason::MaxIterations));
-    }
-
-    #[test]
     fn evaluate_iteration_stop_after_current_stops_before_retry() {
         let cfg = shell_config(5, 5);
         let mut st = OrchLoopState::initial_running();

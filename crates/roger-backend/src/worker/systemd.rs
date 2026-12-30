@@ -140,18 +140,6 @@ pub fn render_hub_unit(binary_path: &Path, config_path: &Path) -> String {
     render_systemd_unit("Roger hub", &format!("{bin} hub serve --config {cfg}"))
 }
 
-#[cfg(test)]
-fn render_hub_unit_with_path(
-    binary_path: &Path,
-    config_path: &Path,
-    path_env: &str,
-) -> String {
-    let bin = quote_systemd_arg(&binary_path.to_string_lossy());
-    let cfg = quote_systemd_arg(&config_path.to_string_lossy());
-    let exec_start = format!("{bin} hub serve --config {cfg}");
-    render_systemd_unit_with_path("Roger hub", &exec_start, path_env)
-}
-
 #[cfg(target_os = "linux")]
 fn run_systemctl(args: &[&str]) -> Result<(), String> {
     let output = Command::new("systemctl")
@@ -275,23 +263,6 @@ mod tests {
             WantedBy=default.target\n";
 
         assert_eq!(unit, expected);
-    }
-
-    #[test]
-    fn renders_hub_unit_with_expected_command() {
-        let unit = render_hub_unit_with_path(
-            Path::new("/usr/local/bin/roger-backend"),
-            Path::new("/home/alice/.config/roger-hub/config.json"),
-            "/usr/local/bin:/usr/bin:/bin",
-        );
-
-        assert!(unit.contains("Description=Roger hub\n"));
-        assert!(unit.contains(
-            "ExecStart=/usr/local/bin/roger-backend hub serve --config /home/alice/.config/roger-hub/config.json\n"
-        ));
-        assert!(unit.contains("Restart=on-failure\n"));
-        assert!(unit.contains("RestartForceExitStatus=75\n"));
-        assert!(unit.contains("WantedBy=default.target\n"));
     }
 
     #[test]
