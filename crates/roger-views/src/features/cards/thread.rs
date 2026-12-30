@@ -1,17 +1,25 @@
+use super::controls::{
+    merge_notice, open_work_button, retry_push_button, thread_controls, Notice,
+};
+use super::live::{parent_line, status_line};
 use super::model_flag;
 use super::shell::{
     body, checkout_progress_section, footer, head, heading, markdown, prose, CardButton,
 };
+use super::steps::steps;
+use crate::features::composer::{composer, Composer, Stop};
+use crate::features::inspector::followup::queued_tray;
 use crate::features::status_chips::relations_strip;
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Color, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab,
-    Selectable, TextAlign, TextStyle, UiAction,
+    BlockBreak, Color, DockAction, Edges, FontKind, FontWeight, IconKind, Role, Selectable,
+    TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{divider, hstack, label, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchTask, OrchTaskStatus, StatusRefTone, TaskCommand};
+use roger_state::features::composer::composer_field;
 use roger_state::features::dock::can_resume;
 use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
@@ -129,6 +137,10 @@ pub fn build_thread_card(
         }),
     );
 
+    content = content
+        .children(status_line(ctx, task))
+        .children(parent_line(ctx, task));
+
     if let Some(note) = ctx.state.kept_worktree_note(task) {
         content = content.child(
             prose(note, 12.5, FontWeight::Regular, tokens.text_muted)
@@ -141,57 +153,27 @@ pub fn build_thread_card(
         );
     }
 
-    if let Some(push_err) = task
+    let push_error = task
         .merge_push_error
         .as_deref()
         .map(str::trim)
-        .filter(|e| !e.is_empty() && task.acknowledged_at.as_deref().unwrap_or("").is_empty())
-    {
+        .filter(|e| !e.is_empty() && task.acknowledged_at.as_deref().unwrap_or("").is_empty());
+    if let Some(push_error) = push_error {
+        let retry = (merge_notice(task) == Some(Notice::PushFailed))
+            .then(|| retry_push_button(ctx, task));
         content = content.child(banner(
             ctx,
             "thread-card-push-error",
             Tone::Warning,
             "Merged, not pushed",
-            push_err,
-            Vec::new(),
+            push_error,
+            retry.into_iter().collect(),
         ));
-    } else if task.status.is_live() {
-        let activity = ctx
-            .state
-            .live_activity
-            .get(id)
-            .map(String::as_str)
-            .or(task.current_activity.as_deref())
-            .map(str::trim)
-            .filter(|a| !a.is_empty());
-        if let Some(activity) = activity {
-            content = content.child(
-                prose(activity, 12.5, FontWeight::Regular, tokens.text_secondary).with_selectable(
-                    Selectable {
-                        key: format!("thread-live:{id}"),
-                        brk: BlockBreak::Paragraph,
-                        ..Selectable::default()
-                    },
-                ),
-            );
-        }
-    } else if task.status == OrchTaskStatus::Queued {
-        if let Some(reason) = task
-            .queue_reason
-            .as_deref()
-            .map(str::trim)
-            .filter(|r| !r.is_empty())
-        {
-            content = content.child(
-                prose(reason, 12.5, FontWeight::Regular, tokens.text_muted).with_selectable(
-                    Selectable {
-                        key: format!("thread-queue:{id}"),
-                        brk: BlockBreak::Paragraph,
-                        ..Selectable::default()
-                    },
-                ),
-            );
-        }
+    }
+    content = content.children(thread_controls(ctx, task, |notice| {
+        push_error.is_none() || notice != Notice::PushFailed
+    }));
+    if task.status == OrchTaskStatus::Queued {
         content = content.children(checkout_progress_section(ctx, task));
     }
 
@@ -211,6 +193,7 @@ pub fn build_thread_card(
             Some(id),
         ));
     }
+    content = content.child(steps(ctx, task)).child(follow_up(ctx, task));
 
     let mut right_actions = Vec::new();
     if can_resume(task, false) {
@@ -259,17 +242,7 @@ pub fn build_thread_card(
             .icon(IconKind::X)
             .kbd("⌘2")
             .build(ctx),
-            CardButton::new(
-                "thread-open-activity",
-                "Open activity",
-                UiAction::OpenInspector {
-                    task_id: id.to_string(),
-                    tab: InspectorTab::Activity,
-                },
-            )
-            .variant(ButtonVariant::Ghost)
-            .icon(IconKind::Activity)
-            .build(ctx),
+            open_work_button(ctx, task),
         ],
         right_actions,
     );
@@ -282,6 +255,39 @@ pub fn build_thread_card(
         .child(content)
         .child(divider(tokens))
         .child(actions)
+}
+
+fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let id = task.id.as_str();
+    let field = composer_field(id);
+    let running = task.status == OrchTaskStatus::Running;
+    let input = composer(
+        ctx,
+        &Composer {
+            field: &field,
+            draft: id,
+            value: ctx.state.field_text(&field),
+            placeholder: "Follow up…",
+            lines: 1..=6,
+            submit: DockAction::SendFromCard(id.to_string()).into(),
+            send_label: if running {
+                "Queue follow-up"
+            } else {
+                "Send follow-up"
+            },
+            stop: running.then(|| Stop {
+                label: "Stop thread",
+                action: UiAction::StopActiveThread(id.to_string()),
+            }),
+            catch_all: false,
+        },
+    )
+    .with_label(format!("Follow up on {}", task.title));
+    Element::column(Role::Region)
+        .with_test_id("card-follow-up")
+        .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+        .children((!task.queued_messages.is_empty()).then(|| queued_tray(ctx, task)))
+        .child(input)
 }
 
 #[cfg(test)]

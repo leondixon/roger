@@ -1,4 +1,4 @@
-use super::activity_summary;
+use crate::runtime::oneshot;
 use super::routes::read_safe_workspace_text;
 use super::store::{self, CreateOrchArtifactParams, UpdateOrchArtifactParams};
 use super::types::{compact_single_line, OrchArtifact, OrchDecision, OrchEvent, OrchTask};
@@ -795,7 +795,7 @@ async fn execute_task_pipeline(
 
     let settings = state.db.get_settings().unwrap_or_default();
     let user_prompt = build_research_user_prompt(&state.db, task, summary, artifacts);
-    let raw_storyboard = activity_summary::run_antigravity_oneshot(
+    let raw_storyboard = oneshot::run_antigravity_oneshot(
         work_dir,
         RESEARCH_SYSTEM_PROMPT,
         &user_prompt,
@@ -982,7 +982,7 @@ async fn execute_pipeline(
 
     let settings = state.db.get_settings().unwrap_or_default();
     let user_prompt = build_user_prompt(&state.db, decision, artifacts);
-    let raw_storyboard = activity_summary::run_antigravity_oneshot(
+    let raw_storyboard = oneshot::run_antigravity_oneshot(
         work_dir,
         SYSTEM_PROMPT,
         &user_prompt,

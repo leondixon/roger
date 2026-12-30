@@ -160,6 +160,7 @@ impl AppState {
                     self.selected_deck_index = index.min(cards.len() - 1);
                     self.selected_task_id = Some(cards[self.selected_deck_index].task_id.clone());
                 }
+                self.close_left_steps();
                 None
             }
             UiAction::PrevDeckCard => {
@@ -606,20 +607,11 @@ impl AppState {
                 self.repo_popover_open = false;
                 self.action_in_repo_menu_open = false;
                 self.audit_target_repo_menu_open = false;
-                let effective_tab = if self.task_by_id(&task_id).is_some_and(OrchTask::is_repoless)
-                    && matches!(
-                        tab,
-                        InspectorTab::Diff | InspectorTab::Impact | InspectorTab::ReviewGuide
-                    ) {
-                    InspectorTab::Activity
-                } else {
-                    tab
-                };
+                let effective_tab = self.tab_for_thread(&task_id, tab);
                 self.selected_task_id = Some(task_id.clone());
                 self.inspector_task_id = Some(task_id.clone());
                 self.paused_card_task_id = None;
                 self.inspector_tab = effective_tab;
-                self.inspector_dialogue_expanded = false;
                 self.active_input = TextInputTarget::Inspector;
                 self.features.diff.filter = None;
                 self.want_guide();
@@ -638,21 +630,10 @@ impl AppState {
             UiAction::SelectInspectorTab(tab) => {
                 self.features.inspector.open_file = None;
                 self.features.diff.filter = None;
-                let is_repoless = self
-                    .inspector_task_id
-                    .as_deref()
-                    .and_then(|id| self.task_by_id(id))
-                    .is_some_and(OrchTask::is_repoless);
-                let effective_tab = if is_repoless
-                    && matches!(
-                        tab,
-                        InspectorTab::Diff | InspectorTab::Impact | InspectorTab::ReviewGuide
-                    ) {
-                    InspectorTab::Activity
-                } else {
-                    tab
+                self.inspector_tab = match self.inspector_task_id.as_deref() {
+                    Some(task_id) => self.tab_for_thread(task_id, tab),
+                    None => tab,
                 };
-                self.inspector_tab = effective_tab;
                 self.inspector_switcher_open = false;
                 self.action_in_repo_menu_open = false;
                 self.active_input = TextInputTarget::Inspector;
@@ -660,10 +641,6 @@ impl AppState {
                     self.want_guide();
                     self.load_inspector_tab(task_id);
                 }
-                None
-            }
-            UiAction::ToggleInspectorDialogue => {
-                self.inspector_dialogue_expanded = !self.inspector_dialogue_expanded;
                 None
             }
             UiAction::ToggleDecisionDiscuss => {

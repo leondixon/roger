@@ -16,7 +16,7 @@ Part of [Coordination](../domain.md). Global maps: [domain.md](../../../domain.m
 
 | Event | Transport | Producer -> Consumer | Payload Summary |
 |---|---|---|---|
-| `permission_requested`, `permission_resolved`, `approval_requested`, `approval_resolved` | `OrchEvent` (P; S on requested) -> `/api/ws` | `bus.rs` (bridged from `ServerEvent`) -> `orch_events`, `activity_summary` (Immediate), UI | `{ task_id, task_title?, permission/permission_id/outcome/approval }` |
+| `permission_requested`, `permission_resolved`, `approval_requested`, `approval_resolved` | `OrchEvent` (P) -> `/api/ws` | `bus.rs` (bridged from `ServerEvent`) -> `orch_events`, UI | `{ task_id, task_title?, permission/permission_id/outcome/approval }` |
 
 ### Consumed
 

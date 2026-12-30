@@ -1,8 +1,4 @@
 use super::review_jobs::ReviewJob;
-use super::activity_summary::{
-    self, ActivitySummarySchedulerConfig, SummaryRefreshPriority, TaskSummaryScheduleState,
-};
-use super::activity_summary::SummaryTestHook;
 use super::store::{self, UpdateOrchTaskParams};
 use super::update_hold::{LocalTurn, MergeRun, UpdateGate, UpdateHold};
 use super::subthreads;
@@ -20,10 +16,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, oneshot, Mutex, Notify, Semaphore};
+use tokio::sync::{broadcast, oneshot, Mutex, Notify};
 use uuid::Uuid;
 
-const MAX_CONCURRENT_BACKGROUND_SUMMARIES: usize = 4;
 const STALE_TASK_WATCHDOG_INTERVAL: Duration = Duration::from_secs(30);
 const STALE_TASK_MIN_AGE: Duration = Duration::from_secs(15);
 /// Longer than the ACP cancel grace period, after which the agent process is killed.
@@ -165,7 +160,6 @@ pub struct OrchestratorCoordinator {
     queued_merge_wip_messages: Arc<Mutex<HashMap<String, Option<String>>>>,
     queued_merge_runners: Arc<Mutex<HashSet<String>>>,
     active_merges: Arc<Mutex<HashSet<String>>>,
-    summary_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     plan_reply_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     plan_reply_turns: Arc<Mutex<HashMap<String, PlanReplyTurn>>>,
     plan_change_summary_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
@@ -177,10 +171,6 @@ pub struct OrchestratorCoordinator {
     pub(crate) catch_up_test_hook:
         Arc<std::sync::Mutex<Option<PlanChangeSummaryTestHook>>>,
     pub(crate) plan_split_test_hook: Arc<std::sync::Mutex<Option<PlanSplitTestHook>>>,
-    pub(crate) summary_scheduler: Arc<Mutex<HashMap<String, TaskSummaryScheduleState>>>,
-    pub(crate) summary_config: Arc<Mutex<ActivitySummarySchedulerConfig>>,
-    pub(crate) summary_semaphore: Arc<Semaphore>,
-    pub(crate) summary_test_hook: Arc<Mutex<Option<SummaryTestHook>>>,
     pub(crate) review_jobs: Arc<std::sync::Mutex<HashMap<String, ReviewJob>>>,
     pub(crate) review_test_hook: Arc<std::sync::Mutex<Option<ReviewTestHook>>>,
     startup_recovery: Arc<AtomicBool>,
@@ -228,7 +218,6 @@ impl OrchestratorCoordinator {
             queued_merge_wip_messages: Arc::new(Mutex::new(HashMap::new())),
             queued_merge_runners: Arc::new(Mutex::new(HashSet::new())),
             active_merges: Arc::new(Mutex::new(HashSet::new())),
-            summary_locks: Arc::new(Mutex::new(HashMap::new())),
             plan_reply_locks: Arc::new(Mutex::new(HashMap::new())),
             plan_reply_turns: Arc::new(Mutex::new(HashMap::new())),
             plan_change_summary_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -238,10 +227,6 @@ impl OrchestratorCoordinator {
             plan_change_summary_test_hook: Arc::new(std::sync::Mutex::new(None)),
             catch_up_test_hook: Arc::new(std::sync::Mutex::new(None)),
             plan_split_test_hook: Arc::new(std::sync::Mutex::new(None)),
-            summary_scheduler: Arc::new(Mutex::new(HashMap::new())),
-            summary_config: Arc::new(Mutex::new(ActivitySummarySchedulerConfig::default())),
-            summary_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_BACKGROUND_SUMMARIES)),
-            summary_test_hook: Arc::new(Mutex::new(None)),
             review_jobs: Arc::new(std::sync::Mutex::new(HashMap::new())),
             review_test_hook: Arc::new(std::sync::Mutex::new(None)),
             startup_recovery: Arc::new(AtomicBool::new(false)),
@@ -431,55 +416,6 @@ impl OrchestratorCoordinator {
     }
 
     fn fan_out(&self, state: &AppState, event: OrchEvent) {
-        let refresh_trigger: Option<(String, SummaryRefreshPriority)> = match &event {
-            OrchEvent::TaskCompleted { task_id, .. }
-            | OrchEvent::TaskTurnFinished { task_id, .. }
-            | OrchEvent::TaskFailed { task_id, .. }
-            | OrchEvent::TaskCancelled { task_id, .. }
-            | OrchEvent::PermissionRequested { task_id, .. }
-            | OrchEvent::ApprovalRequested { task_id, .. } => {
-                Some((task_id.clone(), SummaryRefreshPriority::Immediate))
-            }
-            OrchEvent::DecisionRequested { decision, .. } => {
-                Some((decision.task_id.clone(), SummaryRefreshPriority::Immediate))
-            }
-            OrchEvent::DecisionResolved { decision, .. } => {
-                Some((decision.task_id.clone(), SummaryRefreshPriority::Milestone))
-            }
-            OrchEvent::ArtifactPublished { artifact, .. }
-            | OrchEvent::ArtifactUpdated { artifact, .. } => {
-                Some((artifact.task_id.clone(), SummaryRefreshPriority::Milestone))
-            }
-            OrchEvent::TaskCreated { .. }
-            | OrchEvent::TaskUpdated { .. }
-            | OrchEvent::TaskDeleted { .. }
-            | OrchEvent::TaskProgress { .. }
-            | OrchEvent::PermissionResolved { .. }
-            | OrchEvent::ApprovalResolved { .. }
-            | OrchEvent::TaskActivitySummaryUpdated { .. }
-            | OrchEvent::TaskMergeCompleted { .. }
-            | OrchEvent::TaskMergeBlocked { .. }
-            | OrchEvent::PlanReplyUpdated { .. }
-            | OrchEvent::PlanReplyProgress { .. }
-            | OrchEvent::DecisionUpdated { .. }
-            | OrchEvent::PlanSideChatUpdated { .. }
-            | OrchEvent::PlanSideChatProgress { .. }
-            | OrchEvent::ArtifactSideChatUpdated { .. }
-            | OrchEvent::StandaloneChatUpdated { .. }
-            | OrchEvent::ThreadProposalUpdated { .. }
-            | OrchEvent::PlanExplainerStatus { .. }
-            | OrchEvent::McpSetupUpdated { .. }
-            | OrchEvent::WorkerPairCardUpdated { .. }
-            | OrchEvent::WorkspaceRepoCardUpdated { .. }
-            | OrchEvent::TerminalCardUpdated { .. }
-            | OrchEvent::VaultCardUpdated { .. }
-            | OrchEvent::WakeupStatus { .. }
-            | OrchEvent::TaskTestRunUpdated { .. }
-            | OrchEvent::ProjectOriginStatus { .. }
-            | OrchEvent::RepoCheckoutUpdated { .. }
-            | OrchEvent::RoutingCorrected { .. }
-            | OrchEvent::ModelChanged { .. } => None,
-        };
         let _ = self.bus_tx.send(event.clone());
         state
             .events
@@ -488,9 +424,6 @@ impl OrchestratorCoordinator {
         plan_explainer::on_event(state, &event);
         if event.triggers_wakeup() && !subthreads::is_subthread_event(&state.db, &event) {
             self.queue_wakeup(event);
-        }
-        if let Some((task_id, priority)) = refresh_trigger {
-            activity_summary::schedule_background_refresh(state, task_id, priority);
         }
     }
 
@@ -835,14 +768,6 @@ impl OrchestratorCoordinator {
         self.live_transcripts.lock().await.remove(task_id);
     }
 
-    pub async fn summary_lock_for(&self, task_id: &str) -> Arc<Mutex<()>> {
-        let mut guard = self.summary_locks.lock().await;
-        guard
-            .entry(task_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
-    }
-
     pub async fn plan_change_summary_lock_for(&self, artifact_id: &str) -> Arc<Mutex<()>> {
         let mut guard = self.plan_change_summary_locks.lock().await;
         guard
@@ -995,31 +920,6 @@ impl OrchestratorCoordinator {
 
     pub async fn has_active_merges(&self) -> bool {
         !self.active_merges.lock().await.is_empty() || self.update_gate.has_merge_run()
-    }
-
-    pub async fn cleanup_task_summary_state(&self, task_id: &str) {
-        self.summary_locks.lock().await.remove(task_id);
-        self.summary_scheduler.lock().await.remove(task_id);
-    }
-
-    #[cfg(test)]
-    pub async fn set_summary_scheduler_config(&self, config: ActivitySummarySchedulerConfig) {
-        *self.summary_config.lock().await = config;
-    }
-
-    #[cfg(test)]
-    pub async fn set_summary_test_hook(&self, hook: Option<SummaryTestHook>) {
-        *self.summary_test_hook.lock().await = hook;
-    }
-
-    #[cfg(test)]
-    pub async fn summary_schedule_stats(&self, task_id: &str) -> (usize, usize) {
-        self.summary_scheduler
-            .lock()
-            .await
-            .get(task_id)
-            .map(|s| (s.background_runs, s.background_skips))
-            .unwrap_or((0, 0))
     }
 }
 

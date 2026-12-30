@@ -1,4 +1,4 @@
-use super::{json_body, with_query, Ack};
+use super::{json_body, Ack};
 use crate::*;
 use serde_json::json;
 
@@ -7,7 +7,6 @@ api_commands! { TaskCommand, TaskReply;
     read RepoActivity {} Get "/api/orchestrator/repo-activity" => RepoActivityResponse, "load repo activity";
     read List {} Get "/api/orchestrator/tasks" => TasksResponse, "load threads";
     read Detail { task_id: String } Get route!("/api/orchestrator/tasks/{}", task_id) => TaskDetailResponse, "load this thread";
-    read ActivitySummary { task_id: String, refresh: bool } Get with_query(&route!("/api/orchestrator/tasks/{}/activity-summary", task_id), &[("refresh", super::flag(*refresh))]) => OrchActivitySummary, "summarise this thread";
     read CatchUp { task_id: String, body: ThreadCatchUpRequest } Post route!("/api/orchestrator/tasks/{}/catch-up", task_id), json_body(body) => ThreadCatchUp, "catch up on this thread";
     read Define { body: DefineRequest } Post "/api/orchestrator/define", json_body(body) => DefineResponse, "define this selection";
     write SetAutonomy { task_id: String, autonomy_mode: AutonomyMode } Post route!("/api/orchestrator/tasks/{}/autonomy", task_id), json_body(&SetTaskAutonomyBody { autonomy_mode: *autonomy_mode }) => SetTaskAutonomyResponse, "change autonomous mode";

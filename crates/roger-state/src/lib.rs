@@ -298,8 +298,6 @@ pub struct AppState {
     #[serde(default)]
     pub inspector_tab: InspectorTab,
     #[serde(default)]
-    pub inspector_dialogue_expanded: bool,
-    #[serde(default)]
     pub decision_discuss_open: bool,
     #[serde(default)]
     pub discuss_messages: Vec<(String, String)>,
@@ -522,8 +520,7 @@ impl Default for AppState {
             selected_project: None,
             threads_dock_view: ThreadsDockView::Recent,
             inspector_task_id: None,
-            inspector_tab: InspectorTab::Activity,
-            inspector_dialogue_expanded: false,
+            inspector_tab: InspectorTab::Diff,
             decision_discuss_open: false,
             discuss_messages: Vec::new(),
             perf_popover_open: false,

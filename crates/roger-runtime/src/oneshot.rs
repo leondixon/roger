@@ -330,7 +330,7 @@ pub async fn run_fast_summarizer(
         match run_helium_oneshot(workspace, system_prompt, user_prompt, settings).await {
             Ok((raw, model_label)) => return Some((raw, "helium", model_label)),
             Err(err) => {
-                eprintln!("[activity_summary] Helium summary failed ({err}); checking fallbacks");
+                eprintln!("[oneshot] Helium summary failed ({err}); checking fallbacks");
             }
         }
     }

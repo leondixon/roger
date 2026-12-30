@@ -1,6 +1,9 @@
+use super::controls::thread_controls;
 use super::shell::{body, footer, heading, markdown, CardButton};
+use super::steps::steps;
 use super::thread::{status_ink, thread_details};
 use crate::features::composer::{composer, Composer};
+use crate::features::inspector::followup::queued_tray;
 use crate::main_view::RenderCtx;
 use roger_core::{DockAction, Edges, FontWeight, IconKind, Role};
 use roger_kit::{divider, label, modal, split_wrapping_row, wrapping_row, ButtonVariant};
@@ -55,6 +58,11 @@ pub(crate) fn build_paused_card(ctx: &RenderCtx<'_>) -> Option<Element> {
                 ));
             }
 
+            content = content
+                .children(thread_controls(ctx, task, |_| true))
+                .child(steps(ctx, task))
+                .children((!task.queued_messages.is_empty()).then(|| queued_tray(ctx, task)));
+
             let field = composer_field(id);
             let input = composer(
                 ctx,
@@ -64,7 +72,7 @@ pub(crate) fn build_paused_card(ctx: &RenderCtx<'_>) -> Option<Element> {
                     value: ctx.state.field_text(&field),
                     placeholder: "Send something into this thread…",
                     lines: 1..=6,
-                    submit: DockAction::SendPaused(id.to_string()).into(),
+                    submit: DockAction::SendFromCard(id.to_string()).into(),
                     send_label: "Send to thread",
                     stop: None,
                     catch_all: false,

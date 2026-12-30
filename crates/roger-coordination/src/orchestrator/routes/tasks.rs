@@ -1,5 +1,4 @@
 use super::err_resp;
-use super::super::activity_summary;
 use super::super::blockers;
 use super::super::machine_runs;
 use super::super::bus::has_remaining_pending_gates;
@@ -30,13 +29,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-
-#[derive(Debug, Deserialize, Default)]
-pub(super) struct ActivitySummaryQuery {
-    #[serde(default)]
-    refresh: bool,
-}
-
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct ResumeTaskBody {
@@ -608,19 +600,6 @@ pub(super) async fn api_task_stop_test_run_by_id(
                 .await;
             Json(json!({ "stopped": stopped })).into_response()
         }
-        Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    }
-}
-
-
-pub(super) async fn api_task_activity_summary(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(q): Query<ActivitySummaryQuery>,
-) -> Response {
-    match activity_summary::get_or_generate_activity_summary(&state, &id, q.refresh).await {
-        Ok(Some(summary)) => Json(summary).into_response(),
         Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }

@@ -423,41 +423,6 @@ pub struct OrchTaskMessage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct OrchActivityStep {
-    #[serde(default)]
-    pub phase: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub status: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct OrchActivitySummary {
-    pub task_id: String,
-    #[serde(default)]
-    pub headline: String,
-    #[serde(default)]
-    pub current_focus: Option<String>,
-    #[serde(default)]
-    pub steps: Vec<OrchActivityStep>,
-    #[serde(default)]
-    pub source: String,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub cached: bool,
-    #[serde(default)]
-    pub fingerprint: String,
-    #[serde(default)]
-    pub message_count: usize,
-    #[serde(default)]
-    pub tool_call_count: usize,
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct OrchRoutingFeedback {
     pub id: String,
     #[serde(default)]

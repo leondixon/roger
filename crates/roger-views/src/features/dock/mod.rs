@@ -3,6 +3,7 @@ mod rows;
 mod status;
 
 pub(crate) use dialogs::flag_dialog;
+pub(crate) use rows::live_spinner;
 pub use rows::{robot_face_for_task, robot_tick};
 pub use status::readout;
 

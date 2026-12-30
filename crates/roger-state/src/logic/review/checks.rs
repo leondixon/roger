@@ -20,7 +20,7 @@ pub enum ReviewCheckTone {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewCheckTarget {
-    Activity,
+    Steps,
     Run,
 }
 
@@ -48,10 +48,10 @@ pub fn review_checks(task: &OrchTask, run: Option<&TaskTestRun>) -> Vec<ReviewCh
             id: "merge-override".to_string(),
             label: "Merged".to_string(),
             detail: "without passing tests".to_string(),
-            tooltip: "You merged this thread although its tests did not pass — click to view Activity"
+            tooltip: "You merged this thread although its tests did not pass — click to see the steps"
                 .to_string(),
             tone: ReviewCheckTone::Warning,
-            target: ReviewCheckTarget::Activity,
+            target: ReviewCheckTarget::Steps,
         });
     }
     if items.is_empty() && task.status == OrchTaskStatus::Testing {
@@ -59,9 +59,9 @@ pub fn review_checks(task: &OrchTask, run: Option<&TaskTestRun>) -> Vec<ReviewCh
             id: "testing".to_string(),
             label: "Final checks".to_string(),
             detail: "running".to_string(),
-            tooltip: "Final checks are running — click to view Activity".to_string(),
+            tooltip: "Final checks are running — click to see the steps".to_string(),
             tone: ReviewCheckTone::Accent,
-            target: ReviewCheckTarget::Activity,
+            target: ReviewCheckTarget::Steps,
         });
     }
     items
@@ -162,9 +162,9 @@ fn loop_check_item(
             id: "loop-check".to_string(),
             label,
             detail: format!("checking #{iter}"),
-            tooltip: format!("Verification check running (iteration {iter}) — click to view Activity"),
+            tooltip: format!("Verification check running (iteration {iter}) — click to see the steps"),
             tone: ReviewCheckTone::Accent,
-            target: ReviewCheckTarget::Activity,
+            target: ReviewCheckTarget::Steps,
         });
     }
     if state.phase == LoopPhase::Stopped {
@@ -195,9 +195,9 @@ fn loop_check_item(
             id: "loop-check".to_string(),
             label,
             detail,
-            tooltip: format!("{reason} — click to view Activity"),
+            tooltip: format!("{reason} — click to see the steps"),
             tone,
-            target: ReviewCheckTarget::Activity,
+            target: ReviewCheckTarget::Steps,
         });
     }
     None
@@ -269,7 +269,7 @@ fn completed_loop_check_item(
         detail,
         tooltip,
         tone,
-        target: ReviewCheckTarget::Activity,
+        target: ReviewCheckTarget::Steps,
     }
 }
 

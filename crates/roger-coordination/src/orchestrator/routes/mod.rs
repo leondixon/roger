@@ -72,7 +72,7 @@ use self::tasks::{
     api_send_task_message, api_set_task_autonomy, api_set_task_loop, api_set_task_node,
     api_spawn_followup_task,
     api_spawn_ticket_batch, api_start_task_now, api_stop_task, api_stop_task_loop,
-    api_task_activity_summary, api_task_catch_up, api_task_get_test_run, api_task_run_targets,
+    api_task_catch_up, api_task_get_test_run, api_task_run_targets,
     api_task_start_test_run, api_task_stop_test_run, api_task_stop_test_run_by_id,
     api_unblock_task, api_update_queued_message,
 };
@@ -245,10 +245,6 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route("/api/orchestrator/tasks/{id}/image", get(api_task_image))
         .route("/api/orchestrator/tasks/{id}/guide", get(api_task_guide))
         .route("/api/orchestrator/tasks/{id}/guide/generate", post(api_task_guide_generate))
-        .route(
-            "/api/orchestrator/tasks/{id}/activity-summary",
-            get(api_task_activity_summary),
-        )
         .route(
             "/api/orchestrator/tasks/{id}/catch-up",
             post(api_task_catch_up),
