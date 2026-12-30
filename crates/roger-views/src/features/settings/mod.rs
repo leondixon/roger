@@ -13,7 +13,9 @@ pub(crate) mod widgets;
 mod transfer;
 mod workers;
 pub(crate) use transfer::confirm_modal as transfer_confirm_modal;
-pub(crate) use workers::busy_update_modal;
+pub(crate) use workers::{
+    busy_update_modal, is_busy, is_manual_only, manual_only_reason, threads_on,
+};
 
 pub(crate) use search::Search;
 

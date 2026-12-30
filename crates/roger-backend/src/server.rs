@@ -29,6 +29,7 @@ pub(crate) struct ServeConfig {
     pub hub_name: Option<String>,
     pub public_url: Option<String>,
     pub hub_config: Option<PathBuf>,
+    pub update_watch: Option<crate::worker::boot_guard::Watch>,
 }
 
 pub(crate) fn build_app(state: impl Into<ServerState>, auth_token: Arc<String>) -> Router {
@@ -181,7 +182,10 @@ async fn wait_for_shutdown(shutdown_state: ServerState, exit_with_launcher: bool
         }
         sandbox_mode::force_exit_after(LAUNCHER_GONE_GRACE);
     } else {
-        shutdown_signal().await;
+        tokio::select! {
+            _ = shutdown_signal() => {}
+            _ = shutdown_state.hub_updater.restart_requested() => hub::updater::force_restart_soon(),
+        }
     }
     shutdown_state.sync.close();
     shutdown_state
@@ -203,6 +207,7 @@ pub(crate) async fn serve(config: ServeConfig) {
         hub_name,
         public_url,
         hub_config,
+        update_watch,
     } = config;
 
     if hub_mode && auth_token.trim().is_empty() {
@@ -284,6 +289,7 @@ pub(crate) async fn serve(config: ServeConfig) {
     state.workers.spawn_supervisor(state.app.clone());
     let startup_state = state.clone();
     let shutdown_state = state.clone();
+    let hub_updater = state.hub_updater.clone();
     let app = build_app(state, auth_token);
     sync::start(&startup_state);
 
@@ -299,6 +305,10 @@ pub(crate) async fn serve(config: ServeConfig) {
         providers::spawn_acp_prewarm(initial_settings);
     }
     spawn_media_snapshot_backfill(startup_state.db.clone());
+    if hub_mode {
+        let setup = hub::updater::Setup::this_hub(&startup_state.data_dir);
+        hub::updater::spawn(startup_state.clone(), setup, update_watch);
+    }
     let link_state = startup_state.clone();
     tokio::spawn(async move {
         http::projects::link_existing_github_projects(&link_state).await;
@@ -308,4 +318,5 @@ pub(crate) async fn serve(config: ServeConfig) {
         .with_graceful_shutdown(wait_for_shutdown(shutdown_state, exit_with_launcher))
         .await
         .expect("Server error");
+    hub_updater.exit_if_restarting();
 }

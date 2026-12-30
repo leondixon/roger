@@ -1,4 +1,6 @@
+use super::boot_guard;
 use super::builds;
+use super::git_build::{short_commit, validate_commit, Toolchain};
 use super::launchd::LAUNCHD_LABEL;
 use super::protocol::{
     WorkerCapabilities, WorkerHubBuildInfo, WorkerMismatchKind, WORKER_PROTOCOL_VERSION,
@@ -10,6 +12,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+
+pub use super::git_build::{missing_build_tools, remote_head, ManagedSource, TargetCommit};
 
 pub const BUILD_HEADER: &str = "x-roger-build";
 pub const MAX_BUILD_BYTES: usize = 1024 * 1024 * 1024;
@@ -69,13 +73,20 @@ impl UpdateTarget {
     }
 }
 
+pub fn supervised_by(label: &str) -> bool {
+    std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(label)
+        || super::systemd::is_running_under_systemd()
+}
+
+pub fn restart_under_supervisor() -> ! {
+    std::process::exit(75)
+}
+
 /// why: under launchd or systemd a failing exit also ends the agents this worker started, and the
 /// supervisor then starts the new build. Run by hand, nothing would start it again, so it replaces itself.
-fn restart(exe: &Path) {
-    if std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(LAUNCHD_LABEL)
-        || super::systemd::is_running_under_systemd()
-    {
-        std::process::exit(75);
+pub(crate) fn restart(exe: &Path) {
+    if supervised_by(LAUNCHD_LABEL) {
+        restart_under_supervisor();
     }
     let err = std::process::Command::new(exe)
         .args(std::env::args_os().skip(1))
@@ -122,6 +133,10 @@ fn stamp() -> &'static BuildStamp {
     STAMP
         .get()
         .unwrap_or_else(|| UNSTAMPED.get_or_init(BuildStamp::default))
+}
+
+pub(crate) fn stamped_inputs() -> &'static str {
+    stamp().inputs
 }
 
 pub fn build_commit() -> Option<String> {
@@ -478,22 +493,67 @@ pub fn read_build_for_worker(caps: &WorkerCapabilities) -> Result<(Vec<u8>, Stri
     builds::read_target_build(&target)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Replacing<'a> {
+    pub data_dir: &'a Path,
+    pub from_commit: Option<&'a str>,
+    pub to_commit: Option<&'a str>,
+}
+
 pub async fn install(exe: &Path, bytes: &[u8], expected: &str) -> Result<(), String> {
+    install_guarded(exe, bytes, expected, None).await
+}
+
+pub(crate) async fn install_guarded(
+    exe: &Path,
+    bytes: &[u8],
+    expected: &str,
+    replacing: Option<Replacing<'_>>,
+) -> Result<(), String> {
     if bytes.is_empty() || fingerprint(bytes) != expected {
         return Err("The new build arrived damaged, so nothing was changed.".into());
     }
     let next = exe.with_extension("next");
-    let result = try_and_swap(exe, &next, bytes).await;
+    let result = try_and_swap(exe, &next, bytes, expected, replacing).await;
     if result.is_err() {
         let _ = fs::remove_file(&next);
     }
     result
 }
 
-async fn try_and_swap(exe: &Path, next: &Path, bytes: &[u8]) -> Result<(), String> {
+async fn try_and_swap(
+    exe: &Path,
+    next: &Path,
+    bytes: &[u8],
+    build: &str,
+    replacing: Option<Replacing<'_>>,
+) -> Result<(), String> {
     let at = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     fs::write(next, bytes).map_err(|e| at(next, e))?;
     fs::set_permissions(next, fs::Permissions::from_mode(0o755)).map_err(|e| at(next, e))?;
+    trial(next).await?;
+    let Some(replacing) = replacing else {
+        return swap_in(exe, next);
+    };
+    // why: a pushed build or an unstamped one has no commit, so its file hash names it.
+    let named = |commit: Option<&str>, build: Option<&str>| match commit {
+        Some(commit) => commit.to_string(),
+        None => format!("build:{}", short_commit(build.unwrap_or("unknown"))),
+    };
+    boot_guard::arm(
+        replacing.data_dir,
+        exe,
+        &named(replacing.from_commit, build_id()),
+        &named(replacing.to_commit, Some(build)),
+    )?;
+    swap_in(exe, next).inspect_err(|_| {
+        if let Err(e) = boot_guard::disarm(replacing.data_dir) {
+            eprintln!("[update] {e}");
+        }
+    })
+}
+
+pub async fn trial(next: &Path) -> Result<(), String> {
     let trial = tokio::process::Command::new(next)
         .args(["worker", "help"])
         .stdin(std::process::Stdio::null())
@@ -509,27 +569,27 @@ async fn try_and_swap(exe: &Path, next: &Path, bytes: &[u8]) -> Result<(), Strin
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    if exe.exists() {
-        let previous = exe.with_extension("previous");
-        fs::copy(exe, &previous).map_err(|e| at(&previous, e))?;
-    }
-    fs::rename(next, exe).map_err(|e| at(exe, e))
+    Ok(())
 }
 
-fn augmented_path_env() -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        let cargo_bin = home.join(".cargo").join("bin");
-        if cargo_bin.is_dir() {
-            parts.push(cargo_bin.to_string_lossy().to_string());
-        }
+pub fn swap_in(exe: &Path, next_binary: &Path) -> Result<(), String> {
+    let at = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    let staged = exe.with_extension("next");
+    if next_binary != staged {
+        fs::copy(next_binary, &staged).map_err(|e| at(&staged, e))?;
     }
-    if let Ok(existing) = std::env::var("PATH") {
-        if !existing.trim().is_empty() {
-            parts.push(existing);
-        }
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+        .and_then(|()| fs::File::open(&staged)?.sync_all())
+        .map_err(|e| at(&staged, e))?;
+    if exe.exists() {
+        let previous = boot_guard::previous_build(exe);
+        let partial = exe.with_extension("previous-partial");
+        fs::copy(exe, &partial)
+            .and_then(|_| fs::File::open(&partial)?.sync_all())
+            .and_then(|()| fs::rename(&partial, &previous))
+            .map_err(|e| at(&previous, e))?;
     }
-    parts.join(":")
+    fs::rename(&staged, exe).map_err(|e| at(exe, e))
 }
 
 pub fn is_valid_roger_repo(dir: &Path) -> bool {
@@ -579,130 +639,69 @@ pub fn detect_source_dir(
 }
 
 pub fn has_git_and_cargo() -> bool {
-    let path_env = augmented_path_env();
-    let has_tool = |bin: &str| {
-        std::process::Command::new(bin)
-            .arg("--version")
-            .env("PATH", &path_env)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    has_tool("git") && has_tool("cargo")
+    missing_build_tools().is_empty()
 }
 
-fn summarize_cmd_stderr(stdout: &[u8], stderr: &[u8]) -> String {
-    let err_text = String::from_utf8_lossy(stderr);
-    let out_text = String::from_utf8_lossy(stdout);
-    let source = if !err_text.trim().is_empty() {
-        err_text
-    } else {
-        out_text
-    };
-    let lines: Vec<&str> = source
-        .lines()
-        .map(str::trim_end)
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-    let start = lines.len().saturating_sub(12);
-    lines[start..].join("\n")
+#[derive(Debug, Clone, Copy)]
+pub struct RebuildRequest<'a> {
+    pub exe: &'a Path,
+    pub data_dir: &'a Path,
+    pub configured_source_dir: Option<&'a Path>,
+    pub branch: Option<&'a str>,
+    pub repo_url: Option<&'a str>,
+    pub target_commit: Option<&'a str>,
+    pub running_commit: Option<&'a str>,
+    pub running_dirty: Option<bool>,
 }
 
-async fn run_cmd(
-    program: &str,
-    args: &[&str],
-    cwd: Option<&Path>,
-    path_env: &str,
-) -> Result<String, String> {
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args)
-        .env("PATH", path_env)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    }
-    let output = cmd
-        .output()
-        .await
-        .map_err(|e| format!("Failed to run `{program} {}`: {e}", args.join(" ")))?;
-    if !output.status.success() {
-        let summary = summarize_cmd_stderr(&output.stdout, &output.stderr);
-        return Err(format!(
-            "`{program} {}` failed ({}): {summary}",
-            args.join(" "),
-            output.status
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+pub async fn rebuild_from_git(request: RebuildRequest<'_>) -> Result<GitUpdateOutcome, String> {
+    rebuild_with(&Toolchain::system(), request).await
 }
 
-pub async fn rebuild_from_git(
-    exe: &Path,
-    data_dir: &Path,
-    configured_source_dir: Option<&Path>,
-    branch: Option<&str>,
-    repo_url: Option<&str>,
-    running_commit: Option<&str>,
-    running_dirty: Option<bool>,
+pub(crate) async fn rebuild_with(
+    tools: &Toolchain,
+    request: RebuildRequest<'_>,
 ) -> Result<GitUpdateOutcome, String> {
-    let path_env = augmented_path_env();
-    let branch = branch
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("main");
-    let managed_dir = data_dir.join("roger-src");
-    let source_dir = match detect_source_dir(data_dir, exe, configured_source_dir) {
+    let branch = non_empty(request.branch).unwrap_or("main");
+    let target = non_empty(request.target_commit)
+        .map(validate_commit)
+        .transpose()?;
+    let managed_dir = request.data_dir.join("roger-src");
+    let source_dir = match detect_source_dir(
+        request.data_dir,
+        request.exe,
+        request.configured_source_dir,
+    ) {
         Some(dir) => dir,
         None => {
-            let url = repo_url
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(DEFAULT_ROGER_REPO_URL);
-            if let Some(parent) = managed_dir.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("create {}: {e}", parent.display()))?;
-            }
-            let dest = managed_dir.to_string_lossy().to_string();
-            run_cmd(
-                "git",
-                &["clone", "--branch", branch, "--single-branch", url, &dest],
-                None,
-                &path_env,
-            )
-            .await?;
+            let url = non_empty(request.repo_url).unwrap_or(DEFAULT_ROGER_REPO_URL);
+            tools.clone_repo(url, branch, &managed_dir).await?;
             managed_dir.clone()
         }
     };
     let is_managed = source_dir == managed_dir;
 
-    run_cmd("git", &["fetch", "origin", branch], Some(&source_dir), &path_env).await?;
-    let remote_ref = format!("origin/{branch}");
-    let mut log_args = vec!["log", "-1", "--format=%H", remote_ref.as_str(), "--"];
-    log_args.extend(stamp().inputs.lines().map(str::trim).filter(|l| !l.is_empty()));
-    let remote_full = run_cmd("git", &log_args, Some(&source_dir), &path_env).await?;
-    let remote_sha: String = remote_full.trim().chars().take(12).collect();
-    if remote_sha.is_empty() {
-        return Err(format!("origin/{branch} has no commit touching the backend's build inputs."));
-    }
+    tools.fetch(&source_dir, branch).await?;
+    let wanted = match &target {
+        Some(commit) => tools.pinned_commit(&source_dir, branch, commit).await?,
+        None => tools.last_input_commit(&source_dir, branch).await?,
+    };
+    let short = short_commit(&wanted);
 
-    if commits_match(Some(&remote_sha), running_commit) && running_dirty != Some(true) {
+    if commits_match(Some(&short), request.running_commit) && request.running_dirty != Some(true) {
         return Ok(GitUpdateOutcome::AlreadyUpToDate {
             branch: branch.to_string(),
-            commit: remote_sha,
+            commit: short,
         });
     }
 
     if !is_managed {
-        let dirty = run_cmd(
-            "git",
-            &["status", "--porcelain", "--untracked-files=no"],
-            Some(&source_dir),
-            &path_env,
-        )
-        .await?;
+        let dirty = tools
+            .git(
+                &["status", "--porcelain", "--untracked-files=no"],
+                Some(&source_dir),
+            )
+            .await?;
         if !dirty.is_empty() {
             return Err(format!(
                 "Source checkout at {} has uncommitted changes; commit or stash them before auto-updating.",
@@ -711,46 +710,30 @@ pub async fn rebuild_from_git(
         }
     }
 
-    run_cmd(
-        "git",
-        &["checkout", "-B", branch, &remote_ref],
-        Some(&source_dir),
-        &path_env,
-    )
-    .await?;
+    let remote_ref = format!("origin/{branch}");
+    let mut checkout = vec!["checkout"];
+    if is_managed {
+        checkout.push("--force");
+    }
+    match &target {
+        Some(_) => checkout.extend(["--detach", wanted.as_str()]),
+        None => checkout.extend(["-B", branch, remote_ref.as_str()]),
+    }
+    tools.git(&checkout, Some(&source_dir)).await?;
 
-    run_cmd(
-        "cargo",
-        &[
-            "build",
-            "--release",
-            // why: the shipped profile compiles on one core, which nearly exhausts the hub's update timeout on a Raspberry Pi.
-            "--config",
-            "profile.release.codegen-units=16",
-            "--config",
-            "profile.release.lto=\"off\"",
-            "-p",
-            "roger-backend",
-            "--bin",
-            "roger-backend",
-        ],
-        Some(&source_dir),
-        &path_env,
-    )
-    .await?;
-
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| source_dir.join("target"));
-    let built_bin = target_dir.join("release").join("roger-backend");
+    let built_bin = tools.cargo_build(&source_dir, Some(request.exe)).await?;
     let bytes = fs::read(&built_bin)
         .map_err(|e| format!("Cannot read rebuilt binary at {}: {e}", built_bin.display()))?;
     let sha = fingerprint(&bytes);
-    install(exe, &bytes, &sha).await?;
+    let replacing = Replacing {
+        data_dir: request.data_dir,
+        from_commit: request.running_commit,
+        to_commit: Some(&short),
+    };
+    install_guarded(request.exe, &bytes, &sha, Some(replacing)).await?;
     Ok(GitUpdateOutcome::Updated(GitUpdateResult {
         build_id: sha,
-        commit: remote_sha,
+        commit: short,
     }))
 }
 
@@ -927,15 +910,16 @@ mod tests {
             .take(12)
             .collect();
 
-        let outcome = rebuild_from_git(
-            &base.join("roger-backend"),
-            &data,
-            Some(&work),
-            Some("main"),
-            None,
-            Some(&head_short),
-            Some(false),
-        )
+        let outcome = rebuild_from_git(RebuildRequest {
+            exe: &base.join("roger-backend"),
+            data_dir: &data,
+            configured_source_dir: Some(&work),
+            branch: Some("main"),
+            repo_url: None,
+            target_commit: None,
+            running_commit: Some(&head_short),
+            running_dirty: Some(false),
+        })
         .await
         .expect("already up to date should succeed");
 

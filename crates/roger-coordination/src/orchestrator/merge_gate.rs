@@ -207,6 +207,9 @@ async fn read_crates_on_worker(
         METADATA_TIMEOUT,
     );
     let mut note = |waiting: Option<String>| {
+        state
+            .orchestrator
+            .set_merge_run_waiting(&task.id, waiting.is_some());
         if let Ok(Some(mut current)) = store::get_task(&state.db, &task.id) {
             if current.current_activity != waiting {
                 current.current_activity = waiting.clone();
@@ -456,6 +459,9 @@ impl Session<'_> {
         let base_branch = self.base_branch;
         let check = &mut self.check;
         let mut note = |waiting: Option<String>| {
+            state
+                .orchestrator
+                .set_merge_run_waiting(&task.id, waiting.is_some());
             if check.reason != waiting && !is_overridden(state, &task.id, &check.head_sha) {
                 check.reason = waiting;
                 save(state, &task.id, check, Some(activity(check, base_branch)));

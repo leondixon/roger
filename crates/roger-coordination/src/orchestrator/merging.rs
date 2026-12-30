@@ -1398,7 +1398,10 @@ pub(crate) async fn maybe_run_queued_merge(state: AppState, task_id: String) {
         return;
     }
     tokio::spawn(async move {
-        let retry = run_queued_merge_inner(&state, &task_id).await;
+        let retry = {
+            let _run = state.orchestrator.begin_merge_run(&task_id).await;
+            run_queued_merge_inner(&state, &task_id).await
+        };
         state
             .orchestrator
             .release_queued_merge_runner(&task_id)

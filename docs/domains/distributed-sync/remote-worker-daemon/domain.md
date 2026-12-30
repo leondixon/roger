@@ -4,7 +4,7 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 ## Owning Paths
 
-`crates/roger-worker/src/{cli,server,protocol,outbox,exec,git_sync,mcp_proxy,config_sync,builds,self_update,launchd,systemd}.rs`
+`crates/roger-worker/src/{cli,server,protocol,outbox,exec,git_sync,mcp_proxy,config_sync,builds,git_build,boot_guard,self_update,launchd,systemd}.rs`
 
 ## Core Types
 

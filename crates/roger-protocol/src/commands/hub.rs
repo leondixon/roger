@@ -1,4 +1,4 @@
-use super::Ack;
+use super::{json_body, Ack};
 use crate::*;
 
 api_commands! { HubCommand, HubReply;
@@ -7,5 +7,8 @@ api_commands! { HubCommand, HubReply;
     write OpenPhoneApp {} Post "/api/hub/phone-app" => PhoneApp, "serve the phone app";
     read Devices {} Get "/api/hub/devices" => DevicesResponse, "load the hub's devices";
     write PairMac {} Post "/api/hub/devices/pairings" => PairingCodeResponse, "make a code to pair a Mac";
+    read UpdateStatus {} Get "/api/hub/update" => HubUpdateStatus, "load the hub's update status";
+    write Update { action: HubUpdateAction } Post "/api/hub/update", json_body(&HubUpdateAsk { action: *action }) => HubUpdateStatus, "update the hub";
+    write FollowMain { follow_main: bool } Put "/api/hub/update", json_body(&HubUpdateSettings { follow_main: *follow_main }) => HubUpdateStatus, "change whether the hub follows main";
     write RevokeDevice { id: String } Delete route!("/api/hub/devices/{}", id) => Ack, "revoke the device";
 }

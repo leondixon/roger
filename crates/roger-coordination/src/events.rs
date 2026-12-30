@@ -98,6 +98,8 @@ pub enum ServerEvent {
     HubTransferUpdated(roger_protocol::TransferStatus),
     #[serde(rename = "hub:workers_updated")]
     HubWorkersUpdated(roger_protocol::HubWorkersResponse),
+    #[serde(rename = "hub:update_changed")]
+    HubUpdateChanged(roger_protocol::HubUpdateStatus),
     #[serde(rename = "devices:updated")]
     DevicesUpdated(roger_protocol::DevicesResponse),
     #[serde(rename = "orchestrator:event")]

@@ -1757,3 +1757,170 @@ fn fixing_the_classification_is_still_reachable_from_the_chip() {
     );
     assert!(requests(&mut app).is_empty());
 }
+
+fn with_outdated_worker(active_slots: usize) -> AppState {
+    let mut state = with_usage_and_load();
+    state.workers[0].update_available = true;
+    state.workers[0].telemetry.active_slots = active_slots;
+    state
+}
+
+fn open_workers_popover(state: AppState) -> TestHarness<impl ViewRenderer> {
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-workers-pill" },
+            { "op": "wait", "seconds": 1 }
+        ]),
+    );
+    app.take_effects();
+    app
+}
+
+fn assert_inside_popover(app: &mut TestHarness<impl ViewRenderer>, ids: &[&str]) {
+    let nodes = app.render_frame().unwrap().ui_tree.nodes;
+    let bounds = |id: &str| {
+        nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("{id} is on screen"))
+            .bounds
+    };
+    let popover = bounds("dock-compute");
+    assert!(popover.y >= 0.0 && popover.bottom() <= 900.0, "{popover:?}");
+    for id in ids {
+        let inside = bounds(id);
+        assert!(
+            inside.x >= popover.x && inside.right() <= popover.right(),
+            "{id} {inside:?} leaves {popover:?}"
+        );
+    }
+}
+
+#[test]
+fn an_idle_outdated_worker_updates_on_one_click_in_the_popover() {
+    let mut app = open_workers_popover(with_outdated_worker(0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "dock-worker-update-w1", "label_contains": "Update" },
+            { "op": "assert_absent", "test_id": "dock-worker-force-w1" }
+        ]),
+    );
+    assert_inside_popover(&mut app, &["dock-worker-update-w1"]);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "dock-worker-update-w1" }]),
+    );
+    assert_eq!(
+        requests(&mut app),
+        [WorkerCommand::Upgrade { id: "w1".into() }.into()]
+    );
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "dock-compute" }]),
+    );
+}
+
+#[test]
+fn a_busy_outdated_worker_is_forced_only_after_confirming() {
+    let mut app = open_workers_popover(with_outdated_worker(1));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "dock-worker-update-w1" },
+            { "op": "click", "test_id": "dock-worker-force-w1" },
+            { "op": "assert_node", "test_id": "dock-worker-confirm-w1", "label_contains": "Interrupts 1 running thread" },
+            { "op": "assert_node", "test_id": "dock-compute" }
+        ]),
+    );
+    assert_eq!(requests(&mut app), []);
+    assert_inside_popover(
+        &mut app,
+        &[
+            "dock-worker-force-confirm-w1",
+            "dock-worker-force-cancel-w1",
+        ],
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-worker-force-cancel-w1" },
+            { "op": "assert_absent", "test_id": "dock-worker-confirm-w1" },
+            { "op": "assert_node", "test_id": "dock-compute" }
+        ]),
+    );
+    assert_eq!(requests(&mut app), []);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-worker-force-w1" },
+            { "op": "click", "test_id": "dock-worker-force-confirm-w1" },
+            { "op": "assert_node", "test_id": "dock-compute" }
+        ]),
+    );
+    assert_eq!(
+        requests(&mut app),
+        [WorkerCommand::ForceUpgrade { id: "w1".into() }.into()]
+    );
+}
+
+#[test]
+fn the_popover_offers_an_update_only_where_one_can_start() {
+    let buttons = json!([
+        { "op": "assert_absent", "test_id": "dock-worker-update-w1" },
+        { "op": "assert_absent", "test_id": "dock-worker-force-w1" }
+    ]);
+    let mut app = open_workers_popover(with_usage_and_load());
+    run(&mut app, buttons.clone());
+
+    let mut offline = with_outdated_worker(0);
+    offline.workers[0].status = WorkerNodeStatus::Offline;
+    run(&mut open_workers_popover(offline), buttons.clone());
+
+    for (update, said) in [
+        (WorkerUpdateState::Uploading, "Uploading"),
+        (WorkerUpdateState::Building, "Building"),
+        (WorkerUpdateState::Restarting, "Restarting"),
+        (WorkerUpdateState::Unsupported, "Update by hand"),
+    ] {
+        let mut state = with_outdated_worker(1);
+        state.workers[0].update_status.state = update;
+        let mut app = open_workers_popover(state);
+        run(
+            &mut app,
+            json!([{ "op": "assert_node", "test_id": "dock-worker-update-state-w1", "label_contains": said }]),
+        );
+        run(&mut app, buttons.clone());
+    }
+
+    let mut failed = with_outdated_worker(0);
+    failed.workers[0].update_status.state = WorkerUpdateState::Failed;
+    failed.workers[0].update_status.error = Some(
+        "Could not send the update to studio: the connection was refused by the worker".into(),
+    );
+    let mut app = open_workers_popover(failed);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "dock-worker-update-state-w1", "label_contains": "connection was refused" },
+            { "op": "assert_node", "test_id": "dock-worker-update-w1" }
+        ]),
+    );
+    assert_inside_popover(
+        &mut app,
+        &["dock-worker-update-state-w1", "dock-worker-update-w1"],
+    );
+
+    let mut waiting = with_outdated_worker(0);
+    waiting.workers[0].update_status.state = WorkerUpdateState::WaitingForIdle;
+    let mut app = open_workers_popover(waiting);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "dock-worker-update-state-w1", "label_contains": "Waiting for idle" },
+            { "op": "assert_node", "test_id": "dock-worker-force-w1" }
+        ]),
+    );
+}

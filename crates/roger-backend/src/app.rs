@@ -30,6 +30,7 @@ pub struct ServerState {
     pub web_dir: Option<PathBuf>,
     pub hub_transfer: Arc<TransferService>,
     pub phone_app: Arc<crate::hub::phone_app::PhoneAppService>,
+    pub hub_updater: Arc<crate::hub::updater::HubUpdater>,
 }
 
 impl ServerState {
@@ -64,6 +65,7 @@ impl ServerState {
             web_dir: None,
             hub_transfer: Arc::default(),
             phone_app: Arc::default(),
+            hub_updater: Arc::new(crate::hub::updater::HubUpdater::new(&app.data_dir)),
             app,
         }
     }
