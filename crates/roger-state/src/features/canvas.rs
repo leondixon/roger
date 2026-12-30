@@ -142,6 +142,7 @@ fn deck_card_sign(card: &DeckCard) -> Option<OrbitSign> {
         | DeckCardKind::McpSetup
         | DeckCardKind::WorkerPair
         | DeckCardKind::WorkspaceRepo
+        | DeckCardKind::MachineRun
         | DeckCardKind::Terminal
         | DeckCardKind::VaultSecret => None,
     }
