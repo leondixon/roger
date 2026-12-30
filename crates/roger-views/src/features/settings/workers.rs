@@ -862,7 +862,7 @@ fn hub(view: &View<'_>) -> Element {
     };
     let verb = if shown { "Hide" } else { "Show" };
     let token_placeholder = if hub.has_saved_token {
-        "Saved in Keychain"
+        "Saved on this computer"
     } else {
         "Hub token or pairing code"
     };

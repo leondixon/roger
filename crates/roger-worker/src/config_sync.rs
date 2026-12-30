@@ -211,7 +211,7 @@ mod tests {
 
         let res1 = apply_config_bundle(&db, &mcp, &agents, &dir, &bundle_v1).unwrap();
         assert_eq!(res1.secret_count, 3);
-        let collected1 = crate::github_tokens::collect_worker_git_credentials(&dir);
+        let collected1 = crate::github_tokens::collect_worker_git_credentials(&dir).unwrap();
         assert_eq!(collected1.len(), 2);
         assert_eq!(collected1.get("acme").map(String::as_str), Some("ghp_acme_v1"));
         assert_eq!(collected1.get("beta").map(String::as_str), Some("ghp_beta_v1"));
@@ -238,7 +238,7 @@ mod tests {
 
         let res2 = apply_config_bundle(&db, &mcp, &agents, &dir, &bundle_v2).unwrap();
         assert_eq!(res2.secret_count, 2);
-        let collected2 = crate::github_tokens::collect_worker_git_credentials(&dir);
+        let collected2 = crate::github_tokens::collect_worker_git_credentials(&dir).unwrap();
         assert_eq!(collected2.len(), 1);
         assert_eq!(collected2.get("acme").map(String::as_str), Some("ghp_acme_v2"));
         assert!(!collected2.contains_key("beta"));
@@ -255,7 +255,7 @@ mod tests {
 
         let res3 = apply_config_bundle(&db, &mcp, &agents, &dir, &bundle_v3).unwrap();
         assert_eq!(res3.secret_count, 1);
-        assert!(crate::github_tokens::collect_worker_git_credentials(&dir).is_empty());
+        assert!(crate::github_tokens::collect_worker_git_credentials(&dir).unwrap().is_empty());
         assert_eq!(
             mcp.secrets()
                 .get("mcp/demo/header/Authorization")

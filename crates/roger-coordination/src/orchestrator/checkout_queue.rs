@@ -385,12 +385,18 @@ pub fn plan_checkouts(
     })
 }
 
-fn lookup_local_github_token(state: &AppState, github_repo: &str) -> Option<String> {
-    let owner = github_owner(github_repo)?.trim().to_ascii_lowercase();
+fn lookup_local_github_token(
+    state: &AppState,
+    github_repo: &str,
+) -> Result<Option<String>, String> {
+    let Some(owner) = github_owner(github_repo).map(|owner| owner.trim().to_ascii_lowercase())
+    else {
+        return Ok(None);
+    };
     if owner.is_empty() {
-        return None;
+        return Ok(None);
     }
-    collect_worker_git_credentials(&state.data_dir).remove(&owner)
+    Ok(collect_worker_git_credentials(&state.data_dir)?.remove(&owner))
 }
 
 async fn run_local_checkout(
@@ -412,18 +418,24 @@ async fn run_local_checkout(
         );
     });
 
-    let req = CheckoutRequest {
-        repo_id: planned.repo_id.clone(),
-        github_repo: planned.github_repo.clone(),
-        remote_url: planned.remote_url.clone(),
-        base_branch: planned.base_branch.clone(),
-        projects_root: projects_root.to_path_buf(),
-        saved_path: planned.saved_path.clone(),
-        github_token: lookup_local_github_token(state, &planned.github_repo),
-        allow_reclone_missing_saved,
+    let checkout = match lookup_local_github_token(state, &planned.github_repo) {
+        Ok(github_token) => {
+            let req = CheckoutRequest {
+                repo_id: planned.repo_id.clone(),
+                github_repo: planned.github_repo.clone(),
+                remote_url: planned.remote_url.clone(),
+                base_branch: planned.base_branch.clone(),
+                projects_root: projects_root.to_path_buf(),
+                saved_path: planned.saved_path.clone(),
+                github_token,
+                allow_reclone_missing_saved,
+            };
+            ensure_checkout(req, Some(on_progress)).await
+        }
+        Err(message) => Err(message),
     };
 
-    let final_state = match ensure_checkout(req, Some(on_progress)).await {
+    let final_state = match checkout {
         Ok(st) => st,
         Err(message) => CheckoutState::Failed {
             reason: CheckoutFailure::Unknown,

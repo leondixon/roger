@@ -597,21 +597,17 @@ async fn inspect(state: &ServerState, node_id: &str) -> Result<TransferReport, S
             &phone_fix,
         ));
     }
-    if is_linux {
-        checks.push(checked(
-            "Secret storage",
-            reply.keychain_ok,
-            format!("Saved keys are encrypted with {name}'s local key file"),
-            &format!("Ensure ~/.config/roger/mcp_secrets.key is readable and writable on {name}."),
-        ));
+    let key_path = if is_linux {
+        "~/.config/roger/mcp_secrets.key"
     } else {
-        checks.push(checked(
-            "Keychain",
-            reply.keychain_ok,
-            format!("Saved keys are locked with {name}'s Keychain"),
-            &format!("Log in on {name} and unlock its Keychain."),
-        ));
-    }
+        "~/.config/roger/keys"
+    };
+    checks.push(checked(
+        "Secret storage",
+        reply.secret_store_ok,
+        format!("Saved keys are encrypted with a key file on {name}"),
+        &format!("Make sure only your user on {name} can read and write {key_path}."),
+    ));
     checks.push(checked(
         "Projects",
         reply.unreadable_repos.is_empty(),

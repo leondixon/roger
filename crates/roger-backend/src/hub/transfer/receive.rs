@@ -300,10 +300,10 @@ async fn check_handler(
         serde_json::from_slice(&body).map_err(|_| Fail::bad("Invalid check request"))?;
     let host = receiver.host().clone();
     let https_port = ask.https_port;
-    let (facts, keychain_ok) = blocking(move || {
+    let (facts, secret_store_ok) = blocking(move || {
         let facts = host.facts(https_port)?;
-        let keychain_ok = probe_keychain(host.as_ref()).is_ok();
-        Ok((facts, keychain_ok))
+        let secret_store_ok = probe_secret_store(host.as_ref()).is_ok();
+        Ok((facts, secret_store_ok))
     })
     .await?;
     let tokens: BTreeMap<String, String> = ask
@@ -334,21 +334,21 @@ async fn check_handler(
         tailscale_name: facts.tailscale_name,
         https_port_free: facts.https_port_free,
         funnel_off: facts.funnel_off,
-        keychain_ok,
+        secret_store_ok,
         hub_service_installed: facts.hub_service_installed,
         unreadable_repos,
         warnings: facts.warnings,
     }))
 }
 
-fn probe_keychain(host: &dyn HubHost) -> Result<(), String> {
+fn probe_secret_store(host: &dyn HubHost) -> Result<(), String> {
     let root = host.layout().root;
     let root_existed = root.exists();
-    let probe = root.join(format!("keychain-check-{}", uuid::Uuid::new_v4().simple()));
+    let probe = root.join(format!("secret-check-{}", uuid::Uuid::new_v4().simple()));
     private_dir(&probe)?;
     let written = SecretStore::open(&probe).set("check", "ok");
     let read = written.and_then(|()| SecretStore::open(&probe).get("check"));
-    let forgotten = host.forget_secret_key(&probe);
+    let forgotten = SecretStore::open(&probe).forget_folder_key();
     let removed = fs::remove_dir_all(&probe).map_err(|e| e.to_string());
     if !root_existed {
         let _ = fs::remove_dir(&root);
@@ -716,6 +716,10 @@ async fn bring_up(
     let incoming = layout.incoming_dir(&record.id);
     let warnings = clone_repos(receiver, record, &incoming, keys).await?;
 
+    // why: the new hub's keys take over this folder's key file, so an earlier hub's Keychain key
+    // has to be moved first or undoing this start could not open its saved keys.
+    let earlier = layout.data_dir();
+    blocking(move || SecretStore::open(&earlier).import_old_key()).await?;
     swap_in(&layout, record)?;
     let data_dir = layout.data_dir();
     let (store_dir, secrets) = (data_dir.clone(), keys.clone());
