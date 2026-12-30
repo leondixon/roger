@@ -10,7 +10,7 @@ use roger_core::{
     Role, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{
-    divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_scope, spacer,
+    divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_memory, spacer,
     split_wrapping_row, wrapping_row,
 };
 use roger_layout::{Align, Element, LayoutStyle};
@@ -50,10 +50,11 @@ pub(super) fn build_plan_step_decision(
     decision: Option<&OrchDecision>,
 ) -> Element {
     let tokens = ctx.tokens;
-    let mut container = scroll_scope(
+    let mut container = scroll_memory(
         scroll_area(ctx.ui, "plan-decision-body", tokens),
         ctx.ui,
         format!("{}:{}", card.id, ctx.state.plan_step),
+        None,
     )
     .with_style(
         LayoutStyle::column()
@@ -827,10 +828,11 @@ pub(super) fn build_plan_step_approve(
         ))
         .children(settled_header);
 
-    let mut body = scroll_scope(
+    let mut body = scroll_memory(
         scroll_area(ctx.ui, "plan-approve-body", tokens),
         ctx.ui,
         card.id.as_str(),
+        None,
     )
         .with_style(
             LayoutStyle::column()
