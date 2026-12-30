@@ -192,7 +192,7 @@ fn steps_load_when_opened_and_show_live_and_recorded_work() {
     assert!(!asked(&mut app).contains(&detail));
 
     click(&mut app, "card-steps-toggle-t1");
-    assert_eq!(asked(&mut app), [detail.clone()]);
+    assert_eq!(asked(&mut app), std::slice::from_ref(&detail));
     app.state_mut()
         .apply_failure(&detail.clone().into(), &ApiError::local("Backend unreachable"));
     run(
