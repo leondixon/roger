@@ -194,7 +194,12 @@ fn settings_sections_stay_inside_narrow_and_compact_containers() {
                     id: id.into(),
                     available: true,
                     version: Some("1.0.0".into()),
-                    logged_in: true,
+                    logged_in: id != "codex",
+                    problem: (id == "codex").then(|| AgentProblem {
+                        kind: AgentProblemKind::FailedToRun,
+                        detail: "/home/pi/.nvm/versions/node/v22.12.1/bin/codex: Exec format error"
+                            .into(),
+                    }),
                 })
                 .collect(),
             cpu_model: Some("Apple M2 Ultra 24-core".into()),
@@ -237,6 +242,14 @@ fn settings_sections_stay_inside_narrow_and_compact_containers() {
                 );
             }
         }
+        let frame = app.render_frame().unwrap();
+        assert!(
+            frame
+                .ui_tree
+                .find_by_test_id("worker-agent-problem-omarchy-codex")
+                .is_some(),
+            "{label}: the reason codex is unavailable is missing"
+        );
         shot(&mut app, &format!("settings-workers-{label}"));
     }
 }

@@ -1,3 +1,4 @@
+use roger_backend_models::worker_types::AgentProblemKind;
 use super::check_log;
 use super::host::free_bytes;
 use super::source::{self, CopySpec};
@@ -504,20 +505,45 @@ async fn inspect(state: &ServerState, node_id: &str) -> Result<TransferReport, S
         &format!("Free up space on {this_machine_lower}."),
     ));
     let here = signed_in_here(state).await?;
-    let missing: Vec<String> = here
+    let missing: Vec<(&String, String, String)> = here
         .iter()
-        .filter(|id| {
-            !probe
-                .capabilities
-                .agents
-                .iter()
-                .any(|agent| &&agent.id == id && agent.logged_in)
+        .filter_map(|id| {
+            let agent = probe.capabilities.agents.iter().find(|a| &a.id == id);
+            if agent.is_some_and(|a| a.logged_in) {
+                return None;
+            }
+            let (reason, fix) = match agent.and_then(|a| a.problem.as_ref()) {
+                Some(problem) => {
+                    let mut reason = format!("{id} {}", problem.kind.reason());
+                    if problem.kind == AgentProblemKind::FailedToRun {
+                        reason = format!("{reason} ({})", problem.detail);
+                    }
+                    (reason, problem.kind.fix(id, &name))
+                }
+                None => (
+                    format!("{id} is unavailable"),
+                    format!("Update the worker on {name} in Settings, Workers to see why."),
+                ),
+            };
+            Some((id, reason, fix))
         })
-        .cloned()
         .collect();
     let any_shared = here.is_empty() || missing.len() < here.len();
+    let reasons = missing
+        .iter()
+        .map(|(_, reason, _)| reason.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let mut fixes: Vec<&str> = missing.iter().map(|(_, _, fix)| fix.as_str()).collect();
+    fixes.dedup();
+    let fixes = fixes.join(" ");
+    let fix = if missing.len() > 1 {
+        format!("Get at least one agent working. {fixes}")
+    } else {
+        fixes
+    };
     if any_shared && !missing.is_empty() {
-        warnings.push(format!("Not signed in on {name}: {}", listed(&missing)));
+        warnings.push(format!("On {name}: {reasons}"));
     }
     checks.push(checked(
         "Agents signed in",
@@ -527,9 +553,9 @@ async fn inspect(state: &ServerState, node_id: &str) -> Result<TransferReport, S
         } else if any_shared {
             format!("{name} has some of the agents of {this_machine_lower}")
         } else {
-            format!("Not signed in on {name}: {}", listed(&missing))
+            format!("On {name}: {reasons}")
         },
-        &format!("Sign in at least one of those agents on {name}."),
+        &fix,
     ));
     if is_linux && !reply.web_client {
         checks.push(checked(
@@ -571,21 +597,17 @@ async fn inspect(state: &ServerState, node_id: &str) -> Result<TransferReport, S
             &phone_fix,
         ));
     }
-    if is_linux {
-        checks.push(checked(
-            "Secret storage",
-            reply.keychain_ok,
-            format!("Saved keys are encrypted with {name}'s local key file"),
-            &format!("Ensure ~/.config/roger/mcp_secrets.key is readable and writable on {name}."),
-        ));
+    let key_path = if is_linux {
+        "~/.config/roger/mcp_secrets.key"
     } else {
-        checks.push(checked(
-            "Keychain",
-            reply.keychain_ok,
-            format!("Saved keys are locked with {name}'s Keychain"),
-            &format!("Log in on {name} and unlock its Keychain."),
-        ));
-    }
+        "~/.config/roger/keys"
+    };
+    checks.push(checked(
+        "Secret storage",
+        reply.secret_store_ok,
+        format!("Saved keys are encrypted with a key file on {name}"),
+        &format!("Make sure only your user on {name} can read and write {key_path}."),
+    ));
     checks.push(checked(
         "Projects",
         reply.unreadable_repos.is_empty(),

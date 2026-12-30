@@ -18,6 +18,7 @@ use crate::worker::launchd::{
 use crate::worker::systemd::{self, SYSTEMD_HUB_UNIT, SYSTEMD_WORKER_UNIT};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::time::Duration;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -77,11 +78,6 @@ pub trait HubHost: Send + Sync {
     fn publish(&self, ip: IpAddr, port: u16, https_port: u16) -> Result<String, String>;
     fn unpublish(&self, https_port: u16) -> Result<(), String>;
     fn remove_worker_service(&self) -> Result<(), String>;
-
-    /// why: the secret store keeps its key outside `data_dir`, so removing a probe folder leaves it behind.
-    fn forget_secret_key(&self, _data_dir: &Path) -> Result<(), String> {
-        Ok(())
-    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -235,20 +231,6 @@ impl HubHost for SystemHost {
         {
             Ok(())
         }
-    }
-
-    fn forget_secret_key(&self, data_dir: &Path) -> Result<(), String> {
-        if !cfg!(target_os = "macos") {
-            return Ok(());
-        }
-        let account = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
-        // why: the service name must match the one `mcp::secrets` creates its key under.
-        Command::new("/usr/bin/security")
-            .args(["delete-generic-password", "-s", "Roger MCP secrets", "-a"])
-            .arg(account)
-            .output()
-            .map(|_| ())
-            .map_err(|e| format!("run security: {e}"))
     }
 }
 

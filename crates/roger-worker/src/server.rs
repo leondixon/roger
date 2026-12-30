@@ -44,6 +44,7 @@ use crate::self_update::{self, UpdateTarget};
 use base64::Engine;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
+use roger_backend_models::worker_types::AgentProblem;
 use roger_workspace::checkout::{
     ensure_checkout, expand_projects_root, validate_and_prepare_projects_root, CheckoutFailure,
     CheckoutProgressCallback, CheckoutRequest, DEFAULT_WORKER_PROJECTS_ROOT,
@@ -176,6 +177,21 @@ pub struct WorkerServerState {
     cached_agent_caps: Arc<std::sync::Mutex<AgentCapsCache>>,
     #[cfg(any(test, feature = "test-support"))]
     agent_caps_probe_override: Arc<std::sync::Mutex<Option<TestAgentCapsProbe>>>,
+}
+
+const AGENT_PROBLEM_DETAIL_CHARS: usize = 300;
+
+fn agent_capability(id: &str, check: roger_backend_models::models::IntegrationCheck) -> WorkerAgentCapability {
+    WorkerAgentCapability {
+        id: id.to_string(),
+        available: check.available,
+        version: check.version,
+        logged_in: check.available,
+        problem: check.problem.map(|kind| AgentProblem {
+            kind,
+            detail: check.detail.chars().take(AGENT_PROBLEM_DETAIL_CHARS).collect(),
+        }),
+    }
 }
 
 impl WorkerServerState {
@@ -595,6 +611,7 @@ impl WorkerServerState {
                 available,
                 version: available.then(|| "test".to_string()),
                 logged_in: available,
+                problem: None,
             });
         }
         agent_caps
@@ -617,18 +634,8 @@ impl WorkerServerState {
         }
         let checks = providers::check_all_integrations(settings).await;
         let mut agent_caps = vec![
-            WorkerAgentCapability {
-                id: "agy".to_string(),
-                available: checks.antigravity.available,
-                version: checks.antigravity.version,
-                logged_in: checks.antigravity.available,
-            },
-            WorkerAgentCapability {
-                id: "claude".to_string(),
-                available: checks.claude_code.available,
-                version: checks.claude_code.version,
-                logged_in: checks.claude_code.available,
-            },
+            agent_capability("agy", checks.antigravity),
+            agent_capability("claude", checks.claude_code),
         ];
         agent_caps.extend(self.quick_agent_capabilities(settings));
         agent_caps
@@ -1532,10 +1539,12 @@ async fn set_repo_path_handler(
     Json(json!({ "repo_id": trimmed_id, "path": path_str })).into_response()
 }
 
-fn lookup_owner_token(data_dir: &Path, github_repo: &str) -> Option<String> {
-    let owner = github_owner(github_repo)?;
-    let creds = github_tokens::collect_worker_git_credentials(data_dir);
-    creds
+fn lookup_owner_token(data_dir: &Path, github_repo: &str) -> Result<Option<String>, String> {
+    let Some(owner) = github_owner(github_repo) else {
+        return Ok(None);
+    };
+    let creds = github_tokens::collect_worker_git_credentials(data_dir)?;
+    Ok(creds
         .get(owner)
         .or_else(|| {
             creds
@@ -1543,7 +1552,7 @@ fn lookup_owner_token(data_dir: &Path, github_repo: &str) -> Option<String> {
                 .find(|(k, _)| k.eq_ignore_ascii_case(owner))
                 .map(|(_, v)| v)
         })
-        .cloned()
+        .cloned())
 }
 
 async fn repo_checkout_handler(
@@ -1580,7 +1589,16 @@ async fn repo_checkout_handler(
         .map(PathBuf::from)
         .or_else(|| existing.map(|(p, _)| PathBuf::from(p)));
 
-    let github_token = lookup_owner_token(&state.data_dir, &req.github_repo);
+    let github_token = match lookup_owner_token(&state.data_dir, &req.github_repo) {
+        Ok(token) => token,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e })),
+            )
+                .into_response()
+        }
+    };
     let checkout_req = CheckoutRequest {
         repo_id: trimmed_id.clone(),
         github_repo: req.github_repo,
@@ -3851,6 +3869,7 @@ for raw in sys.stdin:
                     available: true,
                     version: Some("1.0.0".to_string()),
                     logged_in: true,
+                    problem: None,
                 }]
             })
         }));

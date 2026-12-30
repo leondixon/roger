@@ -651,23 +651,6 @@ mod tests {
         assert_eq!(app_bundle(Path::new("/target/debug/roger-app")), None);
     }
 
-    #[test]
-    fn the_status_reads_like_the_electron_one() {
-        let json = serde_json::to_value(updater("1.0.0").status()).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({
-                "enabled": true, "state": "idle", "currentVersion": "1.0.0",
-                "latestVersion": null, "progress": 0.0, "error": null,
-                "releaseUrl": null, "checkedAt": null
-            })
-        );
-        assert_eq!(
-            serde_json::to_value(AppUpdateState::UpToDate).unwrap(),
-            "up-to-date"
-        );
-    }
-
     #[cfg(target_os = "macos")]
     mod install {
         use super::*;

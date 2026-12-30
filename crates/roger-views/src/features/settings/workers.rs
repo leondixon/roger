@@ -12,7 +12,7 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    CatchUpState, LoadStage, NodeRoutingMode, OrchTaskStatus, OriginSync, PatchWorkerReq,
+    AgentProblemKind, CatchUpState, LoadStage, NodeRoutingMode, OrchTaskStatus, OriginSync, PatchWorkerReq,
     SetWorkerProjectsRootReq, SyncState,
     TerminalTarget, UpsertWorkerGithubTokenReq, WorkerCapabilities, WorkerCommand,
     WorkerGithubTokenStatus, WorkerGithubTokenView, WorkerHubBuildInfo, WorkerMismatchKind,
@@ -862,7 +862,7 @@ fn hub(view: &View<'_>) -> Element {
     };
     let verb = if shown { "Hide" } else { "Show" };
     let token_placeholder = if hub.has_saved_token {
-        "Saved in Keychain"
+        "Saved on this computer"
     } else {
         "Hub token or pairing code"
     };
@@ -1440,11 +1440,13 @@ fn upgrade_button(view: &View<'_>, node_id: &str, id: &str, text: &str) -> Eleme
     let command = WorkerCommand::Upgrade {
         id: node_id.to_string(),
     };
-    let busy = view
-        .state
-        .workers
-        .iter()
-        .any(|worker| worker.id == node_id && is_busy(view.state, worker));
+    let worker = view.state.workers.iter().find(|worker| worker.id == node_id);
+    if worker.is_some_and(is_offline) {
+        return view
+            .disabled_button_sized(id, text, ButtonVariant::Secondary, BtnSize::Sm, true)
+            .with_tooltip("Worker is offline");
+    }
+    let busy = worker.is_some_and(|worker| is_busy(view.state, worker));
     if !busy || command.is_locked_by_transfer(view.state) {
         return busy_button(view, id, text, IconKind::Refresh, command, true);
     }
@@ -2224,22 +2226,37 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
 
     if !worker.capabilities.agents.is_empty() {
         let pills = worker.capabilities.agents.iter().map(|agent| {
-            let (tone, text, title) = match (agent.available, agent.logged_in) {
-                (true, true) => {
-                    let version = agent.version.as_deref().map(|v| format!(" ({v})"));
-                    let ready = format!("{} ready{}", agent.id, version.unwrap_or_default());
-                    (Tone::Success, agent.id.clone(), ready)
-                }
-                (true, false) => (
+            let (tone, text, title) = if let Some(problem) = &agent.problem {
+                let short = match problem.kind {
+                    AgentProblemKind::NotInstalled => "not installed",
+                    AgentProblemKind::NodeMissing => "Node missing",
+                    AgentProblemKind::FailedToRun => "failed to run",
+                    AgentProblemKind::SignedOut => "sign in",
+                    AgentProblemKind::Unknown => "unavailable",
+                };
+                (
                     Tone::Warning,
-                    format!("{} · sign in", agent.id),
-                    format!("{} installed, sign-in required", agent.id),
-                ),
-                (false, _) => (
-                    Tone::Muted,
-                    agent.id.clone(),
-                    format!("{} unavailable", agent.id),
-                ),
+                    format!("{} · {short}", agent.id),
+                    format!("{} {}", agent.id, problem.kind.reason()),
+                )
+            } else {
+                match (agent.available, agent.logged_in) {
+                    (true, true) => {
+                        let version = agent.version.as_deref().map(|v| format!(" ({v})"));
+                        let ready = format!("{} ready{}", agent.id, version.unwrap_or_default());
+                        (Tone::Success, agent.id.clone(), ready)
+                    }
+                    (true, false) => (
+                        Tone::Warning,
+                        format!("{} · sign in", agent.id),
+                        format!("{} installed, sign-in required", agent.id),
+                    ),
+                    (false, _) => (
+                        Tone::Muted,
+                        agent.id.clone(),
+                        format!("{} unavailable, update the worker to see why", agent.id),
+                    ),
+                }
             };
             view.status_badge(tone, text)
                 .with_label(title.clone())
@@ -2250,6 +2267,25 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
                 .with_label(format!("Installed agents on {}", worker.name))
                 .children(pills),
         );
+        for agent in &worker.capabilities.agents {
+            let Some(problem) = &agent.problem else {
+                continue;
+            };
+            let mut line = format!(
+                "{} {}. {}",
+                agent.id,
+                problem.kind.reason(),
+                problem.kind.fix(&agent.id, &worker.name)
+            );
+            if problem.kind == AgentProblemKind::FailedToRun {
+                line = format!("{line} {}", problem.detail);
+            }
+            card = card.child(
+                paragraph(&line, 11.5, tokens.text_secondary, 1.4)
+                    .with_test_id(format!("worker-agent-problem-{id}-{}", agent.id))
+                    .with_label(line.clone()),
+            );
+        }
     }
 
     let slots_field = field::worker_max_slots(&id);

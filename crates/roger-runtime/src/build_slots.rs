@@ -115,6 +115,14 @@ pub fn path_with_shims(shims: &Path, base: Option<OsString>) -> OsString {
     })
 }
 
+/// why: tests started by a Roger agent would otherwise queue for that Roger's build slots, one of
+/// which the test run itself already holds.
+#[cfg(any(test, feature = "test-support"))]
+pub fn path_without_shims(base: &std::ffi::OsStr) -> OsString {
+    let dirs = env::split_paths(base).filter(|dir| !dir.ends_with(SHIM_DIR_SUFFIX));
+    env::join_paths(dirs).unwrap_or_else(|_| base.to_os_string())
+}
+
 pub fn forget_inherited_slot(command: &mut tokio::process::Command) {
     command.env_remove(HELD_ENV).env_remove(HOPS_ENV);
 }
