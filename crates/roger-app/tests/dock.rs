@@ -1469,3 +1469,277 @@ fn a_window_on_the_hub_calls_it_by_name() {
         ]),
     );
 }
+
+fn inspecting(task_id: &str) -> AppState {
+    let mut state = loaded();
+    for task in &mut state.tasks {
+        task.routing_slot = Some(RoutingSlot::Medium);
+    }
+    state.features.settings.models = Some(IntegrationsModelsResponse {
+        claude_code: ProviderModelsGroup {
+            available: true,
+            ..Default::default()
+        },
+        antigravity: ProviderModelsGroup {
+            available: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    state.apply_action(UiAction::OpenInspector {
+        task_id: task_id.into(),
+        tab: roger_core::InspectorTab::Activity,
+    });
+    state.take_effects();
+    state
+}
+
+fn gemini() -> (String, String) {
+    let binding = builtin_preset_binding("builtin:gemini", RoutingSlot::Medium);
+    let model = binding.model.to_string();
+    (format!("model-pick-{}::{model}", binding.agent), model)
+}
+
+fn switched(id: &str, applied: bool, created_at: &str) -> ModelChange {
+    ModelChange {
+        id: id.into(),
+        from_agent_id: "claude".into(),
+        from_model: "claude-sonnet".into(),
+        to_agent_id: "agy".into(),
+        to_model: gemini().1,
+        cause: ModelChangeCause::User,
+        applied,
+        created_at: created_at.into(),
+    }
+}
+
+fn texts_under(app: &mut TestHarness<impl ViewRenderer>, test_id: &str) -> String {
+    let tree = app.render_frame().unwrap().ui_tree;
+    let mut pending = vec![tree.find_by_test_id(test_id).unwrap().id];
+    let mut texts = Vec::new();
+    while let Some(node) = pending.pop().and_then(|id| tree.get(id)) {
+        texts.push(node.label.clone());
+        pending.extend(node.children.iter().copied());
+    }
+    texts.join(" ")
+}
+
+fn open_pick(app: &mut TestHarness<impl ViewRenderer>) {
+    run(
+        app,
+        json!([
+            { "op": "click", "test_id": "inspector-routing-pill" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "click", "test_id": gemini().0 },
+            { "op": "wait", "seconds": 1 }
+        ]),
+    );
+}
+
+#[test]
+fn an_idle_thread_is_switched_and_continued_from_the_chip() {
+    let mut app = harness(inspecting("t3"));
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "inspector-routing-pill" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "model-active-preset", "label_contains": "Active preset" },
+            { "op": "assert_node", "test_id": "model-current", "checked": true },
+            { "op": "assert_node", "test_id": "model-slot-heading", "label_contains": "medium slot" },
+            { "op": "assert_absent", "test_id": "model-default" }
+        ]),
+    );
+    shots(&mut app, "model-menu");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": gemini().0 },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "model-step-sends", "label_contains": "Antigravity" },
+            { "op": "assert_node", "test_id": "model-apply-next", "label_contains": "Switch" },
+            { "op": "assert_absent", "test_id": "model-apply-now" }
+        ]),
+    );
+    assert!(requests(&mut app).is_empty());
+    shots(&mut app, "model-menu-apply");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "model-apply-continue" }]),
+    );
+    let switch = TaskCommand::SwitchModel {
+        task_id: "t3".into(),
+        body: SwitchTaskModelBody {
+            agent_id: Some("agy".into()),
+            model: Some(gemini().1),
+            when: ModelSwitchWhen::NextTurn,
+            continue_last: true,
+        },
+    };
+    assert_eq!(requests(&mut app), [switch.into()]);
+}
+
+#[test]
+fn a_running_thread_chooses_between_waiting_and_stopping() {
+    let mut app = harness(inspecting("t1"));
+    requests(&mut app);
+    open_pick(&mut app);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "model-apply-next", "label_contains": "After this turn" },
+            { "op": "click", "test_id": "model-back" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "model-current" },
+            { "op": "click", "test_id": gemini().0 },
+            { "op": "wait", "seconds": 1 },
+            { "op": "click", "test_id": "model-apply-now" }
+        ]),
+    );
+    let command = TaskCommand::SwitchModel {
+        task_id: "t1".into(),
+        body: SwitchTaskModelBody {
+            agent_id: Some("agy".into()),
+            model: Some(gemini().1),
+            when: ModelSwitchWhen::Now,
+            continue_last: true,
+        },
+    };
+    assert_eq!(requests(&mut app), [command.clone().into()]);
+
+    let task = app.state().task_by_id("t1").unwrap().clone();
+    let reply = SwitchTaskModelResponse {
+        task,
+        change: Some(switched("c1", false, RECENT)),
+    };
+    app.state_mut().apply_response(
+        &command.into(),
+        ApiResponse::Task(TaskReply::SwitchModel(Box::new(reply))),
+    );
+    let toast = app.state().features.shell.toasts.last().unwrap();
+    assert!(
+        toast.message.starts_with("Switches to"),
+        "{}",
+        toast.message
+    );
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "inspector-model-next", "label_contains": "next:" }]),
+    );
+}
+
+#[test]
+fn a_model_at_its_limit_says_why_and_sends_nothing() {
+    let mut state = inspecting("t1");
+    state.features.settings.provider_limits = Some(ProviderLimitsStatus {
+        antigravity: ProviderLimitState {
+            exhausted: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mut app = harness(state);
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "inspector-routing-pill" },
+            { "op": "wait", "seconds": 1 }
+        ]),
+    );
+    let row = texts_under(&mut app, &gemini().0);
+    assert!(row.contains("At limit"), "{row}");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": gemini().0 },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_absent", "test_id": "model-apply-next" }
+        ]),
+    );
+    assert!(requests(&mut app).is_empty());
+}
+
+#[test]
+fn a_picked_model_is_marked_and_can_return_to_the_routing_default() {
+    let mut state = inspecting("t3");
+    state.apply_orch_event(OrchEvent::ModelChanged {
+        task_id: "t3".into(),
+        change: switched("c1", true, RECENT),
+    });
+    let mut app = harness(state);
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "inspector-model-pinned" },
+            { "op": "click", "test_id": "inspector-routing-pill" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "click", "test_id": "model-default" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "click", "test_id": "model-apply-next" }
+        ]),
+    );
+    let command = TaskCommand::SwitchModel {
+        task_id: "t3".into(),
+        body: SwitchTaskModelBody::default(),
+    };
+    assert_eq!(requests(&mut app), [command.into()]);
+}
+
+#[test]
+fn the_transcript_shows_where_the_model_changed_and_who_wrote_each_reply() {
+    let mut state = inspecting("t3");
+    let task = state.task_by_id("t3").unwrap().clone();
+    let reply = |id: &str, created_at: &str| OrchTaskMessage {
+        id: id.into(),
+        task_id: "t3".into(),
+        role: "assistant".into(),
+        content: id.into(),
+        created_at: created_at.into(),
+        ..Default::default()
+    };
+    state.apply_task_detail(TaskDetailResponse {
+        task,
+        messages: vec![
+            reply("m1", "2027-01-15T07:10:00Z"),
+            reply("m2", "2027-01-15T07:30:00Z"),
+        ],
+        model_changes: vec![switched("c1", true, "2027-01-15T07:20:00Z")],
+        ..Default::default()
+    });
+    state.inspector_dialogue_expanded = true;
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1440.0, 1600.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "inspector-model-change-c1", "label_contains": "Switched from" },
+            { "op": "assert_node", "test_id": "inspector-message-model-m1", "label_contains": "Sonnet" },
+            { "op": "assert_node", "test_id": "inspector-message-model-m2", "label_contains": "Neon" }
+        ]),
+    );
+    shots(&mut app, "model-transcript");
+    let tree = app.render_frame().unwrap().ui_tree;
+    let top = |id: &str| tree.find_by_test_id(id).unwrap().bounds.y;
+    assert!(top("inspector-message-m1") < top("inspector-model-change-c1"));
+    assert!(top("inspector-model-change-c1") < top("inspector-message-m2"));
+}
+
+#[test]
+fn fixing_the_classification_is_still_reachable_from_the_chip() {
+    let mut app = harness(inspecting("t1"));
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "inspector-routing-pill" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "click", "test_id": "model-fix" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "dock-flag-submit" }
+        ]),
+    );
+    assert!(requests(&mut app).is_empty());
+}
