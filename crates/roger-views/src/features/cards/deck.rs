@@ -31,7 +31,7 @@ use roger_core::{
     ThreadsDockView, UiAction,
 };
 use roger_kit::{
-    autonomy_toggle, badge, hstack, label, scroll_area, scroll_axis, scroll_into_view,
+    badge, hstack, label, mode_toggle, scroll_area, scroll_axis, scroll_into_view,
     steady_scrollbar, Tone,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -1065,13 +1065,14 @@ pub(super) fn build_card_head(
     let right = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).shrink(0.0))
         .child(catch_up_btn)
-        .child(autonomy_toggle(
+        .child(crate::features::cards::head::with_turbo_click(ctx, mode_toggle(
             "card-autonomy-toggle",
+            ctx.state.autonomy_tag(&card.task_id),
             card_auto,
             UiAction::ToggleCardAutonomy(card.task_id.clone()),
             ctx.is_hovered("card-autonomy-toggle"),
             tokens,
-        ))
+        ), &card.task_id))
         .child(pos_el);
 
     let right_w = measure_head_text(

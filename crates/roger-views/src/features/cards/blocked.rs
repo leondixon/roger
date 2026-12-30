@@ -74,7 +74,7 @@ pub fn build_blocked_card(
         || task.merged_at.is_some()
         || task.acknowledged_at.is_some();
     let controls = (!settled).then(|| {
-        mode_toggle(
+        crate::features::cards::head::with_turbo_click(ctx, mode_toggle(
             "card-autonomy-toggle",
             ctx.state.autonomy_tag(id),
             ctx.state.is_autonomous(id),
@@ -82,7 +82,7 @@ pub fn build_blocked_card(
             ctx.is_hovered("card-autonomy-toggle"),
             tokens,
         )
-        .with_label(format!("Autonomous mode for {}", task.title))
+        .with_label(format!("Autonomous mode for {}", task.title)), id)
     });
 
     let goal = Some(task.goal.trim())

@@ -27,11 +27,31 @@ pub(super) fn leads(db: &Database, task: &OrchTask) -> bool {
 
 const LEAD_NEEDS_PROJECT_WORK: &str = "A Turbo thread leads from the machine that starts it, and this one is set to machine actions only (no project work). Allow project work in Settings, Workers, Hub, or start the thread without Turbo.";
 
-/// why: a lead is never sent to a worker, so without this it would wait in line for good.
-pub fn lead_refusal(db: &Database, project_id: Option<&str>) -> Option<&'static str> {
+/// why: a lead that is not sent to a worker would otherwise wait in line for good.
+pub fn lead_refusal(
+    state: &AppState,
+    project_id: Option<&str>,
+    leads_on_worker: bool,
+) -> Option<&'static str> {
     let has_project = project_id.is_some_and(|id| !id.trim().is_empty());
-    (has_project && db.get_settings().is_ok_and(|s| s.local_no_project_work))
-        .then_some(LEAD_NEEDS_PROJECT_WORK)
+    (has_project
+        && !leads_on_worker
+        && state.db.get_settings().is_ok_and(|s| s.local_no_project_work))
+    .then_some(LEAD_NEEDS_PROJECT_WORK)
+}
+
+pub fn switch_refusal(state: &AppState, task: &OrchTask) -> Option<String> {
+    if let Some(node_id) = task.node_id.as_deref() {
+        let node = state.db.get_worker_node(node_id).ok().flatten()?;
+        return (!node.capabilities.supports_turbo_leads)
+            .then(|| super::nodes::turbo_needs_update(&node.name));
+    }
+    lead_refusal(
+        state,
+        task.project_id.as_deref(),
+        super::nodes::hub_keeps_off(state, task),
+    )
+    .map(str::to_string)
 }
 
 const UNATTENDED: &str = "No one is watching this Turbo work, so nothing asks for permission and nothing goes out in the user's name. Read Slack and Linear when you need context, but never post, comment, create or update anything there, by any tool, script or MCP server. If something should be said there, put it in your summary for the user.";
@@ -89,6 +109,13 @@ pub async fn missing_slices_note(
     lead: &OrchTask,
 ) -> Result<Option<String>, String> {
     let slices = store::list_subthreads(&state.db, &lead.id)?;
+    let has_unmerged = slices
+        .iter()
+        .any(|s| s.error.as_deref().is_some_and(|e| e.starts_with("NOT merged")));
+    if has_unmerged {
+        // why: a lead on a worker may have merged them there since.
+        super::subthreads::sync_remote_parent_branch_to_hub(state, lead).await?;
+    }
     let lead_dir = lead.worktree_path.as_deref().map(Path::new);
     let mut lines = Vec::new();
     for slice in &slices {

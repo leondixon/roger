@@ -220,8 +220,22 @@ async fn get_hub_workers(
         .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
-async fn get_hub(State(state): State<ServerState>) -> Json<HubIdentity> {
-    Json(state.hub_identity.clone())
+async fn get_hub(
+    State(state): State<ServerState>,
+) -> Result<Json<roger_protocol::HubInfo>, (axum::http::StatusCode, String)> {
+    let settings = state
+        .db
+        .get_settings()
+        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let identity = state.hub_identity.clone();
+    Ok(Json(roger_protocol::HubInfo {
+        hub: identity.hub,
+        name: identity.name,
+        machine_id: identity.machine_id,
+        version: identity.version,
+        commit: identity.commit,
+        no_project_work: settings.local_no_project_work,
+    }))
 }
 
 #[cfg(test)]

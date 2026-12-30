@@ -252,6 +252,7 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
 const LOCAL_NODE: &str = "local";
 const CARD_NODE_CHIP: &str = "card-node-chip";
 const CARD_NODE_MENU: &str = "card-node-menu";
+const HUB_TOOLTIP: &str = "Runs on the hub itself. Only used when you pick it.";
 
 fn worker_status_color(status: WorkerNodeStatus, tokens: &ResolvedTokens) -> Color {
     match status {
@@ -291,10 +292,20 @@ fn hub_worker<'a>(ctx: &RenderCtx<'a>, id: &str) -> Option<&'a HubWorkerView> {
 pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> Option<Color> {
     let id = node_id
         .map(str::trim)
-        .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto") && !id.eq_ignore_ascii_case(LOCAL_NODE))?;
+        .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"))?;
+    if ctx.state.this_machine.hub && ctx.state.is_hub_node(id) {
+        return Some(ctx.tokens.success);
+    }
+    if id.eq_ignore_ascii_case(LOCAL_NODE) {
+        return None;
+    }
     if id == HUB_NODE {
         ctx.state.away_hub_label()?;
-        return Some(match ctx.state.features.settings.hub.status_line(ctx.state.now_ms).0 {
+        let hub = &ctx.state.features.settings.hub;
+        if hub.is_unreachable() {
+            return Some(ctx.tokens.warning);
+        }
+        return Some(match hub.status_line(ctx.state.now_ms).0 {
             HubStatusTone::Success | HubStatusTone::Neutral => ctx.tokens.success,
             HubStatusTone::Warning => ctx.tokens.warning,
             HubStatusTone::Danger => ctx.tokens.danger,
@@ -308,6 +319,9 @@ pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> O
 }
 
 fn is_node_excluded(ctx: &RenderCtx<'_>, node_id: &str) -> bool {
+    if ctx.state.this_machine.hub && ctx.state.is_hub_node(node_id) {
+        return false;
+    }
     ctx.state.settings.as_ref().is_some_and(|s| {
         s.node_routing_excluded_nodes
             .iter()
@@ -356,6 +370,19 @@ fn apply_exclusion_state(
     }
 }
 
+fn hub_menu_item(
+    ctx: &RenderCtx<'_>,
+    id: String,
+    name: String,
+    node_id: &str,
+    action: UiAction,
+) -> MenuItem {
+    let mut item = MenuItem::new(id, name, action).tooltip(HUB_TOOLTIP);
+    item.icon = Some(IconKind::Server);
+    item.icon_color = node_status_color(ctx, Some(node_id));
+    item
+}
+
 pub(crate) fn node_menu_items(
     ctx: &RenderCtx<'_>,
     id_prefix: &str,
@@ -376,25 +403,26 @@ pub(crate) fn node_menu_items(
         NodeRoutingMode::PreferWorkers => "Auto (prefer workers)",
         NodeRoutingMode::LocalFirst => "Auto (overflow)",
     };
-    let local_item = apply_exclusion_state(
-        ctx,
-        MenuItem::new(
-            format!("{id_prefix}-local"),
-            ctx.state.this_machine_label(),
-            make_action(Some(LOCAL_NODE.to_string())),
-        )
-        .checked(chosen.is_some_and(|id| id.eq_ignore_ascii_case(LOCAL_NODE))),
-        LOCAL_NODE,
-    );
-    let mut items = vec![
-        MenuItem::new(
-            format!("{id_prefix}-auto"),
-            auto_label,
-            make_action(None),
-        )
-        .checked(chosen.is_none()),
-        local_item,
-    ];
+    let local_id = format!("{id_prefix}-local");
+    let local_action = make_action(Some(LOCAL_NODE.to_string()));
+    let local_item = if ctx.state.this_machine.hub {
+        ctx.state.offers_hub().then(|| {
+            let name = ctx.state.this_machine_label();
+            hub_menu_item(ctx, local_id, name, LOCAL_NODE, local_action)
+                .checked(chosen.is_some_and(|id| ctx.state.is_hub_node(id)))
+        })
+    } else {
+        let item = MenuItem::new(local_id, ctx.state.this_machine_label(), local_action)
+            .checked(chosen.is_some_and(|id| id.eq_ignore_ascii_case(LOCAL_NODE)));
+        Some(apply_exclusion_state(ctx, item, LOCAL_NODE))
+    };
+    let mut items = vec![MenuItem::new(
+        format!("{id_prefix}-auto"),
+        auto_label,
+        make_action(None),
+    )
+    .checked(chosen.is_none())];
+    items.extend(local_item);
     items.extend(ctx.state.workers.iter().enumerate().map(|(index, worker)| {
         let slots = format!(
             "{}/{}",
@@ -444,23 +472,39 @@ pub(crate) fn new_thread_node_items(
     selected: Option<&str>,
     make_action: impl Fn(Option<String>) -> UiAction,
 ) -> Vec<MenuItem> {
-    let hub = ctx.state.away_hub_label().map(|name| {
-        let mut item = MenuItem::new(
-            format!("{id_prefix}-hub"),
-            name,
-            make_action(Some(HUB_NODE.to_string())),
-        )
-        .checked(selected == Some(HUB_NODE))
-        .tooltip("Always runs on the hub itself, even while this Mac sleeps");
-        item.icon = Some(IconKind::Server);
-        item.icon_color = node_status_color(ctx, Some(HUB_NODE));
-        item
+    let away = ctx.state.away_hub_label().filter(|_| ctx.state.offers_hub());
+    let hub = away.map(|name| {
+        let id = format!("{id_prefix}-hub");
+        let action = make_action(Some(HUB_NODE.to_string()));
+        let item = hub_menu_item(ctx, id, name, HUB_NODE, action)
+            .checked(selected == Some(HUB_NODE));
+        if ctx.state.features.settings.hub.is_unreachable() {
+            item.badge("Offline")
+        } else {
+            item
+        }
     });
     let mut items = node_menu_items(ctx, id_prefix, selected, make_action);
     if let Some(hub) = hub {
         items.insert(2, hub);
     }
     items
+}
+
+pub(crate) fn with_turbo_click(ctx: &RenderCtx<'_>, toggle: Element, task_id: &str) -> Element {
+    if !ctx.state.can_lead_turbo(task_id) {
+        return toggle;
+    }
+    let tooltip = if ctx.state.is_turbo(task_id) {
+        "Turbo on — splits its work across your machines. Click to turn off"
+    } else if ctx.state.is_autonomous(task_id) {
+        "Autonomous mode on — click to turn off, Shift-click for Turbo"
+    } else {
+        "Turn on autonomous mode for this thread. Shift-click for Turbo"
+    };
+    toggle
+        .with_tooltip(tooltip)
+        .on_shift_click(UiAction::ToggleCardTurbo(task_id.to_string()))
 }
 
 pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element, f32)> {

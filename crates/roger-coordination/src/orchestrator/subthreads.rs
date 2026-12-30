@@ -236,7 +236,7 @@ pub async fn spawn_subthreads(
     Ok(started)
 }
 
-async fn sync_remote_parent_branch_to_hub(
+pub(super) async fn sync_remote_parent_branch_to_hub(
     state: &AppState,
     parent: &OrchTask,
 ) -> Result<(), String> {
@@ -430,6 +430,7 @@ async fn start_subthread(
     let started = if build_teams::is_writer(&task)
         && !turbo::leads(&state.db, &task)
         && !targets_remote
+        && !super::nodes::hub_keeps_off(state, &task)
     {
         spawn_task_turn(state.clone(), task.id.clone(), prompt).await
     } else {

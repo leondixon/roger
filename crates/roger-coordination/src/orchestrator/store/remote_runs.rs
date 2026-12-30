@@ -78,6 +78,21 @@ pub fn record_remote_run(
     })
 }
 
+/// why: a session or a reply with no worker run means a turn has run on this machine.
+pub fn has_run_here(db: &Database, task_id: &str) -> Result<bool, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM acp_sessions WHERE chat_id = ?1)
+                 OR (EXISTS(SELECT 1 FROM orch_task_messages
+                            WHERE task_id = ?1 AND role = 'assistant')
+                     AND NOT EXISTS(SELECT 1 FROM orch_remote_runs WHERE task_id = ?1))",
+            params![task_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())
+    })
+}
+
 pub fn get_remote_run(db: &Database, task_id: &str, run_id: &str) -> Result<Option<RemoteRun>, String> {
     Ok(select_runs(db, "task_id = ?1 AND run_id = ?2", &[task_id, run_id])?.pop())
 }

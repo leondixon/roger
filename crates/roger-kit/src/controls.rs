@@ -421,16 +421,6 @@ pub fn switch_sm(checked: bool, tokens: &ResolvedTokens) -> Element {
         )
 }
 
-pub fn autonomy_toggle(
-    test_id: &str,
-    active: bool,
-    action: UiAction,
-    hovered: bool,
-    tokens: &ResolvedTokens,
-) -> Element {
-    mode_toggle(test_id, "Auto", active, action, hovered, tokens)
-}
-
 pub fn mode_toggle(
     test_id: &str,
     name: &str,

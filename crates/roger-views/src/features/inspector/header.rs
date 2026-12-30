@@ -1074,7 +1074,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     if !ended {
         let autonomous = state.is_autonomous(&task.id);
         middle = middle.child(
-            roger_kit::mode_toggle(
+            crate::features::cards::head::with_turbo_click(ctx, roger_kit::mode_toggle(
                 "inspector-autonomy",
                 state.autonomy_tag(&task.id),
                 autonomous,
@@ -1082,7 +1082,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 ctx.is_hovered("inspector-autonomy"),
                 tokens,
             )
-            .with_checked(Some(autonomous)),
+            .with_checked(Some(autonomous)), &task.id),
         );
     }
     let mut row = Element::row(Role::Region).with_style(

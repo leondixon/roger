@@ -1,8 +1,9 @@
 use roger_core::{ChatsAction, UiAction};
 use roger_protocol::{
     ApiCommand, AppSettings, ChatCommand, OrchStandaloneChat, OrchStandaloneChatMessage,
-    OrchThreadProposal, PatchThreadProposalBody, WorkerNodeStatus, WorkerNodeView,
+    OrchThreadProposal, PatchThreadProposalBody, Project, WorkerNodeStatus, WorkerNodeView,
 };
+use roger_state::features::settings::HubStatus;
 use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
 
 fn live_state(excluded: &[&str]) -> AppState {
@@ -100,6 +101,47 @@ fn preview_falls_back_to_local_when_only_workers_are_excluded() {
     state.workers = vec![online_worker("w1", "Alpha", 0)];
 
     assert_eq!(state.preview_target_node(None), "local");
+}
+
+fn project(id: &str, default_node_id: Option<&str>) -> Project {
+    Project {
+        id: id.into(),
+        default_node_id: default_node_id.map(str::to_string),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn preview_on_the_hub_never_names_the_hub_unasked() {
+    let mut state = live_state(&[]);
+    state.this_machine.hub = true;
+    state.workers = vec![online_worker("w1", "Alpha", 0)];
+    state.projects = vec![
+        project("here", Some("local")),
+        project("there", Some("w1")),
+    ];
+
+    assert_eq!(state.preview_target_node(None), "auto");
+    assert_eq!(state.preview_target_node(Some("here")), "auto");
+    assert_eq!(state.preview_target_node(Some("there")), "w1");
+
+    add_proposal(&mut state, Some("local"));
+    let proposal = state.find_thread_proposal("tprop_1").unwrap();
+    assert_eq!(state.resolved_proposal_node(proposal), "local");
+}
+
+#[test]
+fn preview_beside_a_reachable_hub_leaves_the_choice_to_it() {
+    let mut state = live_state(&[]);
+    state.features.settings.hub.connected = true;
+    state.workers = vec![online_worker("w1", "Alpha", 0)];
+    state.projects = vec![project("here", Some("local"))];
+
+    assert_eq!(state.preview_target_node(None), "auto");
+    assert_eq!(state.preview_target_node(Some("here")), "local");
+
+    state.features.settings.hub.status = HubStatus::Unreachable;
+    assert_eq!(state.preview_target_node(None), "w1");
 }
 
 #[test]

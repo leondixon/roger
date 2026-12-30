@@ -1,3 +1,4 @@
+use super::checkout_queue;
 use super::runner::{continue_task_turn, ensure_task_worktree};
 use super::store;
 use super::subthreads::{self, SubthreadSpec};
@@ -176,7 +177,7 @@ pub async fn run_writers(
         return Err("Every item needs a 'title' and a 'prompt'".to_string());
     }
     let parent = if turbo {
-        ensure_task_worktree(state, &parent).await?.unwrap_or(parent)
+        lead_worktree(state, parent).await?
     } else {
         parent
     };
@@ -224,6 +225,41 @@ pub async fn run_writers(
     subthreads::spawn_subthreads(state, parent_id, specs).await
 }
 
+/// why: slices branch from and merge into a folder here, even when the lead runs on a worker.
+async fn lead_worktree(state: &AppState, lead: OrchTask) -> Result<OrchTask, String> {
+    if lead.node_id.is_none() {
+        return Ok(ensure_task_worktree(state, &lead).await?.unwrap_or(lead));
+    }
+    subthreads::sync_remote_parent_branch_to_hub(state, &lead).await?;
+    let held = lead.worktree_path.as_deref().is_some_and(|p| Path::new(p).is_dir());
+    let (Some(project_id), Some(branch), false) =
+        (lead.project_id.as_deref(), lead.branch.as_deref(), held)
+    else {
+        return Ok(lead);
+    };
+    let Some(project) = state.db.get_project(project_id)?.filter(|p| p.default_use_worktree) else {
+        return Ok(lead);
+    };
+    let repo_id = lead.repo_id.as_deref();
+    let folder = git_diff::attach_existing_branch_worktree(
+        Path::new(checkout_queue::resolve_task_repo_path(&project, repo_id)),
+        &state.db.worktrees_dir,
+        checkout_queue::resolve_task_repo_name(&project, repo_id),
+        branch,
+        Some(&lead.title),
+    )
+    .await?;
+    store::update_task(
+        &state.db,
+        &lead.id,
+        store::UpdateOrchTaskParams {
+            worktree_path: Some(Some(folder.path.to_string_lossy().to_string())),
+            ..Default::default()
+        },
+    )?
+    .ok_or_else(|| format!("Task '{}' not found", lead.id))
+}
+
 struct Round {
     parent: OrchTask,
     writers: Vec<OrchTask>,
@@ -245,7 +281,11 @@ pub(super) async fn collect(state: &AppState, parent_id: &str) -> Result<(), Str
         });
         return Ok(());
     }
-    let parent = ensure_task_worktree(state, &parent).await?.unwrap_or(parent);
+    let parent = if parent.is_turbo_lead() {
+        lead_worktree(state, parent).await?
+    } else {
+        ensure_task_worktree(state, &parent).await?.unwrap_or(parent)
+    };
     if (!parent.is_turbo_lead() && still_working(&state.db, parent_id)?)
         || !state.orchestrator.try_claim_active_merge(parent_id).await
     {

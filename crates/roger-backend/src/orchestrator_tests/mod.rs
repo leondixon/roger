@@ -11,6 +11,7 @@ mod blocker_tests;
 mod card_routing_tests;
 mod fallback_tests;
 mod handoff_tests;
+mod hub_placement_tests;
 mod lifecycle_tests;
 mod machine_runs_tests;
 mod model_switch_tests;

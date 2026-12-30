@@ -368,6 +368,47 @@ pub fn build_deterministic_stack_proposals(
     vec![primary, prefer_workers, local_first]
 }
 
+/// why: Auto never runs on a hub, so a hub's strategies name only its workers.
+fn build_hub_stack_proposals(workers: &[WorkerNodeRecord]) -> Vec<StackProposal> {
+    let Some(lead) = workers.iter().max_by(|a, b| {
+        a.capabilities
+            .gpu_vram_mb
+            .cmp(&b.capabilities.gpu_vram_mb)
+            .then_with(|| a.telemetry.ram_total_gb.total_cmp(&b.telemetry.ram_total_gb))
+    }) else {
+        return Vec::new();
+    };
+    let names = workers
+        .iter()
+        .map(|w| w.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    vec![
+        StackProposal {
+            id: "heavy_on_strongest".to_string(),
+            label: format!("Heavy work on {}", lead.name),
+            description: format!(
+                "Send GPU, heavy build and test threads to {}; share the rest among workers.",
+                lead.name
+            ),
+            recommended: true,
+            routing_mode: Some(NodeRoutingMode::Balanced),
+            routing_instructions: format!(
+                "Route GPU, ML, Docker, and heavy build/test threads to {}. Balance other threads across {names}.",
+                lead.name
+            ),
+        },
+        StackProposal {
+            id: "spread_across_workers".to_string(),
+            label: "Spread threads across workers".to_string(),
+            description: format!("Balance every thread across {names} by free capacity."),
+            recommended: false,
+            routing_mode: Some(NodeRoutingMode::Balanced),
+            routing_instructions: format!("Balance threads across {names} by free capacity."),
+        },
+    ]
+}
+
 pub fn spawn_stack_routing_evaluation(state: AppState, trigger_label: String) {
     tokio::spawn(async move {
         evaluate_stack_routing(state, trigger_label).await;
@@ -413,11 +454,14 @@ async fn evaluate_stack_routing(state: AppState, trigger_label: String) {
 
     let system_prompt = "You are a machine routing strategist for Roger. Given the local hub machine and paired remote worker machines, propose 2 to 3 distinct, practical machine routing strategies tailored to this exact hardware stack. Return ONLY valid JSON matching {\"proposals\":[{\"id\":\"short_snake_id\",\"label\":\"Short button label (max 50 chars)\",\"description\":\"1 concise sentence explaining the tradeoff\",\"recommended\":true,\"routing_mode\":\"balanced\"|\"prefer_workers\"|\"local_first\",\"routing_instructions\":\"2-3 clear sentences telling the orchestrator which threads go to which machine by name\"}]}. Mark exactly one proposal recommended: true.";
 
-    let user_prompt = serde_json::to_string_pretty(&json!({
-        "trigger": trigger_label,
-        "current_routing_mode": settings.node_routing_mode,
-        "current_routing_instructions": settings.node_routing_instructions,
-        "local_hub": {
+    let on_hub = state.server.is_hub();
+    let system_prompt = if on_hub {
+        format!("{system_prompt} This machine is a hub that only passes work on: never route any thread to it or to \"local\", and never use local_first. Name only paired workers.")
+    } else {
+        system_prompt.to_string()
+    };
+    let local_hub = (!on_hub).then(|| {
+        json!({
             "id": "local",
             "os": local_hw.os,
             "arch": local_hw.arch,
@@ -427,22 +471,34 @@ async fn evaluate_stack_routing(state: AppState, trigger_label: String) {
             "gpu_model": local_hw.gpu_model,
             "gpu_vram_mb": local_hw.gpu_vram_mb,
             "no_project_work": settings.local_no_project_work,
-        },
+        })
+    });
+    let user_prompt = serde_json::to_string_pretty(&json!({
+        "trigger": trigger_label,
+        "current_routing_mode": settings.node_routing_mode,
+        "current_routing_instructions": settings.node_routing_instructions,
+        "local_hub": local_hub,
         "paired_workers": worker_specs,
     }))
     .unwrap_or_default();
 
+    let deterministic = || {
+        if on_hub {
+            build_hub_stack_proposals(&workers)
+        } else {
+            build_deterministic_stack_proposals(local_hw, &workers)
+        }
+    };
     let proposals = match run_fast_summarizer(
         &state.data_dir,
-        system_prompt,
+        &system_prompt,
         &user_prompt,
         &settings,
     )
     .await
     {
-        Some((raw, _, _)) => parse_stack_proposals_json(&raw)
-            .unwrap_or_else(|| build_deterministic_stack_proposals(local_hw, &workers)),
-        None => build_deterministic_stack_proposals(local_hw, &workers),
+        Some((raw, _, _)) => parse_stack_proposals_json(&raw).unwrap_or_else(deterministic),
+        None => deterministic(),
     };
 
     let _ = create_stack_routing_proposal_card(&state, &trigger_label, local_hw, &workers, proposals);
@@ -508,7 +564,10 @@ pub(crate) fn create_stack_routing_proposal_card(
         routing: None,
     });
 
-    let mut stack_lines = vec![format!("- **Local hub**: {}", format_local_hw_line(local_hw))];
+    let mut stack_lines = Vec::new();
+    if !state.server.is_hub() {
+        stack_lines.push(format!("- **Local hub**: {}", format_local_hw_line(local_hw)));
+    }
     for w in workers {
         stack_lines.push(format!("- **{}**: {}", w.name, format_worker_hw_line(w)));
     }
@@ -668,9 +727,11 @@ fn collect_online_candidates(
             .then_with(|| a.name.cmp(&b.name))
     });
 
+    let hub_name = state.server.is_hub().then(|| state.server.machine_name()).flatten();
+    let on_hub = hub_name.is_some();
     let local_candidate = OnlineCandidate {
         id: "local".to_string(),
-        name: "Local".to_string(),
+        name: hub_name.unwrap_or_else(|| "Local".to_string()),
         summary: format!(
             "{} · {local_free} free slots · CPU {:.0}% · RAM {:.0}%",
             format_local_hw_line(local_hw),
@@ -684,7 +745,7 @@ fn collect_online_candidates(
 
     let mut candidates = online_workers;
     if !is_node_excluded(&settings.node_routing_excluded_nodes, "local")
-        && !(has_project && settings.local_no_project_work)
+        && !((has_project || on_hub) && settings.local_no_project_work)
     {
         candidates.push(local_candidate);
     }
@@ -728,9 +789,16 @@ async fn evaluate_offline_fallback(
         .unwrap_or_else(|| task.goal.clone());
     let prompt_excerpt: String = prompt_text.chars().take(400).collect();
 
-    let (best_id, reason) = if candidates.len() > 1 {
+    // why: a hub is listed for the user to pick, and never suggested.
+    let on_hub = state.server.is_hub();
+    let suggestable: Vec<OnlineCandidate> = candidates
+        .iter()
+        .filter(|c| !(on_hub && c.is_local))
+        .cloned()
+        .collect();
+    let pick = if suggestable.len() > 1 {
         let system_prompt = "Pick the best available online machine to run a queued task while its target machine is offline. Return ONLY valid JSON: {\"recommended_id\":\"local\"|\"node_...\",\"reason\":\"1 concise sentence\"}.";
-        let candidate_json: Vec<serde_json::Value> = candidates
+        let candidate_json: Vec<serde_json::Value> = suggestable
             .iter()
             .map(|c| {
                 json!({
@@ -756,15 +824,15 @@ async fn evaluate_offline_fallback(
 
         match run_fast_summarizer(&state.data_dir, system_prompt, &user_prompt, &settings).await {
             Some((raw, _, _)) => match parse_offline_fallback_json(&raw) {
-                Some(rec) if candidates.iter().any(|c| c.id == rec.recommended_id) => {
-                    (rec.recommended_id, rec.reason)
+                Some(rec) if suggestable.iter().any(|c| c.id == rec.recommended_id) => {
+                    Some((rec.recommended_id, rec.reason))
                 }
-                _ => deterministic_fallback_pick(&candidates),
+                _ => deterministic_fallback_pick(&suggestable),
             },
-            None => deterministic_fallback_pick(&candidates),
+            None => deterministic_fallback_pick(&suggestable),
         }
     } else {
-        deterministic_fallback_pick(&candidates)
+        deterministic_fallback_pick(&suggestable)
     };
 
     let _ = create_offline_fallback_card(
@@ -774,26 +842,23 @@ async fn evaluate_offline_fallback(
         &offline_node_name,
         initial_requested.as_deref(),
         &candidates,
-        &best_id,
-        &reason,
+        pick,
     );
 }
 
-fn deterministic_fallback_pick(candidates: &[OnlineCandidate]) -> (String, String) {
+fn deterministic_fallback_pick(candidates: &[OnlineCandidate]) -> Option<(String, String)> {
     let best = candidates
         .iter()
         .find(|c| !c.is_local)
-        .or_else(|| candidates.first())
-        .expect("candidates is non-empty");
+        .or_else(|| candidates.first())?;
     let reason = if best.is_local {
         format!("Local machine is available now ({}).", best.summary)
     } else {
         format!("{} is online with capacity ({}).", best.name, best.summary)
     };
-    (best.id.clone(), reason)
+    Some((best.id.clone(), reason))
 }
 
-#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 fn create_offline_fallback_card(
     state: &AppState,
     task_id: &str,
@@ -801,8 +866,7 @@ fn create_offline_fallback_card(
     offline_node_name: &str,
     expected_requested_node_id: Option<&str>,
     candidates: &[OnlineCandidate],
-    best_id: &str,
-    reason: &str,
+    pick: Option<(String, String)>,
 ) -> Option<OrchDecision> {
     let fresh_task = store::get_task(&state.db, task_id).ok()??;
     if fresh_task.status != OrchTaskStatus::Queued
@@ -813,26 +877,36 @@ fn create_offline_fallback_card(
         return None;
     }
 
-    let best = candidates
-        .iter()
-        .find(|c| c.id == best_id)
-        .or_else(|| candidates.first())?;
+    let best = pick.and_then(|(id, reason)| {
+        candidates
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| (c, reason))
+    });
+    let on_hub = state.server.is_hub();
 
     let mut options = Vec::new();
     let mut candidate_map: HashMap<String, String> = HashMap::new();
 
-    let best_opt_id = format!("{FALLBACK_NODE_OPTION_PREFIX}{}", best.id);
-    options.push(OrchDecisionOption {
-        id: best_opt_id.clone(),
-        label: format!("Run on {}", best.name),
-        description: Some(reason.to_string()),
-        recommended: true,
-        terminal_command: None,
-        routing: None,
-    });
-    candidate_map.insert(best_opt_id, best.id.clone());
+    if let Some((best, reason)) = &best {
+        let best_opt_id = format!("{FALLBACK_NODE_OPTION_PREFIX}{}", best.id);
+        options.push(OrchDecisionOption {
+            id: best_opt_id.clone(),
+            label: format!("Run on {}", best.name),
+            description: Some(reason.clone()),
+            recommended: true,
+            terminal_command: None,
+            routing: None,
+        });
+        candidate_map.insert(best_opt_id, best.id.clone());
+    }
 
-    for other in candidates.iter().filter(|c| c.id != best.id).take(2) {
+    let others = candidates
+        .iter()
+        .filter(|c| best.as_ref().is_none_or(|(b, _)| b.id != c.id) && !(on_hub && c.is_local))
+        .take(2)
+        .chain(candidates.iter().filter(|c| on_hub && c.is_local));
+    for other in others {
         let opt_id = format!("{FALLBACK_NODE_OPTION_PREFIX}{}", other.id);
         options.push(OrchDecisionOption {
             id: opt_id.clone(),
@@ -849,21 +923,31 @@ fn create_offline_fallback_card(
         id: WAIT_FOR_NODE_OPTION_ID.to_string(),
         label: format!("Keep waiting for {offline_node_name}"),
         description: Some("Stay queued until this machine comes back online.".to_string()),
-        recommended: false,
+        recommended: best.is_none(),
         terminal_command: None,
         routing: None,
     });
 
+    let (title, summary) = match &best {
+        Some((best, reason)) => (
+            format!("{offline_node_name} is offline — run on {} instead?", best.name),
+            format!("Recommended fallback: **{}** — {reason}", best.name),
+        ),
+        None => (
+            format!("{offline_node_name} is offline"),
+            format!("Recommended: keep waiting for {offline_node_name}."),
+        ),
+    };
     let decision = store::create_decision(
         &state.db,
         CreateOrchDecisionParams {
             task_id: task_id.to_string(),
             kind: Some("decision".to_string()),
-            title: format!("{offline_node_name} is offline — run on {} instead?", best.name),
+            title,
             question: format!(
                 "{offline_node_name} is currently unavailable. Pick another online machine or keep waiting."
             ),
-            summary: format!("Recommended fallback: **{}** — {reason}", best.name),
+            summary,
             options,
             questions: Vec::new(),
         },
@@ -997,7 +1081,10 @@ pub async fn handle_node_routing_decision_resolved(
             ..
         } => {
             let chosen_id = resolve_selected_option_id(decision, option_id, final_answer);
-            if chosen_id.as_deref() == Some(WAIT_FOR_NODE_OPTION_ID) {
+            let matched = chosen_id.as_deref().and_then(|id| candidates.get(id).cloned());
+            // why: on a hub a guess could run the thread there without the user picking it.
+            let unmatched_on_hub = state.server.is_hub() && matched.is_none();
+            if chosen_id.as_deref() == Some(WAIT_FOR_NODE_OPTION_ID) || unmatched_on_hub {
                 let reason = format!("Waiting for {offline_node_name}");
                 store::set_queue_reason(&state.db, &decision.task_id, Some(&reason))?;
                 if let Some(updated_task) = store::update_task(
@@ -1016,9 +1103,7 @@ pub async fn handle_node_routing_decision_resolved(
                 return Ok(true);
             }
 
-            let target = chosen_id
-                .as_deref()
-                .and_then(|id| candidates.get(id).cloned())
+            let target = matched
                 .or_else(|| {
                     chosen_id
                         .as_deref()
@@ -1428,8 +1513,8 @@ mod tests {
             .unwrap();
 
             let candidates = collect_online_candidates(&f.state, "node_offline", true);
-            let (best_id, reason) = deterministic_fallback_pick(&candidates);
-            assert_eq!(best_id, "local");
+            let pick = deterministic_fallback_pick(&candidates);
+            assert_eq!(pick.as_ref().map(|(id, _)| id.as_str()), Some("local"));
 
             let decision = create_offline_fallback_card(
                 &f.state,
@@ -1438,8 +1523,7 @@ mod tests {
                 "Linux-Build",
                 Some("node_offline"),
                 &candidates,
-                &best_id,
-                &reason,
+                pick.clone(),
             )
             .expect("offline fallback card created");
 
@@ -1488,8 +1572,7 @@ mod tests {
                 "Linux-Build",
                 Some("node_offline"),
                 &candidates,
-                &best_id,
-                &reason,
+                pick.clone(),
             )
             .expect("second offline fallback card created");
 
@@ -1510,8 +1593,7 @@ mod tests {
                 "Linux-Build",
                 Some("node_offline"),
                 &candidates,
-                &best_id,
-                &reason,
+                pick.clone(),
             )
             .expect("third offline fallback card created");
 

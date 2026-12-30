@@ -617,6 +617,7 @@ mod tests {
                 machine_id: "h-1".into(),
                 version: "0.2.0".into(),
                 commit: Some("abcdef1".into()),
+                no_project_work: false,
             }),
             saved_token: true,
             at_ms: 1000,

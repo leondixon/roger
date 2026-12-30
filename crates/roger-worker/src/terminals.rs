@@ -1142,6 +1142,7 @@ mod tests {
 
         let pid_file = dir.join("child.pid");
         let cmd = format!("sleep 60 & echo $! > {}\n", pid_file.display());
+        assert!(state.terminals.wait_for_prompt("cap-0").await);
         state
             .terminals
             .write_input("cap-0", cmd.as_bytes())

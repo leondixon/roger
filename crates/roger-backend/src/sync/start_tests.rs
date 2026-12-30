@@ -1,4 +1,7 @@
 use super::*;
+use crate::worker::protocol::{
+    WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus, WorkerTelemetry,
+};
 use crate::coordination::orchestrator::home::away_home;
 use crate::coordination::orchestrator::spawn::{spawn_orchestrator_task, SpawnTaskRequest};
 
@@ -31,18 +34,87 @@ fn threads(mac: &Mac) -> i64 {
     mac.count("SELECT count(*) FROM orch_tasks")
 }
 
+fn give_worker(hub: &Mac, status: WorkerNodeStatus) {
+    let now = chrono::Utc::now().to_rfc3339();
+    hub.state
+        .db
+        .insert_worker_node(&WorkerNodeRecord {
+            id: "node_box".to_string(),
+            name: "box".to_string(),
+            tailscale_url: "http://127.0.0.1:9".to_string(),
+            token_secret_key: "worker/node_box/token".to_string(),
+            enabled: true,
+            no_project_work: false,
+            auto_sync_configs: false,
+            routing_priority: 100,
+            max_slots_override: None,
+            status,
+            capabilities: WorkerCapabilities {
+                supports_projectless_tasks: true,
+                supports_turbo_leads: true,
+                ..Default::default()
+            },
+            telemetry: WorkerTelemetry::default(),
+            synced_config_hash: None,
+            synced_config_at: None,
+            last_seen_at: None,
+            last_error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+        .unwrap();
+}
+
 #[tokio::test]
-async fn a_thread_left_on_auto_starts_on_the_hub() {
+async fn a_thread_left_on_auto_goes_to_the_hub_for_one_of_its_workers() {
+    let (hub, laptop) = connected().await;
+    give_worker(&hub, WorkerNodeStatus::Offline);
+    let waiting = SpawnTaskRequest {
+        start: true,
+        ..draft("Tidy the release notes")
+    };
+
+    let outcome = spawn_orchestrator_task(&laptop.state, waiting).await.unwrap();
+
+    assert_eq!(runs_on(&laptop, &outcome.task.id), Some("mini".to_string()));
+    let there = store::get_task(&hub.state.db, &outcome.task.id).unwrap().unwrap();
+    assert_eq!(there.status, OrchTaskStatus::Queued);
+    assert_eq!((there.requested_node_id, there.node_id), (None, None));
+    assert!(!hub.state.orchestrator.is_task_active(&there.id).await);
+    assert_eq!((threads(&hub), threads(&laptop)), (1, 1));
+}
+
+#[tokio::test]
+async fn a_thread_left_on_auto_starts_here_when_no_worker_on_the_hub_could_take_it() {
     let (hub, laptop) = connected().await;
 
     let outcome = spawn_orchestrator_task(&laptop.state, draft("Tidy the release notes"))
         .await
         .unwrap();
 
-    assert_eq!(runs_on(&hub, &outcome.task.id), None);
-    assert_eq!(runs_on(&laptop, &outcome.task.id), Some("mini".to_string()));
-    assert_eq!(threads(&hub), 1);
-    assert_eq!(threads(&laptop), 1);
+    assert_eq!(runs_on(&laptop, &outcome.task.id), None);
+    assert_eq!(threads(&hub), 0);
+}
+
+#[tokio::test]
+async fn a_hub_without_project_work_says_so_and_starts_nothing_anywhere() {
+    let (hub, laptop) = connected().await;
+    let mut settings = hub.state.db.get_settings().unwrap();
+    settings.local_no_project_work = true;
+    hub.state.db.save_settings(&settings).unwrap();
+
+    let (status, info) = hub.call(Method::GET, "/api/hub", Value::Null).await;
+    let refused = spawn_orchestrator_task(&laptop.state, on_the_hub("Check the disk"))
+        .await
+        .unwrap_err()
+        .into_message();
+
+    assert_eq!((status, &info["no_project_work"]), (200, &json!(true)));
+    assert!(
+        refused.contains("This hub is set to no project work. Pick a worker or Auto."),
+        "{refused}"
+    );
+    assert_eq!((threads(&hub), threads(&laptop)), (0, 0));
 }
 
 #[tokio::test]
@@ -74,6 +146,7 @@ async fn a_thread_starts_here_while_the_hub_is_away() {
 #[tokio::test]
 async fn asking_the_hub_twice_makes_one_thread() {
     let (hub, laptop) = pair().await;
+    give_worker(&hub, WorkerNodeStatus::Offline);
     let schema = hub
         .state
         .db

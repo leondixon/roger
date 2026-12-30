@@ -7,6 +7,7 @@ use super::checkout_queue::{
 use super::handoff;
 use super::machine_runs;
 use super::linear_blockers;
+use super::nodes::{a_worker_could_take, names_this_machine, refuse_hub_pick};
 use super::routes::discard_unstarted_task;
 use super::runner::{refuse_if_excluded, require_task_repo_folder};
 use super::store::{self, CreateOrchTaskParams, UpdateOrchTaskParams};
@@ -247,6 +248,23 @@ pub async fn spawn_orchestrator_task(
     state: &AppState,
     req: SpawnTaskRequest,
 ) -> Result<SpawnTaskOutcome, SpawnTaskError> {
+    spawn(state, req, false).await
+}
+
+/// why: a member Mac can run an unpinned thread itself, so the hub turns down one that no worker
+/// of its own could take, instead of holding it for good.
+pub async fn spawn_for_member(
+    state: &AppState,
+    req: SpawnTaskRequest,
+) -> Result<SpawnTaskOutcome, SpawnTaskError> {
+    spawn(state, req, true).await
+}
+
+async fn spawn(
+    state: &AppState,
+    req: SpawnTaskRequest,
+    from_member: bool,
+) -> Result<SpawnTaskOutcome, SpawnTaskError> {
     let title = validate_task_title(&req.title).map_err(SpawnTaskError::BadRequest)?;
     let asked = req.clone();
     let goal = req
@@ -459,7 +477,9 @@ pub async fn spawn_orchestrator_task(
     } else {
         requested_node_id
     };
-    let on_away_hub = wants_hub && !state.server.is_hub();
+    let on_hub = state.server.is_hub();
+    let on_away_hub = wants_hub && !on_hub;
+    refuse_hub_pick(state, requested_node_id.as_deref()).map_err(SpawnTaskError::Conflict)?;
     if requested_node_id.is_some() && !on_away_hub {
         refuse_if_excluded(state, requested_node_id.as_deref()).map_err(SpawnTaskError::Conflict)?;
     }
@@ -470,6 +490,7 @@ pub async fn spawn_orchestrator_task(
             loaded_project
                 .as_ref()
                 .and_then(|p| p.default_node_id.as_deref())
+                .filter(|id| !(on_hub && names_this_machine(id)))
         })
         .map(str::trim)
         .filter(|s| !s.is_empty());
@@ -479,7 +500,9 @@ pub async fn spawn_orchestrator_task(
         });
     let effective_is_auto = req.autonomy_mode != AutonomyMode::Turbo
         && effective_node_target.is_none_or(|raw| raw.eq_ignore_ascii_case("auto"));
+    let hub_keeps_off = on_hub && requested_node_id.as_deref() != Some("local");
     let defer_for_remote_placement = targets_remote_node
+        || hub_keeps_off
         || (effective_is_auto
             && state
                 .db
@@ -489,6 +512,21 @@ pub async fn spawn_orchestrator_task(
                 .any(|n| n.enabled));
 
     let unpinned = effective_node_target.is_none_or(|raw| raw.eq_ignore_ascii_case("auto"));
+    if from_member && on_hub && unpinned {
+        let could_leave = a_worker_could_take(
+            state,
+            project_id.is_some(),
+            loaded_project.as_ref(),
+            repo_id.as_deref(),
+            &resolved.agent_id,
+            req.autonomy_mode == AutonomyMode::Turbo,
+        );
+        if !could_leave {
+            return Err(SpawnTaskError::Conflict(
+                "No worker on this hub can take this thread.".to_string(),
+            ));
+        }
+    }
     if unpinned || on_away_hub {
         let away = SpawnTaskRequest {
             source_task_ids: source_task_ids.clone(),
@@ -508,7 +546,7 @@ pub async fn spawn_orchestrator_task(
         }
     }
     if req.autonomy_mode == AutonomyMode::Turbo {
-        if let Some(refusal) = super::turbo::lead_refusal(&state.db, project_id.as_deref()) {
+        if let Some(refusal) = super::turbo::lead_refusal(state, project_id.as_deref(), hub_keeps_off) {
             return Err(SpawnTaskError::Conflict(refusal.to_string()));
         }
     }

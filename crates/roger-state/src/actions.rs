@@ -491,6 +491,7 @@ impl AppState {
                 None
             }
             UiAction::ToggleCardAutonomy(task_id) => self.toggle_autonomy(task_id),
+            UiAction::ToggleCardTurbo(task_id) => self.toggle_turbo(task_id),
             UiAction::SetTaskNode { task_id, node_id } => self.set_task_node(task_id, node_id),
             UiAction::DenyPermission { task_id, .. } => {
                 let Some(request) = self.permission_for_task(&task_id) else {

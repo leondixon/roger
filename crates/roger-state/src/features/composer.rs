@@ -434,10 +434,14 @@ impl AppState {
             .unwrap_or_default();
         let checking = extras.context.iter().any(|item| item.kind == "thread");
         let repo_id = self.selected_launcher_repo_id();
+        let node_id = self.launcher_node_id().map(str::to_string);
+        let picked = self.features.composer.node_id.as_deref();
+        if picked.is_some_and(|id| self.is_hub_node(id)) {
+            self.features.composer.node_id = None;
+        }
         let composer = &mut self.features.composer;
         composer.echo = Some(launch_echo(&draft, &extras, checking));
         composer.loop_config = None;
-        let node_id = composer.node_id.clone();
         let turn = PendingReplyTurn {
             target_reply_card_id: card_id,
             submitted_at_ms: self.now_ms,
@@ -589,6 +593,10 @@ impl AppState {
             .find(|turn| turn.id == message.id)
             .and_then(|turn| turn.target_reply_card_id.clone());
         self.cancel_reply_turn(&message.id);
+        if self.features.composer.node_id.is_none() {
+            let node_id = message.node_id.clone();
+            self.features.composer.node_id = node_id.filter(|id| self.is_hub_node(id));
+        }
         if let Some(card_id) = card_id {
             self.return_to_reply_card(&card_id, message.draft, message.extras);
             self.set_error_toast_no_autofix(format!("Not sent: {reason}"));
