@@ -610,6 +610,9 @@ async fn the_card_and_its_threads_stay_put() {
         let path = |id: &str, end: &str| format!("/api/orchestrator/tasks/{id}/{end}");
         assert_eq!(fx.post(&path(&parent.id, "resume"), Some(json!({}))).await.0, 409);
         assert_eq!(fx.post(&path(&parent.id, "show-results"), None).await.0, 409);
+        let switch = json!({ "agent_id": "mock", "model": "mock-other", "continue_last": true });
+        assert_eq!(fx.post(&path(&parent.id, "model"), Some(switch)).await.0, 409);
+        assert_eq!(fx.get(&parent.id).model, "mock-default");
         let parent = fx.run_on(&parent.id, &["node_mini"]).await;
         let sub = thread_on(&parent, "node_mini");
         mini.turn(0).await;
