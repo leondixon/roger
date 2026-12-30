@@ -864,7 +864,7 @@ fn hub(view: &View<'_>) -> Element {
     let token_placeholder = if hub.has_saved_token {
         "Saved in Keychain"
     } else {
-        "Paste hub token"
+        "Hub token or pairing code"
     };
     let token_control = row(6.0)
         .with_style(
@@ -1094,6 +1094,7 @@ fn hub(view: &View<'_>) -> Element {
             true,
         ))
         .children(super::phone::section(view))
+        .children(super::devices::section(view))
         .children(super::transfer::section(view))
 }
 

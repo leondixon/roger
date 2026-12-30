@@ -6,7 +6,7 @@ use roger_core::{
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::approvals::{ApprovalRule, ApprovalScope};
-use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -1240,4 +1240,99 @@ fn a_phone_is_paired_from_the_hub_settings() {
         UiAction::Native(roger_core::NativeAction::CopyText(ref text)) if text == "https://mini.tail1.ts.net:8443/m/"
     ));
     shots(&mut app, "hub-phone");
+}
+
+fn hub_state() -> AppState {
+    let mut state = live();
+    state.this_machine = HubInfo {
+        hub: true,
+        name: "Mac Mini".into(),
+        ..Default::default()
+    };
+    state.now_ms = 1_000_000_000;
+    state
+}
+
+#[test]
+fn a_mac_is_revoked_from_the_device_list() {
+    let mut app = harness(hub_state());
+    app.state_mut()
+        .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+    let effects = app.state_mut().take_effects();
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        BackendEffect::Api(command) if **command == ApiCommand::from(HubCommand::Devices {})
+    )));
+
+    let device = |id: &str, name: &str, scope| DeviceView {
+        id: id.into(),
+        name: name.into(),
+        scope,
+        created_at: 1,
+        last_seen_at: Some(1_000_000 - 600),
+        revoked_at: None,
+        machine_id: None,
+    };
+    app.state_mut().apply_response(
+        &ApiCommand::from(HubCommand::Devices {}),
+        ApiResponse::Hub(HubReply::Devices(Box::new(DevicesResponse {
+            devices: vec![
+                device("p1", "Leon's iPhone", DeviceScope::Mobile),
+                device("m1", "Studio", DeviceScope::Member),
+            ],
+        }))),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-device-p1", "label_contains": "Leon's iPhone" },
+            { "op": "assert_node", "test_id": "hub-device-p1", "label_contains": "Phone" },
+            { "op": "assert_node", "test_id": "hub-device-m1", "label_contains": "Mac" },
+            { "op": "assert_node", "test_id": "hub-device-m1", "label_contains": "10m ago" },
+            { "op": "assert_node", "test_id": "hub-device-revoke-p1" },
+            { "op": "assert_node", "test_id": "hub-device-revoke-m1" }
+        ]),
+    );
+    shots(&mut app, "hub-devices");
+
+    let UiAction::Custom(revoke) = clicked(&mut app, "hub-device-revoke-m1") else {
+        panic!("revoke is a custom action");
+    };
+    assert_eq!(revoke, "hub:revoke-device:m1");
+    let effect = app.state_mut().apply_action(UiAction::Custom(revoke));
+    assert!(matches!(
+        effect,
+        Some(BackendEffect::Api(command)) if *command == ApiCommand::from(HubCommand::RevokeDevice { id: "m1".into() })
+    ));
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("hub-device-p1"));
+    assert!(!tree.contains("hub-device-m1"));
+}
+
+#[test]
+fn a_mac_is_paired_from_the_hub_settings() {
+    let mut app = harness(hub_state());
+    app.state_mut()
+        .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+
+    let UiAction::Custom(pair) = clicked(&mut app, "hub-pair-mac") else {
+        panic!("the button pairs a Mac");
+    };
+    assert_eq!(pair, "hub:pair-mac");
+    app.state_mut().apply_response(
+        &ApiCommand::from(HubCommand::PairMac {}),
+        ApiResponse::Hub(HubReply::PairMac(Box::new(PairingCodeResponse {
+            code: "WXYZ-2345".into(),
+            expires_at: 1_000_000 + 300,
+            install_url: None,
+        }))),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-mac-code", "label_contains": "WXYZ-2345" },
+            { "op": "assert_node", "test_id": "hub-mac-hint", "label_contains": "for 5 more min" }
+        ]),
+    );
+    shots(&mut app, "hub-mac-pairing");
 }
