@@ -7,9 +7,9 @@ pub async fn submit(
     _lead: &OrchTask,
     _specs: Vec<ClankSliceSpec>,
 ) -> Result<Vec<ClankSlice>, String> {
-    todo!()
+    Err("Clank is not built yet".to_string())
 }
 
 pub async fn on_slice_finished(_state: &AppState, _slice_task: &OrchTask) -> Result<(), String> {
-    todo!()
+    Err("Clank is not built yet".to_string())
 }

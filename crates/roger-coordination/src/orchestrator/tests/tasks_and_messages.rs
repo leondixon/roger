@@ -439,6 +439,8 @@ fn worker_context_and_task_complete_guide_plain_english_outcome_notes() {
         unfinished_subthreads: 0,
         waits_held: false,
         queued_messages: vec![],
+        clank_mode: Default::default(),
+        clank: None,
         autonomy_mode: AutonomyMode::Off,
         loop_config: None,
         loop_state: None,

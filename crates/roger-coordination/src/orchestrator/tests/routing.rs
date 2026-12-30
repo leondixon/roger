@@ -914,11 +914,13 @@ async fn plan_high_parent_slices_default_to_medium_and_never_inherit_hard_or_har
                     title: "Default slice".into(),
                     prompt: "Implement slice A".into(),
                     work_type: None,
+                    ..Default::default()
                 },
                 super::super::build_teams::Slice {
                     title: "Easy slice".into(),
                     prompt: "Update docs".into(),
                     work_type: Some("doc_update".into()),
+                    ..Default::default()
                 },
             ],
         )

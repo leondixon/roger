@@ -15,7 +15,7 @@ pub const WRITERS_WORKING: &str =
     "This thread's writers are still working. It carries on by itself when they finish.";
 const SUMMARY_CHARS: usize = 1_200;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Slice {
     pub title: String,
     pub prompt: String,
