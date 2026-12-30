@@ -30,6 +30,7 @@ use tokio::sync::{oneshot, Mutex};
 use uuid::Uuid;
 
 pub use crate::auth::AuthContext;
+pub(crate) use crate::auth::MemberDevice;
 
 pub struct ActiveStreamEntry {
     pub stream_id: String,

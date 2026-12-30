@@ -92,6 +92,12 @@ impl AppState {
                 HubReply::Info(info) => self.this_machine = *info,
                 HubReply::Workers(roster) => self.features.settings.hub.workers = roster.workers,
                 HubReply::OpenPhoneApp(app) => self.features.settings.phone_app = Some(*app),
+                HubReply::Devices(list) => self.devices = list.devices,
+                HubReply::PairMac(code) => {
+                    self.features.settings.mac_pairing = Some(*code);
+                    self.load_hub_devices();
+                }
+                HubReply::RevokeDevice(_) => self.load_hub_devices(),
             },
             (ApiCommand::Vault(command), ApiResponse::Vault(reply)) => {
                 self.apply_vault_reply(command, reply);

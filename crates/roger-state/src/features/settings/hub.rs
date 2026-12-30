@@ -11,6 +11,8 @@ pub const ACTION_TEST: &str = "hub:test";
 pub const ACTION_CONNECT: &str = "hub:connect";
 pub const ACTION_DISCONNECT: &str = "hub:disconnect";
 pub const ACTION_PAIR_PHONE: &str = "hub:pair-phone";
+pub const ACTION_PAIR_MAC: &str = "hub:pair-mac";
+pub const ACTION_REVOKE_DEVICE_PREFIX: &str = "hub:revoke-device:";
 
 /// why: names the hub itself, wherever this window is; the backend sends the thread there.
 pub const HUB_NODE: &str = "hub";
@@ -451,6 +453,28 @@ impl AppState {
         self.request(HubCommand::OpenPhoneApp {})
     }
 
+    fn pair_mac(&mut self) -> Option<BackendEffect> {
+        if !self.can_pair_phone() {
+            return None;
+        }
+        self.features.settings.mac_pairing = None;
+        self.request(HubCommand::PairMac {})
+    }
+
+    fn revoke_device(&mut self, id: &str) -> Option<BackendEffect> {
+        if !self.can_pair_phone() {
+            return None;
+        }
+        self.devices.retain(|device| device.id != id);
+        self.request(HubCommand::RevokeDevice { id: id.to_string() })
+    }
+
+    pub(crate) fn load_hub_devices(&mut self) {
+        if self.can_pair_phone() {
+            self.enqueue(HubCommand::Devices {});
+        }
+    }
+
     pub fn can_pair_phone(&self) -> bool {
         self.connection.is_connected()
             && !self.hub_transfer_locked()
@@ -486,7 +510,7 @@ impl AppState {
         if query.is_empty() {
             return self.settings_section == SettingsSection::Workers;
         }
-        let haystack = "hub keeps this mac's threads in step with a roger that is always on each thread still runs on the mac it was started on sync remote tailscale address token connect disconnect status workers transfer always-on move mac mini pair phone app mobile site";
+        let haystack = "hub keeps this mac's threads in step with a roger that is always on each thread still runs on the mac it was started on sync remote tailscale address token connect disconnect status workers transfer always-on move mac mini pair phone app mobile site devices revoke pair mac";
         query
             .split_whitespace()
             .all(|term| haystack.contains(&term.to_ascii_lowercase()))
@@ -498,6 +522,10 @@ impl AppState {
             ACTION_CONNECT => self.hub_connect(),
             ACTION_DISCONNECT => self.hub_disconnect(),
             ACTION_PAIR_PHONE => self.pair_phone(),
+            ACTION_PAIR_MAC => self.pair_mac(),
+            _ if action.starts_with(ACTION_REVOKE_DEVICE_PREFIX) => {
+                self.revoke_device(&action[ACTION_REVOKE_DEVICE_PREFIX.len()..])
+            }
             _ => self.apply_transfer_action(action),
         }
     }
@@ -741,6 +769,7 @@ impl AppState {
                 match outcome {
                     HubProbeOutcome::Connected(info) => {
                         self.adopt_hub(address, info, saved_token, at_ms);
+                        self.load_hub_devices();
                     }
                     other => {
                         self.features.settings.hub.status = status_from_failure(other);

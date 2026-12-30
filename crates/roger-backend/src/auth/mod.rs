@@ -16,6 +16,11 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 pub(crate) mod devices;
 
+#[derive(Clone, Debug)]
+pub(crate) struct MemberDevice {
+    pub(crate) machine: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum AuthContext {
     UiClient,
@@ -210,6 +215,30 @@ fn device_request(auth_state: &AuthMiddlewareState, req: &Request) -> Result<Str
     Ok(record.id)
 }
 
+fn member_request(auth_state: &AuthMiddlewareState, bearer: &str, path: &str) -> Option<Result<MemberDevice, Response>> {
+    if !bearer.starts_with(roger_protocol::DEVICE_TOKEN_PREFIX) {
+        return None;
+    }
+    let record = devices::authenticate_cookie(&auth_state.db, bearer)?;
+    let machine = match (record.scope.as_str(), record.machine_id) {
+        ("member", Some(machine)) => machine,
+        _ => return None,
+    };
+    if devices::member_route_denied(path) {
+        return Some(Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Forbidden: a paired Mac can't change the hub connection." })),
+        )
+            .into_response()));
+    }
+    if auth_state.devices.should_touch(&record.id) {
+        let _ = auth_state
+            .db
+            .touch_device(&record.id, chrono::Utc::now().timestamp());
+    }
+    Some(Ok(MemberDevice { machine }))
+}
+
 fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
@@ -285,6 +314,18 @@ async fn auth_middleware(
                 return next.run(req).await;
             }
         }
+    }
+    if let Some(member) = extract_bearer(auth_header.as_deref())
+        .and_then(|bearer| member_request(&auth_state, bearer, &path))
+    {
+        return match member {
+            Ok(member) => {
+                req.extensions_mut().insert(AuthContext::UiClient);
+                req.extensions_mut().insert(member);
+                next.run(req).await
+            }
+            Err(resp) => resp,
+        };
     }
     if devices::cookie_token(req.headers()).is_some() {
         return match device_request(&auth_state, &req) {

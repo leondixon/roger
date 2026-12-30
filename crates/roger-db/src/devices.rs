@@ -9,6 +9,7 @@ pub struct DeviceRecord {
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
     pub revoked_at: Option<i64>,
+    pub machine_id: Option<String>,
 }
 
 pub(super) fn init_schema(conn: &Connection) -> Result<(), String> {
@@ -23,10 +24,11 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), String> {
             revoked_at INTEGER
         );",
     )
-    .map_err(|e| format!("init devices: {e}"))
+    .map_err(|e| format!("init devices: {e}"))?;
+    Database::ensure_columns(conn, "devices", &[("machine_id", "TEXT")])
 }
 
-const COLS: &str = "id, name, scope, created_at, last_seen_at, revoked_at";
+const COLS: &str = "id, name, scope, created_at, last_seen_at, revoked_at, machine_id";
 
 fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
     Ok(DeviceRecord {
@@ -36,6 +38,7 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
         created_at: r.get(3)?,
         last_seen_at: r.get(4)?,
         revoked_at: r.get(5)?,
+        machine_id: r.get(6)?,
     })
 }
 
@@ -55,6 +58,42 @@ impl Database {
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn insert_member_device(
+        &self,
+        id: &str,
+        name: &str,
+        token_hash: &[u8],
+        machine_id: &str,
+        now: i64,
+    ) -> Result<(), String> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO devices (id, name, token_hash, scope, created_at, machine_id) VALUES (?1, ?2, ?3, 'member', ?4, ?5)",
+                params![id, name, token_hash, now, machine_id],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn revoke_member_devices_for_machine(
+        &self,
+        machine_id: &str,
+        now: i64,
+    ) -> Result<Vec<String>, String> {
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "UPDATE devices SET revoked_at = ?2 WHERE scope = 'member' AND machine_id = ?1 AND revoked_at IS NULL RETURNING id",
+                )
+                .map_err(|e| e.to_string())?;
+            let ids = stmt
+                .query_map(params![machine_id, now], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            ids.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
         })
     }
 
@@ -138,5 +177,20 @@ mod tests {
         assert!(!db.revoke_device("d1", 30).unwrap());
         assert!(db.find_active_device_by_token_hash(&[1, 2, 3]).unwrap().is_none());
         assert_eq!(db.get_device("d1").unwrap().unwrap().revoked_at, Some(20));
+    }
+
+    #[test]
+    fn one_live_member_credential_per_machine() {
+        let db = Database::open_in_memory().unwrap();
+        db.insert_member_device("m1", "Mac", &[1], "machine-a", 10).unwrap();
+        db.insert_member_device("m2", "Mac", &[2], "machine-b", 10).unwrap();
+        assert_eq!(
+            db.revoke_member_devices_for_machine("machine-a", 20).unwrap(),
+            vec!["m1".to_string()]
+        );
+        assert!(db.find_active_device_by_token_hash(&[1]).unwrap().is_none());
+        let other = db.find_active_device_by_token_hash(&[2]).unwrap().unwrap();
+        assert_eq!(other.machine_id.as_deref(), Some("machine-b"));
+        assert_eq!(other.scope, "member");
     }
 }
