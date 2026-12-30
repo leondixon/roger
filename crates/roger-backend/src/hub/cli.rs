@@ -620,9 +620,7 @@ fn cmd_serve(args: &[String]) -> Result<(), HubCliError> {
         update_watch,
     };
 
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
+    crate::server_runtime()
         .map_err(|e| HubCliError::Runtime(format!("Failed to start Tokio runtime: {e}")))?
         .block_on(crate::serve(serve_cfg));
     Ok(())
