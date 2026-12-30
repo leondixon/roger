@@ -118,6 +118,8 @@ Default to parallel whenever two or more pieces of work do not need each other's
         text.push_str(
             "\n\n### Plan-High / Execute-Sliced\nThis thread runs on a high-capability planning/integration slot (`hard`/`hardest`). Keep planning, cross-slice integration, and final review here, and delegate independent build slices with `task_run_writers`. Classify each slice individually with its own `work_type` (defaulting to `bounded_feature` -> `medium` or an `easy` work type — never inherit `hard`/`hardest` unless that slice itself genuinely needs it). Commit your changes first, launch all independent slices together, then end your turn until Roger merges them back and resumes you.",
         );
+        text.push_str("\n\n");
+        text.push_str(super::clank::prompts::lead_contract());
     }
     text
 }

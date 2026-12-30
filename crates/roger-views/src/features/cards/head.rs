@@ -563,6 +563,43 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element
     Some((chip, width))
 }
 
+pub(crate) fn clank_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element, f32)> {
+    let clank = task.clank.as_ref()?;
+    let tokens = ctx.tokens;
+    let mut text = format!("Clank {}/{}", clank.merged, clank.total);
+    if clank.retrying > 0 {
+        text.push_str(&format!(" · {} retrying", clank.retrying));
+    }
+    if clank.handed_back > 0 {
+        text.push_str(&format!(" · {} handed back", clank.handed_back));
+    }
+    let color = if clank.handed_back > 0 || clank.retrying > 0 {
+        tokens.warning
+    } else {
+        tokens.accent_text
+    };
+    let width = 15.0 + measure_head_text(&text, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
+    let chip = Element::row(Role::Region)
+        .with_label(format!("Clank swarm: {text}"))
+        .with_tooltip(format!(
+            "Clank swarm: {} merged, {} running, {} waiting, {} retrying, {} handed back of {}",
+            clank.merged, clank.running, clank.waiting, clank.retrying, clank.handed_back, clank.total
+        ))
+        .with_style(
+            LayoutStyle::row()
+                .gap(4.0)
+                .align(Align::Center)
+                .min_w(0.0)
+                .shrink(0.0),
+        )
+        .child(Element::icon(IconKind::Layers, color, 11.0))
+        .child(
+            Element::text(text, head_text_style(FontKind::Sans, FontWeight::Regular, color))
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        );
+    Some((chip, width))
+}
+
 pub(crate) fn node_menu(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
     let task_id = task.id.clone();
     let items = node_menu_items(
