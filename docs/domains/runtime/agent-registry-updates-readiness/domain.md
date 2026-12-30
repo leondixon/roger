@@ -4,7 +4,7 @@ Part of [Runtime](../domain.md). Global maps: [domain.md](../../../domain.md) ·
 
 ## Owning Paths
 
-`roger-runtime/src/{agent_registry,agent_updates,engine_probe,engine_errors}.rs`, `roger-backend/src/setup.rs`
+`roger-runtime/src/{agent_registry,agent_updates,engine_probe,engine_errors,setup}.rs`
 
 ## Core Types
 

@@ -1,0 +1,46 @@
+use crate::coordination::orchestrator::*;
+use serde_json::{json, Value};
+
+#[path = "../../../roger-coordination/src/orchestrator/lifecycle_fixture.rs"]
+mod lifecycle_fixture;
+#[path = "../../../roger-coordination/src/orchestrator/fallback_fixture.rs"]
+mod fallback_fixture;
+
+mod autonomy_tests;
+mod blocker_tests;
+mod fallback_tests;
+mod handoff_tests;
+mod lifecycle_tests;
+mod queued_messages_tests;
+mod repo_card_tests;
+mod status_refs_tests;
+mod subthreads_tests;
+mod threads;
+mod turbo_tests;
+mod wakeups_tests;
+
+impl lifecycle_fixture::Fixture {
+    pub(super) async fn task_complete(&self, id: &str) -> Value {
+        let resp: Value = self
+            .client
+            .post(format!("{}/mcp/orchestrator?role=task-worker", self.base))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "task_complete", "arguments": { "task_id": id, "summary": "Done" } }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str::<Value>(text).unwrap()["task"].clone()
+    }
+
+    pub(super) fn on_main(&self, name: &str) -> bool {
+        self.repo.join(name).exists()
+    }
+}

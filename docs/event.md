@@ -18,7 +18,7 @@ Agent-first reference of events, wire frames, streams, and internal buses across
 
 ## `ServerEvent` Catalog (`/api/ws`)
 
-Defined in `crates/roger-backend/src/events.rs` and `crates/roger-protocol/src/events.rs`. On WS connect, `http/ws.rs` replays active `chat:stream_snapshot`, pending `permission:requested`, and pending `approval:requested`.
+Defined in `crates/roger-coordination/src/events.rs` and `crates/roger-protocol/src/events.rs`. On WS connect, `http/ws.rs` replays active `chat:stream_snapshot`, pending `permission:requested`, and pending `approval:requested`.
 
 | Wire `type` | Variant | Producer(s) | Consumer(s) | Payload Summary |
 |---|---|---|---|---|
@@ -54,7 +54,7 @@ Defined in `crates/roger-backend/src/events.rs` and `crates/roger-protocol/src/e
 
 ## `OrchEvent` Catalog (`orchestrator:event`)
 
-Defined in `crates/roger-backend/src/coordination/orchestrator/types.rs` and `crates/roger-protocol/src/events.rs`. Flags: **P** = persisted in `orch_events`, **E** = ephemeral, **W** = triggers dispatcher wakeup, **S** = triggers immediate/milestone `activity_summary`.
+Defined in `crates/roger-coordination/src/orchestrator/types.rs` and `crates/roger-protocol/src/events.rs`. Flags: **P** = persisted in `orch_events`, **E** = ephemeral, **W** = triggers dispatcher wakeup, **S** = triggers immediate/milestone `activity_summary`.
 
 | Wire `kind` | Flags | Producer(s) | Key Internal Consumers (beyond UI WS) | Payload Summary |
 |---|---|---|---|---|

@@ -1,7 +1,7 @@
 //! Forwards agents' requests to remote MCP servers, adding the keys or sign-in Roger holds, so no
 //! agent process ever sees them. Also serves the page a browser sign-in returns to.
 
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::mcp::oauth::{CallbackQuery, GrantSlot};
 use crate::mcp::registry::{
     expand_env_placeholders, host_label, is_secure_url, McpServerConfig, RelayRefusal,
@@ -21,7 +21,7 @@ const MAX_REQUEST_BYTES: usize = 25 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const SIGN_IN_NEEDED_CODE: i32 = -32001;
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route(
             "/mcp/external/{id}",
@@ -40,7 +40,7 @@ struct Upstream {
 }
 
 pub(crate) async fn relay(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     method: Method,
     auth: Option<Extension<AuthContext>>,
@@ -68,7 +68,7 @@ pub(crate) async fn relay(
 
 /// Every check runs on every request: removing or limiting a server takes effect at once.
 fn resolve(
-    state: &AppState,
+    state: &ServerState,
     id: &str,
     session: &SessionTokenInfo,
     method: &Method,
@@ -148,7 +148,7 @@ fn is_forwarded_request_header(name: &HeaderName) -> bool {
 }
 
 async fn forward(
-    state: &AppState,
+    state: &ServerState,
     upstream: Upstream,
     method: Method,
     request_headers: &HeaderMap,
@@ -280,7 +280,7 @@ fn unavailable(method: &Method, body: &[u8], message: &str) -> Response {
 }
 
 async fn sign_in_callback(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Query(query): Query<CallbackQuery>,
 ) -> Response {
     let (status, message) = match state.mcp_oauth.finish(query).await {
@@ -346,7 +346,7 @@ mod tests {
 
     struct Roger {
         base: String,
-        state: AppState,
+        state: ServerState,
         agent: String,
         client: reqwest::Client,
     }
@@ -363,7 +363,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let db = Database::open_in_memory().unwrap();
         let agents = AgentRegistry::open_in_temp().unwrap();
-        let state = AppState::new(db, agents, addr.port());
+        let state = ServerState::new(db, agents, addr.port());
         let app = crate::server::build_app(state.clone(), Arc::new(UI_TOKEN.to_string()));
         tokio::spawn(async move { axum::serve(listener, app).await });
         let agent = state.session_tokens.mint("chat-1", "claude", "/tmp").token;

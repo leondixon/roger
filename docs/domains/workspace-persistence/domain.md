@@ -7,7 +7,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 ## Owning Crates & Paths
 
 - `crates/roger-workspace/src/` — `lib.rs`, `git_diff.rs`, `cargo_seed/`, `run_targets.rs`, `attachments.rs`, `file_range.rs`, `skills.rs`, `change_guide.rs`, `review_hunks.rs`, `repo_index.rs`
-- `crates/roger-backend/src/workspace/` — `mod.rs`, `locate.rs`, `markdown_files.rs`, `review_ranking.rs`, `terminal.rs`
+- `crates/roger-coordination/src/workspace/` — `mod.rs`, `locate.rs`, `markdown_files.rs`, `review_ranking.rs`, `terminal.rs`
 - `crates/roger-db/src/` — `lib.rs`, `migrations.rs`, `orchestrator_schema.rs`, `settings.rs`, `projects.rs`, `chats.rs`, `acp_sessions.rs`, `approvals.rs`, `screenshots.rs`, `repo_indexes.rs`, `review_rankings.rs`, `work_tables.rs`, `worker_nodes.rs`
 - `crates/roger-backend/src/http/` — `mod.rs`, `ws.rs`, `chats.rs`, `projects.rs`, `settings.rs`, `system.rs`, `workers.rs`, `workspace.rs`, `integrations.rs`
 - `crates/roger-backend/src/` — `main.rs`, `server.rs`, `app.rs`, `events.rs`
@@ -60,12 +60,12 @@ http/ws.rs             http/chats.rs              http/{projects,           http
   - `workspace.rs` & `integrations.rs`: `/api/chats/{id}/files/{read,raw}`, `/api/skills`, `/api/terminals{,/{id},/{id}/{buffer,input,resize}}`; MCP/trust/approvals/Linear/Slack/browser routes.
   - Merged domain routers: `hub`, `sync`, `orchestrator::pair_card`, `orchestrator::repo_card` (`/api/workspace-repo-cards{,/{id}/confirm,/{id}/dismiss}`, UI only, pending cards in `<data_dir>/workspace_repo_cards.json`; applies changes through `workspace/project_edits.rs`, shared with `projects.rs`), `mcp::setup::routes`, `orchestrator_router`, `mcp::server`, `mcp::relay`, `auto_fix`, `sandbox`, `sandbox_mode`.
 - **Server bootstrap, WS linearization & reload handoff**:
-  - `server.rs::serve` validates bind/auth, opens `Database` + `AgentRegistry`, builds `AppState`, resumes `sync`, starts `mcp_setups`, and spawns `dispatcher`, `limit_coordinator`, `sleeper`, `keep_awake`, `worktree_gc`, `compute_monitor` (3s tick + 45s Linear sweep), `workers.supervisor`, `acp_prewarm`, `media_snapshot_backfill`, and `startup_recovery`.
+  - `server.rs::serve` validates bind/auth, opens `Database` + `AgentRegistry`, builds `ServerState`, resumes `sync`, starts `mcp_setups`, and spawns `dispatcher`, `limit_coordinator`, `sleeper`, `keep_awake`, `worktree_gc`, `compute_monitor` (3s tick + 45s Linear sweep), `workers.supervisor`, `acp_prewarm`, `media_snapshot_backfill`, and `startup_recovery`.
   - `http/ws.rs` subscribes to `EventHub` while holding `AppState::active_streams` mutex so reconnecting clients receive linearized `ChatStreamSnapshot` + pending `PermissionRequested` + pending `ApprovalRequested` before live frames.
   - `POST /api/dev/prepare-reload` cancels active streams/tasks (3s grace), waits for merges (8s grace), and writes `<data_dir>/dev-reload-resume.json`; plain shutdown runs `hand_off_threads_for_shutdown` (`shutdown_task_ids` without overwriting a dev-reload handoff). On boot, `spawn_startup_recovery` reconciles interrupted merges and calls `resume_after_restart` (deletes file immediately, claims interrupted threads, reconciles orphans, sweeps blockers/auto-fix, waits 450ms for WS reconnect, resumes streams <300s old).
 - **Enforced boundaries (`scripts/lint-boundaries.py`)**:
   - Crate layer: `roger-workspace` -> `{roger-protocol, roger-backend-models}` only; `roger-db` -> `{roger-protocol, roger-backend-models, roger-workspace}` only.
-  - Backend module layer: `events` -> `{models}`; `db` -> `{models, events, ticket_prefix}`; `workspace` -> `{models, events, ticket_prefix, db}`; `http`, `main`, `app`, `server` have full backend module access. Tracked legacy exceptions (`KNOWN_EXCEPTIONS`, must not grow): `workspace -> runtime` (4), `workspace -> app` (1), `events -> coordination` (1), `events -> worker` (1).
+  - `events.rs`, `state.rs` and `workspace/` belong to `roger-coordination`; `http`, `app`, `ports`, `server` and `lib` in `roger-backend` have full module access.
 
 ### Links
 

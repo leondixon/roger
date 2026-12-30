@@ -6,6 +6,7 @@ mod repo;
 mod tests;
 mod threads;
 
+use crate::coordination::sandbox::inside::SEEDED_FILE;
 use crate::app::AppState;
 use crate::models::{CreateProjectReq, PatchSettingsReq};
 use chrono::Utc;
@@ -13,10 +14,6 @@ use std::path::Path;
 
 /// The spelling the model pickers use.
 const SETTINGS_MODEL: &str = "haiku-medium";
-
-/// Written to the data folder once everything is in place, so that the launcher does not connect a
-/// mockup to a half-filled shop.
-pub const SEEDED_FILE: &str = "seeded";
 
 pub async fn seed(state: &AppState) -> Result<(), String> {
     fill(state).await?;

@@ -43,6 +43,9 @@ jobs:
           cargo clippy \
             -p roger-backend \
             -p roger-runtime \
+            -p roger-mcp \
+            -p roger-worker \
+            -p roger-coordination \
             -p roger-integrations \
             -p roger-db \
             -p roger-workspace \
@@ -60,6 +63,9 @@ jobs:
           cargo nextest run \
             -p roger-backend \
             -p roger-runtime \
+            -p roger-mcp \
+            -p roger-worker \
+            -p roger-coordination \
             -p roger-integrations \
             -p roger-db \
             -p roger-workspace \

@@ -4,7 +4,7 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 
 ## Owning Paths
 
-`crates/roger-workspace/src/{change_guide,review_hunks}.rs`, `crates/roger-backend/src/workspace/review_ranking.rs`
+`crates/roger-workspace/src/{change_guide,review_hunks}.rs`, `crates/roger-coordination/src/workspace/review_ranking.rs`
 
 ## Core Types
 

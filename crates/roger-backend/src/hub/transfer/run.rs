@@ -5,7 +5,7 @@ use super::wire::{
     BackupReply, CheckAsk, CheckReply, StartAsk, StartReply, CHUNK_BYTES, SHA256_HEADER,
 };
 use super::HUB_HTTPS_PORT;
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::events::ServerEvent;
 use crate::mcp::secrets::write_private;
 use crate::runtime::providers;
@@ -123,19 +123,19 @@ struct Mini {
     client: reqwest::Client,
 }
 
-fn record_path(state: &AppState) -> PathBuf {
+fn record_path(state: &ServerState) -> PathBuf {
     state.data_dir.join(RECORD_FILE)
 }
 
-fn outgoing_dir(state: &AppState, id: &str) -> PathBuf {
+fn outgoing_dir(state: &ServerState, id: &str) -> PathBuf {
     state.data_dir.join("hub-transfer-outgoing").join(id)
 }
 
-pub fn backup_dir(state: &AppState, id: &str) -> PathBuf {
+pub fn backup_dir(state: &ServerState, id: &str) -> PathBuf {
     state.data_dir.join("hub-transfer-backups").join(id)
 }
 
-fn load(state: &AppState) -> Result<Option<Record>, String> {
+fn load(state: &ServerState) -> Result<Option<Record>, String> {
     let path = record_path(state);
     match fs::read(&path) {
         Ok(json) => serde_json::from_slice(&json)
@@ -146,7 +146,7 @@ fn load(state: &AppState) -> Result<Option<Record>, String> {
     }
 }
 
-fn save(state: &AppState, record: &Record) -> Result<(), String> {
+fn save(state: &ServerState, record: &Record) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?;
     write_private(&record_path(state), &json)?;
     state
@@ -155,11 +155,11 @@ fn save(state: &AppState, record: &Record) -> Result<(), String> {
     Ok(())
 }
 
-pub fn status(state: &AppState) -> Result<Option<TransferStatus>, String> {
+pub fn status(state: &ServerState) -> Result<Option<TransferStatus>, String> {
     Ok(load(state)?.map(|record| record.status))
 }
 
-pub fn connection(state: &AppState) -> Result<Option<SyncHubConfig>, String> {
+pub fn connection(state: &ServerState) -> Result<Option<SyncHubConfig>, String> {
     let Some(record) = load(state)?.filter(|r| r.status.state == TransferState::Done) else {
         return Ok(None);
     };
@@ -170,7 +170,7 @@ pub fn connection(state: &AppState) -> Result<Option<SyncHubConfig>, String> {
         .map(|(address, token)| SyncHubConfig { address, token }))
 }
 
-pub fn forget_connection(state: &AppState) -> Result<(), String> {
+pub fn forget_connection(state: &ServerState) -> Result<(), String> {
     state.mcp.secrets().remove(TOKEN_KEY)
 }
 
@@ -181,7 +181,7 @@ fn under_way(state: TransferState) -> bool {
     )
 }
 
-fn worker(state: &AppState, node_id: &str) -> Result<Mini, String> {
+fn worker(state: &ServerState, node_id: &str) -> Result<Mini, String> {
     let node = state
         .db
         .get_worker_node(node_id)?
@@ -320,7 +320,7 @@ fn checked(name: &str, ok: bool, detail: String, fix: &str) -> TransferCheck {
     }
 }
 
-async fn signed_in_here(state: &AppState) -> Result<Vec<String>, String> {
+async fn signed_in_here(state: &ServerState) -> Result<Vec<String>, String> {
     if let Some(agents) = &state.hub_transfer.surroundings.signed_in_agents {
         return Ok(agents.clone());
     }
@@ -336,7 +336,7 @@ async fn signed_in_here(state: &AppState) -> Result<Vec<String>, String> {
     .collect())
 }
 
-fn hub_installed_here(state: &AppState) -> Result<bool, String> {
+fn hub_installed_here(state: &ServerState) -> Result<bool, String> {
     match state.hub_transfer.surroundings.hub_installed_here {
         Some(installed) => Ok(installed),
         None => super::host::hub_service_installed(),
@@ -348,7 +348,7 @@ struct Unanswering {
     switched_on_names: Vec<String>,
 }
 
-async fn unanswering_workers(state: &AppState, target: &str) -> Result<Unanswering, String> {
+async fn unanswering_workers(state: &ServerState, target: &str) -> Result<Unanswering, String> {
     let mut nodes = state.db.list_worker_nodes()?;
     nodes.retain(|node| node.id != target);
     let answers = join_all(nodes.iter().map(|node| async {
@@ -378,7 +378,7 @@ async fn unanswering_workers(state: &AppState, target: &str) -> Result<Unansweri
     })
 }
 
-pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, String> {
+pub async fn check(state: &ServerState, node_id: &str) -> Result<TransferReport, String> {
     let mut report = inspect(state, node_id).await?;
     let saved = state.mcp.secrets().export_prefix("").and_then(|secrets| {
         let _one_at_a_time = state
@@ -396,7 +396,7 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
     Ok(report)
 }
 
-async fn inspect(state: &AppState, node_id: &str) -> Result<TransferReport, String> {
+async fn inspect(state: &ServerState, node_id: &str) -> Result<TransferReport, String> {
     let mini = worker(state, node_id)?;
     let name = mini.name.clone();
     let mut report = TransferReport {
@@ -646,7 +646,7 @@ async fn inspect(state: &AppState, node_id: &str) -> Result<TransferReport, Stri
 }
 
 /// why: must be called from inside the runtime, as the run goes on after the reply.
-pub fn start(state: &AppState, node_id: &str) -> Result<TransferStatus, String> {
+pub fn start(state: &ServerState, node_id: &str) -> Result<TransferStatus, String> {
     let target = worker(state, node_id)?.name;
     if state.hub_transfer.busy.swap(true, Ordering::SeqCst) {
         return Err("A transfer is already running.".to_string());
@@ -668,7 +668,7 @@ pub fn start(state: &AppState, node_id: &str) -> Result<TransferStatus, String> 
     Ok(status)
 }
 
-fn begin(state: &AppState, node_id: &str, target: String) -> Result<Record, String> {
+fn begin(state: &ServerState, node_id: &str, target: String) -> Result<Record, String> {
     if load(state)?.is_some_and(|record| under_way(record.status.state)) {
         return Err("A transfer is still being undone.".to_string());
     }
@@ -708,7 +708,7 @@ enum Stopped {
     Crashed,
 }
 
-fn trip(state: &AppState, step: TransferStepName, moment: Moment) -> Result<(), Stopped> {
+fn trip(state: &ServerState, step: TransferStepName, moment: Moment) -> Result<(), Stopped> {
     let fault = state
         .hub_transfer
         .surroundings
@@ -730,7 +730,7 @@ fn problem(step: TransferStepName, what: String) -> Stopped {
     })
 }
 
-async fn run(state: &AppState, mut record: Record) {
+async fn run(state: &ServerState, mut record: Record) {
     match forward(state, &mut record).await {
         Ok(()) => {}
         Err(Stopped::Crashed) => {}
@@ -750,7 +750,7 @@ async fn run(state: &AppState, mut record: Record) {
     }
 }
 
-async fn forward(state: &AppState, record: &mut Record) -> Result<(), Stopped> {
+async fn forward(state: &ServerState, record: &mut Record) -> Result<(), Stopped> {
     for name in TransferStepName::ALL {
         set_step(record, name, TransferStepState::Running);
         save(state, record).map_err(|e| problem(name, e))?;
@@ -766,7 +766,7 @@ async fn forward(state: &AppState, record: &mut Record) -> Result<(), Stopped> {
 }
 
 async fn step(
-    state: &AppState,
+    state: &ServerState,
     record: &mut Record,
     name: TransferStepName,
 ) -> Result<(), Stopped> {
@@ -783,7 +783,7 @@ async fn step(
     done.map_err(|e| problem(name, e))
 }
 
-async fn check_step(state: &AppState, record: &mut Record) -> Result<(), Stopped> {
+async fn check_step(state: &ServerState, record: &mut Record) -> Result<(), Stopped> {
     let failed = |e| problem(TransferStepName::Check, e);
     let report = check(state, &record.status.node_id).await.map_err(failed)?;
     record.status.warnings = report.warnings.clone();
@@ -797,7 +797,7 @@ async fn check_step(state: &AppState, record: &mut Record) -> Result<(), Stopped
     }
 }
 
-async fn pause_step(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn pause_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let settings = state.db.get_settings()?;
     record.autopilot = settings.ticket_manager_autopilot;
     record.queue_paused = settings.compute_queue_paused;
@@ -806,7 +806,7 @@ async fn pause_step(state: &AppState, record: &mut Record) -> Result<(), String>
     source::pause(state)
 }
 
-async fn backup_step(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn backup_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let id = record.status.id.clone();
     let mini = worker(state, &record.status.node_id)?;
     let dest = backup_dir(state, &id);
@@ -818,7 +818,7 @@ async fn backup_step(state: &AppState, record: &mut Record) -> Result<(), String
     mini.ask::<BackupReply>(request).await.map(|_| ())
 }
 
-async fn switch_off_step(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn switch_off_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let silent = unanswering_workers(state, &record.status.node_id).await?;
     let busy = source::busy_worker_threads(state, &silent.ids).await?;
     if !busy.is_empty() {
@@ -835,7 +835,7 @@ async fn switch_off_step(state: &AppState, record: &mut Record) -> Result<(), St
     source::switch_workers_off(state, &record.workers_on).await
 }
 
-async fn copy_step(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn copy_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let id = record.status.id.clone();
     let node_id = record.status.node_id.clone();
     let mini = worker(state, &node_id)?;
@@ -890,7 +890,7 @@ async fn patch_hub(
         .map(|_| ())
 }
 
-fn new_hub(state: &AppState, record: &Record) -> Result<SyncHubConfig, String> {
+fn new_hub(state: &ServerState, record: &Record) -> Result<SyncHubConfig, String> {
     let token = state.mcp.secrets().get(TOKEN_KEY)?;
     record
         .hub_address
@@ -900,7 +900,7 @@ fn new_hub(state: &AppState, record: &Record) -> Result<SyncHubConfig, String> {
         .ok_or_else(|| "The new hub's address was lost.".to_string())
 }
 
-async fn start_step(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn start_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let id = record.status.id.clone();
     let mini = worker(state, &record.status.node_id)?;
     record.start_requested = true;
@@ -940,7 +940,7 @@ async fn start_step(state: &AppState, record: &mut Record) -> Result<(), String>
     Ok(())
 }
 
-async fn connect_step(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn connect_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let mini = worker(state, &record.status.node_id)?;
     let hub = new_hub(state, record)?;
     source::hand_over(state, &record.handed, &record.hub_machine)?;
@@ -977,14 +977,14 @@ async fn connect_step(state: &AppState, record: &mut Record) -> Result<(), Strin
 }
 
 /// why: once the Mini is told to remove its worker there is no way back, so nothing here fails the run.
-async fn finish(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn finish(state: &ServerState, record: &mut Record) -> Result<(), String> {
     record.committed = true;
     save(state, record)?;
     settle(state, record).await;
     Ok(())
 }
 
-async fn settle(state: &AppState, record: &mut Record) {
+async fn settle(state: &ServerState, record: &mut Record) {
     let id = record.status.id.clone();
     let node_id = record.status.node_id.clone();
     let target = record.status.target.clone();
@@ -1025,7 +1025,7 @@ async fn settle(state: &AppState, record: &mut Record) {
 }
 
 /// why: the new hub must be confirmed stopped before anything here drives a worker again.
-async fn undo_once(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn undo_once(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let id = record.status.id.clone();
     if record.connected {
         sync::leave_hub(state).await;
@@ -1056,7 +1056,7 @@ async fn undo_once(state: &AppState, record: &mut Record) -> Result<(), String> 
     Ok(())
 }
 
-async fn undo(state: &AppState, record: &mut Record) {
+async fn undo(state: &ServerState, record: &mut Record) {
     record.status.state = TransferState::RollingBack;
     loop {
         if let Err(e) = save(state, record) {
@@ -1084,7 +1084,7 @@ async fn undo(state: &AppState, record: &mut Record) {
 }
 
 /// why: a transfer cut short by a restart is rolled back, unless it was already past the point of return.
-pub fn recover(state: &AppState) {
+pub fn recover(state: &ServerState) {
     let record = match load(state) {
         Ok(Some(record)) if under_way(record.status.state) => record,
         Ok(_) => return,

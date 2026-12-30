@@ -1,4 +1,4 @@
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use super::err_resp;
 use crate::coordination::orchestrator::fallback;
 use crate::models::{
@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 
-pub(super) fn router() -> Router<AppState> {
+pub(super) fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/health", get(health))
         // Agents
@@ -53,7 +53,7 @@ async fn health() -> impl IntoResponse {
 // ============================================================================
 
 async fn list_agents(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth_ext: Option<Extension<AuthContext>>,
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
@@ -78,7 +78,7 @@ struct AgentUpdatesQuery {
 }
 
 async fn get_agent_updates(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Query(q): Query<AgentUpdatesQuery>,
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
@@ -90,7 +90,7 @@ async fn get_agent_updates(
 }
 
 async fn run_agent_updates(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     payload: Option<Json<UpdateAgentsReq>>,
 ) -> Response {
     let req = payload.map(|Json(r)| r).unwrap_or_default();
@@ -111,7 +111,7 @@ async fn run_agent_updates(
 }
 
 async fn create_agent(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(req): Json<UpsertAgentReq>,
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
@@ -124,7 +124,7 @@ async fn create_agent(
                 available,
                 resolved_command: resolved.map(|p| p.to_string_lossy().to_string()),
             };
-            state.workers.on_hub_config_changed(state.clone());
+            state.workers.on_hub_config_changed(state.app.clone());
             (StatusCode::CREATED, Json(view)).into_response()
         }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -144,7 +144,7 @@ struct PatchAgentReq {
 }
 
 async fn update_agent(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     Json(patch): Json<PatchAgentReq>,
 ) -> Response {
@@ -172,17 +172,17 @@ async fn update_agent(
                 available,
                 resolved_command: resolved.map(|p| p.to_string_lossy().to_string()),
             };
-            state.workers.on_hub_config_changed(state.clone());
+            state.workers.on_hub_config_changed(state.app.clone());
             Json(view).into_response()
         }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
 }
 
-async fn delete_agent(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn delete_agent(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
     match state.agents.delete(&id) {
         Ok(true) => {
-            state.workers.on_hub_config_changed(state.clone());
+            state.workers.on_hub_config_changed(state.app.clone());
             Json(json!({ "deleted": true })).into_response()
         }
         Ok(false) => err_resp(StatusCode::NOT_FOUND, "Agent not found".into()),
@@ -196,7 +196,7 @@ async fn delete_agent(State(state): State<AppState>, Path(id): Path<String>) -> 
 // ============================================================================
 
 async fn get_settings(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth_ext: Option<Extension<AuthContext>>,
 ) -> Response {
     match state.db.get_settings() {
@@ -211,7 +211,7 @@ async fn get_settings(
 }
 
 /// Token errors must never echo the token itself.
-async fn validate_slack_tokens(state: &AppState, req: &PatchSettingsReq) -> Result<(), Response> {
+async fn validate_slack_tokens(state: &ServerState, req: &PatchSettingsReq) -> Result<(), Response> {
     let user = req.slack_user_token.as_deref().map(str::trim).unwrap_or("");
     let bot = req.slack_bot_token.as_deref().map(str::trim).unwrap_or("");
     if user.is_empty() && bot.is_empty() {
@@ -255,7 +255,7 @@ async fn validate_slack_tokens(state: &AppState, req: &PatchSettingsReq) -> Resu
 }
 
 async fn patch_settings(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth_ext: Option<Extension<AuthContext>>,
     Json(req): Json<PatchSettingsReq>,
 ) -> Response {
@@ -291,7 +291,7 @@ async fn patch_settings(
             state
                 .events
                 .publish(crate::events::ServerEvent::SettingsUpdated(s.clone()));
-            state.workers.on_hub_config_changed(state.clone());
+            state.workers.on_hub_config_changed(state.app.clone());
             let mut s = s;
             if from_device {
                 crate::auth::devices::redact_settings(&mut s);
@@ -351,11 +351,11 @@ fn changes_routing(req: &PatchSettingsReq) -> bool {
         || req.model_presets.is_some()
 }
 
-async fn provider_limits_status(State(state): State<AppState>) -> Response {
+async fn provider_limits_status(State(state): State<ServerState>) -> Response {
     Json(fallback::status(&state.db)).into_response()
 }
 
-async fn check_provider_limits(State(state): State<AppState>) -> Response {
+async fn check_provider_limits(State(state): State<ServerState>) -> Response {
     Json(fallback::check_now(&state).await).into_response()
 }
 
@@ -369,22 +369,22 @@ struct RefreshQuery {
     refresh: bool,
 }
 
-async fn integrations_status(State(state): State<AppState>) -> Response {
+async fn integrations_status(State(state): State<ServerState>) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
     let status = providers::check_all_integrations(&settings).await;
     Json(status).into_response()
 }
 
 async fn setup_status(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Query(q): Query<RefreshQuery>,
 ) -> Response {
     setup_snapshot(&state, q.refresh).await
 }
 
-async fn setup_snapshot(state: &AppState, refresh: bool) -> Response {
+async fn setup_snapshot(state: &ServerState, refresh: bool) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
-    let status = crate::setup::status(&settings, &state.agents, refresh).await;
+    let status = crate::runtime::setup::status(&settings, &state.agents, refresh).await;
     match fallback::save_setup_engines(&state.db, &status.engines) {
         Ok(true) => fallback::refresh_routing(state),
         Ok(false) => {}
@@ -393,8 +393,8 @@ async fn setup_snapshot(state: &AppState, refresh: bool) -> Response {
     Json(status).into_response()
 }
 
-async fn setup_install(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    if let Err(e) = crate::setup::start_install(&id) {
+async fn setup_install(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
+    if let Err(e) = crate::runtime::setup::start_install(&id) {
         let code = if e.contains("already installing") {
             StatusCode::CONFLICT
         } else {
@@ -405,16 +405,16 @@ async fn setup_install(State(state): State<AppState>, Path(id): Path<String>) ->
     setup_snapshot(&state, false).await
 }
 
-async fn setup_sign_in(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn setup_sign_in(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
-    match crate::setup::open_sign_in(&id, &settings, &state.data_dir).await {
+    match crate::runtime::setup::open_sign_in(&id, &settings, &state.data_dir).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
 }
 
 async fn integrations_models(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Query(q): Query<RefreshQuery>,
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
@@ -423,7 +423,7 @@ async fn integrations_models(
 }
 
 async fn test_integration(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(req): Json<TestIntegrationReq>,
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
@@ -434,7 +434,7 @@ async fn test_integration(
 }
 
 async fn antigravity_usage(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Query(q): Query<RefreshQuery>,
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
@@ -446,7 +446,7 @@ async fn antigravity_usage(
 }
 
 async fn claude_usage(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Query(q): Query<RefreshQuery>,
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();

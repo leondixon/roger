@@ -1,4 +1,4 @@
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::workspace::locate::{resolve_chat_workspace, resolve_project_workspace, resolve_request_workspace};
 use super::err_resp;
 use crate::coordination::orchestrator::slack_threads;
@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub(super) fn router() -> Router<AppState> {
+pub(super) fn router() -> Router<ServerState> {
     Router::new()
         // MCP Servers & Sign-In
         .route("/api/mcp", get(list_mcp_servers).post(create_mcp_server))
@@ -88,7 +88,7 @@ pub(super) fn router() -> Router<AppState> {
 
 /// Saving can reach the Keychain, which blocks.
 async fn on_registry<T: Send + 'static>(
-    state: &AppState,
+    state: &ServerState,
     work: impl FnOnce(McpRegistry) -> T + Send + 'static,
 ) -> Result<T, Response> {
     let mcp = state.mcp.clone();
@@ -101,12 +101,12 @@ fn redacted_list(servers: Vec<McpServerConfig>) -> Vec<McpServerConfig> {
     servers.into_iter().map(redacted).collect()
 }
 
-async fn list_mcp_servers(State(state): State<AppState>) -> Response {
+async fn list_mcp_servers(State(state): State<ServerState>) -> Response {
     Json(redacted_list(state.mcp.list())).into_response()
 }
 
 async fn create_mcp_server(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(mut req): Json<UpsertMcpServerReq>,
 ) -> Response {
     let saved = on_registry(&state, move |mcp| {
@@ -116,7 +116,7 @@ async fn create_mcp_server(
     .await;
     match saved {
         Ok(Ok(cfg)) => {
-            state.workers.on_hub_config_changed(state.clone());
+            state.workers.on_hub_config_changed(state.app.clone());
             (StatusCode::CREATED, Json(redacted(cfg))).into_response()
         }
         Ok(Err(e)) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -138,7 +138,7 @@ struct PatchMcpServerReq {
 }
 
 async fn update_mcp_server(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     Json(patch): Json<PatchMcpServerReq>,
 ) -> Response {
@@ -162,7 +162,7 @@ async fn update_mcp_server(
     };
     match on_registry(&state, move |mcp| mcp.upsert(merged)).await {
         Ok(Ok(cfg)) => {
-            state.workers.on_hub_config_changed(state.clone());
+            state.workers.on_hub_config_changed(state.app.clone());
             Json(redacted(cfg)).into_response()
         }
         Ok(Err(e)) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -170,10 +170,10 @@ async fn update_mcp_server(
     }
 }
 
-async fn delete_mcp_server(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn delete_mcp_server(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
     match state.mcp.delete(&id) {
         Ok(true) => {
-            state.workers.on_hub_config_changed(state.clone());
+            state.workers.on_hub_config_changed(state.app.clone());
             Json(json!({ "deleted": true })).into_response()
         }
         Ok(false) => err_resp(StatusCode::NOT_FOUND, "MCP server not found".into()),
@@ -181,7 +181,7 @@ async fn delete_mcp_server(State(state): State<AppState>, Path(id): Path<String>
     }
 }
 
-async fn list_workspace_trust(State(state): State<AppState>) -> Response {
+async fn list_workspace_trust(State(state): State<ServerState>) -> Response {
     Json(state.mcp.list_workspace_trust()).into_response()
 }
 
@@ -193,7 +193,7 @@ struct SetWorkspaceTrustReq {
 }
 
 async fn set_workspace_trust(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(req): Json<SetWorkspaceTrustReq>,
 ) -> Response {
     match state.mcp.set_workspace_trust(&req.root, req.trusted) {
@@ -210,7 +210,7 @@ struct WorkspaceTrustQuery {
 
 /// Resolves the folder a chat (or a new chat in `project_id`) runs in, the same way turns do.
 async fn check_workspace_trust(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Query(q): Query<WorkspaceTrustQuery>,
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
@@ -238,7 +238,7 @@ async fn check_workspace_trust(
 }
 
 async fn import_mcp_servers(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(payload): Json<Value>,
 ) -> Response {
     match on_registry(&state, move |mcp| mcp.import_json(&payload)).await {
@@ -256,7 +256,7 @@ async fn import_mcp_servers(
     }
 }
 
-async fn discover_mcp_servers(State(state): State<AppState>) -> Response {
+async fn discover_mcp_servers(State(state): State<ServerState>) -> Response {
     let mut discovered = state.mcp.discover_local();
     // `create_mcp_server` puts the keys back when one of these is added.
     for server in &mut discovered {
@@ -275,7 +275,7 @@ struct ApprovalsQuery {
 }
 
 async fn list_approvals(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Query(q): Query<ApprovalsQuery>,
 ) -> Response {
     if q.all || q.status.eq_ignore_ascii_case("all") {
@@ -299,7 +299,7 @@ struct RespondApprovalReq {
 }
 
 async fn respond_approval(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     Json(RespondApprovalReq {
         decision: mut req,
@@ -357,7 +357,7 @@ fn auth_chat_id(auth: &AuthContext) -> Option<String> {
     }
 }
 
-async fn external_integrations_status(State(state): State<AppState>) -> Response {
+async fn external_integrations_status(State(state): State<ServerState>) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
     let status = state.external.status(&settings).await;
     Json(status).into_response()
@@ -370,7 +370,7 @@ struct LinearIssuesQuery {
 }
 
 async fn list_linear_issues(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Query(q): Query<LinearIssuesQuery>,
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
@@ -384,7 +384,7 @@ async fn list_linear_issues(
     }
 }
 
-async fn get_linear_workspace(State(state): State<AppState>) -> Response {
+async fn get_linear_workspace(State(state): State<ServerState>) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
     match state.external.get_linear_workspace(&settings).await {
         Ok(workspace) => Json(workspace).into_response(),
@@ -399,7 +399,7 @@ struct LinearPaneQuery {
 }
 
 async fn list_assigned_linear_issues(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Query(q): Query<LinearPaneQuery>,
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
@@ -424,7 +424,7 @@ fn linear_error_response(error: LinearError) -> Response {
     (status, Json(error)).into_response()
 }
 
-async fn get_linear_issue(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn get_linear_issue(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
     match state.external.get_linear_issue(&id, &settings).await {
         Ok(issue) => Json(json!({ "issue": issue })).into_response(),
@@ -434,7 +434,7 @@ async fn get_linear_issue(State(state): State<AppState>, Path(id): Path<String>)
 }
 
 async fn add_linear_comment(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth_ext: Option<Extension<AuthContext>>,
     headers: HeaderMap,
     Query(flag): Query<ApprovalFlagQuery>,
@@ -504,7 +504,7 @@ async fn add_linear_comment(
 }
 
 async fn update_linear_issue(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth_ext: Option<Extension<AuthContext>>,
     headers: HeaderMap,
     Query(flag): Query<ApprovalFlagQuery>,
@@ -573,7 +573,7 @@ async fn update_linear_issue(
     }
 }
 
-async fn list_slack_channels(State(state): State<AppState>) -> Response {
+async fn list_slack_channels(State(state): State<ServerState>) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
     match state.external.list_slack_channels(&settings).await {
         Ok(channels) => Json(json!({ "channels": channels })).into_response(),
@@ -588,7 +588,7 @@ struct SlackHistoryQuery {
 }
 
 async fn get_slack_history(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth_ext: Option<Extension<AuthContext>>,
     Path(channel): Path<String>,
     Query(q): Query<SlackHistoryQuery>,
@@ -625,7 +625,7 @@ async fn get_slack_history(
 }
 
 async fn post_slack_message(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth_ext: Option<Extension<AuthContext>>,
     headers: HeaderMap,
     Query(flag): Query<ApprovalFlagQuery>,
@@ -719,7 +719,7 @@ async fn post_slack_message(
 }
 
 async fn capture_browser_screenshot(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth_ext: Option<Extension<AuthContext>>,
     Json(mut req): Json<BrowserCaptureReq>,
 ) -> Response {
@@ -752,7 +752,7 @@ async fn capture_browser_screenshot(
     }
 }
 
-async fn install_browser_playwright(State(state): State<AppState>) -> Response {
+async fn install_browser_playwright(State(state): State<ServerState>) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
     match state.external.install_playwright(&settings).await {
         Ok(status) => Json(status).into_response(),
@@ -770,12 +770,12 @@ struct McpSignInCheckReq {
     project_id: Option<String>,
 }
 
-async fn get_mcp_sign_ins(State(state): State<AppState>) -> Response {
+async fn get_mcp_sign_ins(State(state): State<ServerState>) -> Response {
     Json(state.mcp_sign_ins.snapshot().await).into_response()
 }
 
 async fn check_mcp_sign_ins(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(req): Json<McpSignInCheckReq>,
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
@@ -803,7 +803,7 @@ struct McpSignInServerReq {
 }
 
 async fn start_mcp_sign_in(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(req): Json<McpSignInServerReq>,
 ) -> Response {
     match state.mcp_sign_ins.start(&req.server).await {
@@ -813,7 +813,7 @@ async fn start_mcp_sign_in(
 }
 
 async fn skip_mcp_sign_in(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(req): Json<McpSignInServerReq>,
 ) -> Response {
     match state.mcp_sign_ins.skip(&req.server).await {

@@ -347,7 +347,7 @@ async fn a_change_waiting_at_start_is_done_and_an_early_try_is_not_lost() {
     let plan = hub.plan(&task, "first\n");
     let dir = hub.dir.clone();
     let agents = AgentRegistry::open(&dir).unwrap();
-    let mut early = AppState::new_with_data_dir(Database::open(&dir).unwrap(), agents, dir, 0);
+    let mut early = ServerState::new_with_data_dir(Database::open(&dir).unwrap(), agents, dir, 0);
     early.hub_identity.hub = true;
     crate::sync::resume(&early).unwrap();
     let request = Request {

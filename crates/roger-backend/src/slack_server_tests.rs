@@ -1,4 +1,5 @@
-use crate::app::AppState;
+use crate::app::ServerState;
+use crate::coordination::orchestrator::store;
 use crate::db::Database;
 use crate::integrations::slack::test_stub::{spawn, Stub};
 use crate::integrations::slack::*;
@@ -29,7 +30,7 @@ fn bot_settings() -> AppSettings {
 
 struct Server {
     base: String,
-    state: AppState,
+    state: ServerState,
     stub: Stub,
     handles: [JoinHandle<()>; 2],
 }
@@ -47,7 +48,7 @@ async fn server(settings: AppSettings) -> Server {
     let db = Database::open_in_memory().unwrap();
     db.save_settings(&settings).unwrap();
     let agents = AgentRegistry::open_in_temp().unwrap();
-    let mut state = AppState::new(db, agents, addr.port());
+    let mut state = ServerState::new(db, agents, addr.port());
     state.external = ext;
     let app = crate::server::build_app(state.clone(), Arc::new(String::new()));
     let handle = tokio::spawn(async move {
@@ -103,6 +104,24 @@ impl Server {
             request = request.bearer_auth(token);
         }
         tokio::spawn(async move { request.send().await.unwrap().status().as_u16() })
+    }
+
+    fn agent_post(&self, chat_id: &str, channel: &str, text: &str) -> JoinHandle<(bool, String)> {
+        self.mcp(
+            &self.token(chat_id),
+            "slack_post",
+            json!({ "channel": channel, "text": text }),
+        )
+    }
+
+    async fn watched_threads(&self) -> Vec<Value> {
+        let body: Value = reqwest::get(format!("{}/api/orchestrator/slack-threads", self.base))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        body["threads"].as_array().unwrap().clone()
     }
 
     async fn pending(&self) -> ApprovalRequestRecord {
@@ -502,4 +521,70 @@ async fn test_settings_only_save_usable_user_tokens() {
     assert_eq!(status, 200);
     assert_eq!(reply["slack_user_token"], "");
     assert_eq!(reply["slack_bot_token"], "");
+}
+
+#[tokio::test]
+async fn only_messages_slack_accepted_are_watched() {
+    let server = server(user_settings()).await;
+    let task_id = store::create_task(
+        &server.state.db,
+        store::CreateOrchTaskParams {
+            title: "Exports".into(),
+            goal: "Plan exports".into(),
+            work_key: Some("ENG-179".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+
+    let call = server.agent_post(&task_id, "U02SAM00001", "Who owns the export format?");
+    let prompt = server.pending().await;
+    server.decide(&prompt.id, "reject", None).await;
+    call.await.unwrap();
+    assert!(server.watched_threads().await.is_empty());
+
+    server
+        .stub
+        .lock()
+        .unwrap()
+        .failures
+        .insert("chat.postMessage", ("not_in_channel", None));
+    let call = server.agent_post(&task_id, "U02SAM00001", "Who owns the export format?");
+    let prompt = server.pending().await;
+    server.decide(&prompt.id, "approve", None).await;
+    call.await.unwrap();
+    assert!(server.watched_threads().await.is_empty());
+
+    server.stub.lock().unwrap().failures.clear();
+    let call = server.agent_post(&task_id, "U02SAM00001", "Who owns the export format?");
+    let prompt = server.pending().await;
+    server.decide(&prompt.id, "approve", None).await;
+    call.await.unwrap();
+    let rows = server.watched_threads().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["channel_id"], "D01SAM00001");
+    assert_eq!(rows[0]["channel_kind"], "dm");
+    assert_eq!(rows[0]["task_id"], task_id.as_str());
+    assert_eq!(rows[0]["work_key"], "ENG-179");
+    assert_eq!(rows[0]["subject"], "Who owns the export format?");
+    assert_eq!(rows[0]["unread_count"], 0);
+    assert!(rows[0]["permalink"].is_string());
+}
+#[tokio::test]
+async fn a_redirected_post_watches_where_it_really_went() {
+    let server = server(user_settings()).await;
+    let call = server.agent_post("chat-a", "#engineering", "<@U02SAM00001> who pays?");
+    let prompt = server.pending().await;
+    let mut edited = prompt.payload.clone();
+    edited["channel"] = json!("C02OPS00001");
+    server.decide(&prompt.id, "approve", Some(edited)).await;
+    call.await.unwrap();
+
+    let rows = server.watched_threads().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["channel_id"], "C02OPS00001");
+    assert_eq!(rows[0]["channel_label"], "Alpha-ops");
+    assert_eq!(rows[0]["channel_kind"], "private_channel");
+    assert_eq!(rows[0]["subject"], "@Sam Smith who pays?");
 }

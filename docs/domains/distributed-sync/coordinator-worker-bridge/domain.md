@@ -4,7 +4,7 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 ## Owning Paths
 
-`crates/roger-backend/src/coordination/orchestrator/{nodes,node_routing,pair_card,home}.rs`, `crates/roger-backend/src/http/workers.rs`
+`crates/roger-coordination/src/orchestrator/{nodes,node_routing,pair_card,home}.rs`, `crates/roger-backend/src/http/workers.rs`
 
 ## Core Types
 

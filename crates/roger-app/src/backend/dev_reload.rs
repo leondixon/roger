@@ -16,13 +16,16 @@ const WORKSPACE_FILES: [&str; 2] = ["Cargo.toml", "Cargo.lock"];
 // why: the app exchanges types of every other crate with the views, so a dylib built from changed
 // ones may not fit the running app.
 const VIEWS_CRATE: &str = "roger-views";
-const BACKEND_CRATES: [&str; 8] = [
+const BACKEND_CRATES: [&str; 11] = [
     "roger-backend",
     "roger-backend-models",
     "roger-creator",
     "roger-workspace",
     "roger-db",
     "roger-runtime",
+    "roger-mcp",
+    "roger-worker",
+    "roger-coordination",
     "roger-integrations",
     "roger-sync",
 ];

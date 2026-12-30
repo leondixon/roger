@@ -6,9 +6,8 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 ## Owning Crates & Paths
 
-- `crates/roger-backend/src/mcp/` — `mod.rs`, `registry.rs`, `secrets.rs`, `oauth.rs`, `relay.rs`, `client.rs`, `sign_in.rs`
-- `crates/roger-backend/src/mcp/server/` — `mod.rs`, `protocol.rs`, `orchestrator.rs`, `integrations.rs`
-- `crates/roger-backend/src/mcp/setup/` — `mod.rs`, `routes.rs`, `tool.rs`, `flow.rs`, `background.rs`, `catalog.rs`, `guard.rs`, `command_line.rs`, `backend.rs`, `types.rs`
+- `crates/roger-mcp/src/` — `registry.rs`, `secrets.rs`, `client.rs`, `oauth.rs`, `sign_in.rs`, `vault/`, `server/protocol.rs`, `setup/types.rs`
+- `crates/roger-backend/src/mcp/` — `relay.rs`, `server/{mod,orchestrator,integrations}.rs` (request handlers), `setup/{mod,routes,tool,flow,background,catalog,guard,command_line,backend}.rs`
 - `crates/roger-integrations/src/` — `lib.rs`, `approval_gate.rs`, `external.rs`, `slack.rs`, `path_env.rs` *(re-exported as `crate::integrations` in `roger-backend`; REST routes mounted by `crates/roger-backend/src/http/integrations.rs`)*
 - **Persisted state**: `<data_dir>/{mcp_servers.json, mcp_secrets.json (0o600), mcp_setups.json (0o600), trusted_workspaces.json}`, macOS Keychain (`service = "Roger MCP secrets"`, `account = <canonical data_dir>`), SQLite `approval_requests` & `screenshots` tables
 
@@ -47,7 +46,8 @@ UI (/api/ws approval:respond | POST /api/approvals/{id}/respond) ──► Appro
 - **Approval Gate & Slack DM gate**: `ApprovalGate::request_approval` checks `refuses_outside_actions` (Turbo auto-refusal), persists `approval_requests` (`pending`), emits `CoreEvent::ApprovalRequested`, and awaits a `oneshot`. `slack.rs` serializes per-chat `slack.dm_access` prompts under `dm_locks` and caches approvals in SQLite (`has_approved_approval`). After `slack_post` succeeds, `mcp/server/integrations.rs` invokes `orchestrator::slack_threads::record_sent`.
 - **Enforced boundaries (`scripts/lint-boundaries.py`)**:
   - Crate layer: `roger-integrations` -> `{roger-protocol, roger-backend-models, roger-workspace, roger-db}` only (no `roger-runtime`, `roger-sync`, or `roger-backend`; publishes via `CoreEventPublisher`).
-  - Backend module layer: `integrations` -> `{models, events, ticket_prefix, db, workspace, llm, runtime, auth}`; `mcp` adds `integrations`. Tracked legacy exceptions (`KNOWN_EXCEPTIONS`, must not grow): `mcp -> coordination` (21), `mcp -> app` (9), `mcp -> sync` (1).
+  - `roger-mcp` sits below `roger-worker` and `roger-coordination`, and never uses `roger-backend`. Tracked legacy exception: `mcp -> sync` (1) in `roger-backend`.
+- **Key store:** the server asks for the macOS Keychain with `secrets::use_system_key()`; without that call the key is a file in the data folder, so tests never touch the Keychain.
 
 ### Links
 

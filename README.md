@@ -126,7 +126,7 @@ scripts/dev.sh
 | `cargo clippy --workspace --all-targets -- -D warnings` | Runs workspace lints |
 | `cargo nextest run --workspace` | Runs the test suite (build `roger-backend` bins first) |
 
-Sandboxes ("Try it live") inject `crates/roger-backend/src/coordination/sandbox/client.js`, which is committed. After changing `crates/roger-backend/sandbox-client`, rebuild it with `scripts/build-sandbox-client.sh` (needs [Bun](https://bun.sh)).
+Sandboxes ("Try it live") inject `crates/roger-coordination/src/sandbox/client.js`, which is committed. After changing `crates/roger-backend/sandbox-client`, rebuild it with `scripts/build-sandbox-client.sh` (needs [Bun](https://bun.sh)).
 
 ### Threads on another Mac
 
@@ -168,15 +168,14 @@ Everything you need day to day is in **Settings**. These are for development and
 ┌───────────────────────────────▼───────────────────────────────┐
 │  roger-backend: Rust · Axum · Tokio · SQLite                  │
 │                                                               │
-│  coordination/  threads, decisions, sub-threads, sandboxes    │
-│  runtime/       agent processes over ACP, models, usage       │
-│  mcp/           Roger's own MCP servers, registry, setup      │
-│  workspace/     diffs, review ranking, repo index, terminals  │
-│  integrations/  Linear, Slack, screenshots, approval gate     │
-│  worker/        threads on other machines                     │
-│  creator/       explainer videos                              │
-│  sandbox_mode/  the made-up shop behind Try it live           │
-│  http/          routes and the live event socket              │
+│  coordination   threads, decisions, sub-threads, sandboxes    │
+│  runtime        agent processes over ACP, models, terminals   │
+│  mcp            MCP registry, keys, sign-in and vault         │
+│  workspace      git worktrees, diffs and the repo index       │
+│  integrations   Linear, Slack, screenshots, approval gate     │
+│  worker         threads on other machines                     │
+│  creator        explainer videos                              │
+│  backend        routes, live events, MCP servers, hub, sync   │
 └──────────┬─────────────────────────────────────┬──────────────┘
            │ ACP                                 │ MCP over HTTP
 ┌──────────▼──────────┐               ┌──────────▼──────────────┐
@@ -204,7 +203,16 @@ Everything you need day to day is in **Settings**. These are for development and
 | `roger-core` | Types the UI crates share |
 | `roger-protocol` | Types the app receives from the backend |
 | `roger-sync` | Keeps the databases of several Macs in step |
-| `roger-backend` | The backend |
+| `roger-backend` | The backend program: HTTP, live events, MCP request handlers, hub and sign-in |
+| `roger-coordination` | Threads, decisions, artifacts, auto-fix, sandboxes and server events |
+| `roger-worker` | Running threads on another machine |
+| `roger-mcp` | MCP server registry, keys, sign-in and the secrets vault |
+| `roger-runtime` | Agent processes, model providers, terminals and build slots |
+| `roger-integrations` | Linear, Slack, screenshots and the approval gate |
+| `roger-db` | The SQLite database |
+| `roger-workspace` | Git worktrees, diffs and the repo index |
+| `roger-backend-models` | Types the backend crates share |
+| `roger-creator` | Explainer videos |
 
 How several Macs work together is in [docs/sync.md](docs/sync.md). Agent guidelines are in [AGENTS.md](AGENTS.md). Roger is [MIT licensed](LICENSE).
 

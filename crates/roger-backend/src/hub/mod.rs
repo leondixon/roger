@@ -1,9 +1,10 @@
 pub mod backup;
 pub mod cli;
 pub mod phone_app;
+pub(crate) mod project_work;
 pub mod transfer;
 
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::mcp::secrets::write_private;
 use axum::{extract::State, routing::get, Json, Router};
 use serde::{Deserialize, Serialize};
@@ -137,14 +138,14 @@ pub fn load_or_create_machine_id(data_dir: &Path) -> Result<String, String> {
     }
 }
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/hub", get(get_hub))
         .route("/api/hub/workers", get(get_hub_workers))
 }
 
 async fn get_hub_workers(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
 ) -> Result<Json<roger_protocol::HubWorkersResponse>, (axum::http::StatusCode, String)> {
     state
         .workers
@@ -153,7 +154,7 @@ async fn get_hub_workers(
         .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
-async fn get_hub(State(state): State<AppState>) -> Json<HubIdentity> {
+async fn get_hub(State(state): State<ServerState>) -> Json<HubIdentity> {
     Json(state.hub_identity.clone())
 }
 
@@ -208,7 +209,7 @@ mod tests {
         let dir = temp_data_dir("api-hub");
         let db = Database::open(&dir).unwrap();
         let agents = AgentRegistry::open(&dir).unwrap();
-        let mut state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        let mut state = ServerState::new_with_data_dir(db, agents, dir.clone(), 0);
         state.hub_identity.hub = true;
         state.hub_identity.name = "Studio Hub".to_string();
         let expected_id = state.hub_identity.machine_id.clone();
@@ -278,7 +279,7 @@ mod tests {
         let dir = temp_data_dir("api-hub-local");
         let db = Database::open(&dir).unwrap();
         let agents = AgentRegistry::open(&dir).unwrap();
-        let state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        let state = ServerState::new_with_data_dir(db, agents, dir.clone(), 0);
         let expected_id = load_or_create_machine_id(&dir).unwrap();
         assert_eq!(state.hub_identity.machine_id, expected_id);
 

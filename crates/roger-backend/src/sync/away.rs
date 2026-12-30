@@ -2,7 +2,7 @@ use super::catalog::Subject;
 use super::link::{Link, LinkError};
 use super::wire::{OutcomeState, Request as Synced};
 use super::{arrivals, caller, clashes, files, hold, refuse, requests};
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::coordination::orchestrator::home::{away_home, AwayHome};
 use crate::coordination::orchestrator::store;
 use axum::body::{to_bytes, Body};
@@ -18,7 +18,7 @@ const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 /// why: one place decides what happens to a thread that runs elsewhere, so no route can forget to.
 pub async fn away_middleware(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -108,7 +108,7 @@ pub async fn away_middleware(
 
 /// why: agents reach threads through tools and not routes, so tools need the same rule.
 pub async fn away_tool(
-    state: &AppState,
+    state: &ServerState,
     tool: &str,
     args: &Value,
 ) -> Option<Result<Value, String>> {
@@ -173,7 +173,7 @@ fn away_proposal_start_id<'a>(method: &Method, path: &'a str) -> Option<&'a str>
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
-fn away_send_message_target(state: &AppState, proposal_id: &str) -> Option<(AwayHome, String)> {
+fn away_send_message_target(state: &ServerState, proposal_id: &str) -> Option<(AwayHome, String)> {
     let proposal = store::get_thread_proposal(&state.db, proposal_id).ok().flatten()?;
     if proposal.kind != crate::coordination::orchestrator::types::ThreadProposalKind::SendMessage {
         return None;
@@ -193,7 +193,7 @@ fn away_send_message_target(state: &AppState, proposal_id: &str) -> Option<(Away
 }
 
 async fn start_away_send_message_proposal(
-    state: &AppState,
+    state: &ServerState,
     proposal_id: &str,
     home: &AwayHome,
     target_task_id: &str,
@@ -318,7 +318,7 @@ async fn start_away_send_message_proposal(
 }
 
 async fn send_from_tool(
-    state: &AppState,
+    state: &ServerState,
     home: &AwayHome,
     task_id: &str,
     content: &str,
@@ -381,7 +381,7 @@ async fn json_body(request: Request) -> Result<Value, Response> {
 }
 
 async fn settle_or_run(
-    state: &AppState,
+    state: &ServerState,
     subject: Subject,
     id: &str,
     method: &Method,
@@ -411,7 +411,7 @@ async fn settle_or_run(
 }
 
 async fn act_away(
-    state: &AppState,
+    state: &ServerState,
     home: &AwayHome,
     task_id: &str,
     method: &Method,
@@ -483,7 +483,7 @@ fn problem_with(path: &str, body: &Value) -> Option<&'static str> {
 
 /// why: `None` means the home is already busy with it, so its answer arrives with the next sync.
 async fn act_now(
-    state: &AppState,
+    state: &ServerState,
     link: &Link,
     synced: &Synced,
 ) -> Result<Option<Response>, LinkError> {
@@ -508,7 +508,7 @@ async fn act_now(
     Ok(Some((status, Json(outcome.body)).into_response()))
 }
 
-fn shown_answer(state: &AppState, synced: &Synced) -> Result<Response, String> {
+fn shown_answer(state: &ServerState, synced: &Synced) -> Result<Response, String> {
     let missing = || refuse(StatusCode::NOT_FOUND, "It is no longer here.");
     let Some((subject, id)) = requests::target_of(&synced.method, &synced.path) else {
         return Ok(missing());
@@ -527,7 +527,7 @@ fn shown_answer(state: &AppState, synced: &Synced) -> Result<Response, String> {
     })
 }
 
-fn asked_at_hub(state: &AppState, path: &str) -> Option<Link> {
+fn asked_at_hub(state: &ServerState, path: &str) -> Option<Link> {
     let (kind, id) = ["permissions", "approvals"].into_iter().find_map(|kind| {
         path.strip_prefix(&format!("/api/{kind}/"))?
             .strip_suffix("/respond")
@@ -543,7 +543,7 @@ fn asked_at_hub(state: &AppState, path: &str) -> Option<Link> {
     there.then(|| state.sync.link()).flatten()
 }
 
-async fn with_asks_from_hub(state: &AppState, path: &str, response: Response) -> Response {
+async fn with_asks_from_hub(state: &ServerState, path: &str, response: Response) -> Response {
     let asks = hold(&state.sync.asks).clone();
     let extra = match path {
         "/api/permissions" => serde_json::to_value(asks.permissions),

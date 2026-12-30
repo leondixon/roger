@@ -1,4 +1,4 @@
-use crate::app::{AppState, AuthContext};
+use crate::app::{AppState, AuthContext, ServerState};
 use crate::coordination::orchestrator::vault_cards::VaultCardError;
 use crate::models::Project;
 use crate::vault::VaultError;
@@ -19,7 +19,7 @@ use serde_json::json;
 
 const MAX_BODY: usize = 64 * 1024;
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/vault/status", get(get_status))
         .route("/api/vault/config", put(put_config).delete(delete_config))

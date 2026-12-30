@@ -5,7 +5,7 @@ use super::types::{
     SetupStep, SetupTest,
 };
 use super::{catalog, choose_typed, guard, idle_index, show_saved, Card, McpSetups, SetupError};
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::mcp::oauth::{GrantSlot, GrantStatus};
 use crate::mcp::registry::ServerSecrets;
 use std::collections::HashMap;
@@ -106,7 +106,7 @@ impl McpSetups {
 
     pub async fn select(
         &self,
-        state: &AppState,
+        state: &ServerState,
         id: &str,
         candidate_id: &str,
         option_id: Option<&str>,
@@ -143,7 +143,7 @@ impl McpSetups {
 
     pub async fn custom(
         &self,
-        state: &AppState,
+        state: &ServerState,
         id: &str,
         url: Option<&str>,
         command_line: Option<&str>,
@@ -168,7 +168,7 @@ impl McpSetups {
 
     pub async fn approve(
         &self,
-        state: &AppState,
+        state: &ServerState,
         id: &str,
         target: &str,
     ) -> Result<McpSetup, SetupError> {
@@ -223,7 +223,7 @@ impl McpSetups {
 
     pub async fn connect_oauth(
         &self,
-        state: &AppState,
+        state: &ServerState,
         id: &str,
     ) -> Result<(String, McpSetup), SetupError> {
         let (_, (url, generation)) = self.change(state, id, |card| {
@@ -263,7 +263,7 @@ impl McpSetups {
 
     pub async fn connect_values(
         &self,
-        state: &AppState,
+        state: &ServerState,
         id: &str,
         values: HashMap<String, String>,
     ) -> Result<McpSetup, SetupError> {
@@ -287,7 +287,7 @@ impl McpSetups {
         Ok(setup)
     }
 
-    pub async fn test(&self, state: &AppState, id: &str) -> Result<McpSetup, SetupError> {
+    pub async fn test(&self, state: &ServerState, id: &str) -> Result<McpSetup, SetupError> {
         let saved = self.get(id).and_then(|s| self.saved_server(&s));
         let (setup, generation) = self.change(state, id, |card| {
             let candidate = card.approved()?;
@@ -314,7 +314,7 @@ impl McpSetups {
 
     pub async fn back(
         &self,
-        state: &AppState,
+        state: &ServerState,
         id: &str,
         step: SetupStep,
     ) -> Result<McpSetup, SetupError> {
@@ -340,7 +340,7 @@ impl McpSetups {
 
     /// Checks agents and repos against what exists. `kept` are repos the server already has.
     fn check_access(
-        state: &AppState,
+        state: &ServerState,
         agents: Vec<String>,
         repos: Vec<String>,
         kept: &[String],
@@ -389,7 +389,7 @@ impl McpSetups {
 
     pub async fn finish(
         &self,
-        state: &AppState,
+        state: &ServerState,
         id: &str,
         agents: Vec<String>,
         repos: Vec<String>,
@@ -430,7 +430,7 @@ impl McpSetups {
 
     pub async fn access(
         &self,
-        state: &AppState,
+        state: &ServerState,
         id: &str,
         agents: Vec<String>,
         repos: Vec<String>,
@@ -456,7 +456,7 @@ impl McpSetups {
         Ok(setup)
     }
 
-    pub async fn sign_out(&self, state: &AppState, id: &str) -> Result<McpSetup, SetupError> {
+    pub async fn sign_out(&self, state: &ServerState, id: &str) -> Result<McpSetup, SetupError> {
         let (server_id, _, _) = self.claim(id, saved_id)?;
         let signed_out = match self.backend.sign_out(&server_id) {
             Ok(server) => self
@@ -484,7 +484,7 @@ impl McpSetups {
         Ok(setup)
     }
 
-    pub async fn remove(&self, state: &AppState, id: &str) -> Result<(), SetupError> {
+    pub async fn remove(&self, state: &ServerState, id: &str) -> Result<(), SetupError> {
         let (server_id, _, _) = self.claim(id, saved_id)?;
         let removed = match self.registry.delete(&server_id) {
             Ok(_) => self.backend.forget(GrantSlot::Server(server_id)).await,
@@ -500,7 +500,7 @@ impl McpSetups {
         self.close(state, id)
     }
 
-    pub async fn dismiss(&self, state: &AppState, id: &str) -> Result<(), SetupError> {
+    pub async fn dismiss(&self, state: &ServerState, id: &str) -> Result<(), SetupError> {
         idle_index(&self.lock(), id)?;
         self.close(state, id)?;
         self.forget_draft(id).await;

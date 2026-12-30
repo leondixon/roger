@@ -1,7 +1,7 @@
 use crate::models::{
     ActiveStreamSnapshot, ApprovalDecisionReq, PermissionDecisionReq,
 };
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::events::ServerEvent;
 use axum::{
     extract::{
@@ -40,7 +40,7 @@ enum ClientWsMessage {
 
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth: Option<Extension<AuthContext>>,
 ) -> impl IntoResponse {
     let device = match auth {
@@ -50,7 +50,7 @@ pub async fn ws_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, state, device))
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState, device: Option<String>) {
+async fn handle_socket(socket: WebSocket, state: ServerState, device: Option<String>) {
     let mut revoked = device
         .as_deref()
         .map(|id| state.devices.watch_revocation(id));

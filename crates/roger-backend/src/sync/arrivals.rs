@@ -1,7 +1,7 @@
 use super::catalog::{raise_ticket_counter, Subject};
 use super::requests::remember;
 use super::wire::Request;
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::coordination::orchestrator::types::OrchTaskStatus;
 use crate::coordination::orchestrator::{store, OrchEvent};
 use crate::events::ServerEvent;
@@ -297,7 +297,7 @@ fn follow_first_keeper(journal: &Journal, conn: &Connection, task_id: &str) -> S
 }
 
 /// why: sent straight to the window, because publish_event would record it and write summaries again.
-pub fn announce(state: &AppState, applied: &Applied) -> Result<(), String> {
+pub fn announce(state: &ServerState, applied: &Applied) -> Result<(), String> {
     let send = |event| state.events.publish(ServerEvent::OrchestratorEvent(event));
     let mut tasks = BTreeSet::new();
     let mut later = Vec::new();
@@ -383,7 +383,7 @@ pub fn announce(state: &AppState, applied: &Applied) -> Result<(), String> {
     Ok(())
 }
 
-fn artifact_changed(state: &AppState, id: &str) -> Result<(), String> {
+fn artifact_changed(state: &ServerState, id: &str) -> Result<(), String> {
     let Some(artifact) = store::get_artifact(&state.db, id)? else {
         return Ok(());
     };
@@ -400,7 +400,7 @@ fn artifact_changed(state: &AppState, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn announce_subject(state: &AppState, subject: Subject, id: &str) -> Result<(), String> {
+pub fn announce_subject(state: &ServerState, subject: Subject, id: &str) -> Result<(), String> {
     let applied = Applied {
         changes: state
             .db

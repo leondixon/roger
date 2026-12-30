@@ -1,5 +1,5 @@
 use super::run;
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -8,7 +8,7 @@ use axum::{Extension, Json, Router};
 use roger_protocol::{TransferAsk, TransferOverview};
 use serde_json::json;
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/hub/transfer/check", post(check))
         .route("/api/hub/transfer", get(overview).post(start))
@@ -33,7 +33,7 @@ fn only_the_window(auth: &AuthContext) -> Result<(), Response> {
 }
 
 async fn check(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Json(ask): Json<TransferAsk>,
 ) -> Response {
@@ -47,7 +47,7 @@ async fn check(
 }
 
 async fn start(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Json(ask): Json<TransferAsk>,
 ) -> Response {
@@ -61,7 +61,7 @@ async fn start(
 }
 
 async fn overview(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
     if let Err(refused) = only_the_window(&auth) {
@@ -74,7 +74,7 @@ async fn overview(
 }
 
 async fn connection(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
     if let Err(refused) = only_the_window(&auth) {
@@ -88,7 +88,7 @@ async fn connection(
 }
 
 async fn forget_connection(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
     if let Err(refused) = only_the_window(&auth) {

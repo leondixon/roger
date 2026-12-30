@@ -6,7 +6,7 @@ use crate::models::{
     ActiveStreamSnapshot, AppSettings, AttachedContextItem, ChatMessage, CreateChatReq,
     CreateProjectReq, PermissionDecisionReq,
 };
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::events::ServerEvent;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
@@ -15,12 +15,12 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
-async fn spawn_test_server(auth_token: &str) -> (SocketAddr, AppState, tokio::task::JoinHandle<()>) {
+async fn spawn_test_server(auth_token: &str) -> (SocketAddr, ServerState, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let db = Database::open_in_memory().unwrap();
     let agents = AgentRegistry::open_in_temp().unwrap();
-    let state = AppState::new(db, agents, addr.port());
+    let state = ServerState::new(db, agents, addr.port());
     let app = build_app(state.clone(), Arc::new(auth_token.to_string()));
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -32,7 +32,7 @@ async fn spawn_test_server_with_external_stub(
     auth_token: &str,
 ) -> (
     SocketAddr,
-    AppState,
+    ServerState,
     tokio::task::JoinHandle<()>,
     tokio::task::JoinHandle<()>,
 ) {
@@ -45,7 +45,7 @@ async fn spawn_test_server_with_external_stub(
     db.save_settings(&settings).unwrap();
     let agents = AgentRegistry::open_in_temp().unwrap();
     let (ext, stub_handle) = crate::integrations::external::test_stub::spawn_external_api_stub().await;
-    let mut state = AppState::new(db, agents, addr.port());
+    let mut state = ServerState::new(db, agents, addr.port());
     state.external = ext;
     let app = build_app(state.clone(), Arc::new(auth_token.to_string()));
     let handle = tokio::spawn(async move {
@@ -2301,7 +2301,7 @@ async fn test_follow_up_takes_over_turn_left_open_after_worker_hands_back() {
     use crate::coordination::orchestrator::store;
     use crate::coordination::orchestrator::types::OrchTaskStatus;
 
-    async fn wait_for_open_turn(state: &AppState, task_id: &str) {
+    async fn wait_for_open_turn(state: &ServerState, task_id: &str) {
         tokio::time::timeout(Duration::from_secs(15), async {
             while !state
                 .orchestrator
@@ -3203,7 +3203,7 @@ async fn test_mockup_picture_shows_the_mockup_when_the_backend_needs_a_token() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let db = Database::open_in_memory().unwrap();
-    let mut state = AppState::new(db, AgentRegistry::open_in_temp().unwrap(), addr.port());
+    let mut state = ServerState::new(db, AgentRegistry::open_in_temp().unwrap(), addr.port());
     state.external = ExternalIntegrations::with_data_dir(data_dir.clone());
     let app = build_app(state.clone(), Arc::new("master-secret".to_string()));
     let server_handle = tokio::spawn(async move {

@@ -1,8 +1,8 @@
-use super::AppState;
+use crate::app::{AppState, ServerState};
 use crate::models::ComputeSnapshot;
 use axum::{extract::State, routing::get, Json, Router};
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new().route("/api/system/compute", get(get_compute))
 }
 

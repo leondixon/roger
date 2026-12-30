@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::build_app;
 use crate::db::Database;
 use crate::auth::devices::{device_route_allowed, DeviceService, PairError};
@@ -22,7 +22,7 @@ const MASTER: &str = "hub-secret-token";
 struct Hub {
     addr: std::net::SocketAddr,
     dir: PathBuf,
-    state: AppState,
+    state: ServerState,
     client: reqwest::Client,
     server: tokio::task::JoinHandle<()>,
 }
@@ -48,7 +48,7 @@ async fn start_with(
     let dir = temp_dir("hub");
     let db = Database::open(&dir).unwrap();
     let agents = AgentRegistry::open(&dir).unwrap();
-    let mut state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+    let mut state = ServerState::new_with_data_dir(db, agents, dir.clone(), 0);
     if let Some(devices) = devices {
         state.devices = devices;
     }
@@ -782,6 +782,7 @@ async fn a_paired_phone_sees_the_hub_workers_without_their_secrets() {
     assert_eq!(resp.status(), StatusCode::OK);
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["reachable"], json!(true));
+    assert_eq!(body["hub_name"], json!(hub.state.hub_identity.name));
     let worker = body["workers"][0].as_object().unwrap();
     let mut keys: Vec<&str> = worker.keys().map(String::as_str).collect();
     keys.sort_unstable();

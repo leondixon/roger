@@ -1,5 +1,5 @@
 use super::wire::{RepoRef, DATABASE_FILE};
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::coordination::orchestrator::nodes::worker_token_secret_key;
 use crate::coordination::orchestrator::{store, OrchEvent};
 use crate::db::Database;
@@ -49,7 +49,7 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 fn rows(
-    state: &AppState,
+    state: &ServerState,
     sql: &str,
     params: &[&str],
 ) -> Result<Vec<(String, String, String)>, String> {
@@ -68,7 +68,7 @@ fn rows(
 
 /// why: titles of threads with a turn running on any worker.
 pub async fn busy_worker_threads(
-    state: &AppState,
+    state: &ServerState,
     unanswering: &[String],
 ) -> Result<Vec<String>, String> {
     let unanswering = serde_json::to_string(unanswering).map_err(text)?;
@@ -92,7 +92,7 @@ pub async fn busy_worker_threads(
 }
 
 /// why: ids of unfinished threads of this Mac whose files are on a worker other than `mini_node`.
-pub fn handover_threads(state: &AppState, mini_node: &str) -> Result<Vec<String>, String> {
+pub fn handover_threads(state: &ServerState, mini_node: &str) -> Result<Vec<String>, String> {
     let found = rows(
         state,
         &format!(
@@ -106,7 +106,7 @@ pub fn handover_threads(state: &AppState, mini_node: &str) -> Result<Vec<String>
 }
 
 /// why: titles of unfinished threads whose files are on `node_id`.
-pub fn unfinished_threads_on(state: &AppState, node_id: &str) -> Result<Vec<String>, String> {
+pub fn unfinished_threads_on(state: &ServerState, node_id: &str) -> Result<Vec<String>, String> {
     let found = rows(
         state,
         &format!(
@@ -118,12 +118,12 @@ pub fn unfinished_threads_on(state: &AppState, node_id: &str) -> Result<Vec<Stri
     Ok(found.into_iter().map(|(_, title, _)| title).collect())
 }
 
-pub fn pause(state: &AppState) -> Result<(), String> {
+pub fn pause(state: &ServerState) -> Result<(), String> {
     restore_settings(state, false, true)
 }
 
 pub fn restore_settings(
-    state: &AppState,
+    state: &ServerState,
     autopilot: bool,
     queue_paused: bool,
 ) -> Result<(), String> {
@@ -135,7 +135,7 @@ pub fn restore_settings(
     crate::runtime::build_slots::apply_settings(&settings);
     state.compute.notify_change();
     state.events.publish(ServerEvent::SettingsUpdated(settings));
-    state.workers.on_hub_config_changed(state.clone());
+    state.workers.on_hub_config_changed(state.app.clone());
     Ok(())
 }
 
@@ -195,7 +195,7 @@ fn size_of(path: &Path) -> Result<u64, String> {
     }
 }
 
-pub fn data_size(state: &AppState) -> Result<u64, String> {
+pub fn data_size(state: &ServerState) -> Result<u64, String> {
     let data_dir = &state.data_dir;
     let mut total = size_of(&data_dir.join(DATABASE_FILE))?
         + size_of(&data_dir.join(format!("{DATABASE_FILE}-wal")))?;
@@ -267,7 +267,7 @@ fn copy_database(data_dir: &Path, to: &Path) -> Result<Connection, String> {
     Ok(copy)
 }
 
-pub fn backup(state: &AppState, dest: &Path) -> Result<(), String> {
+pub fn backup(state: &ServerState, dest: &Path) -> Result<(), String> {
     private_dir(dest)?;
     let database = copy_database(&state.data_dir, &dest.join(DATABASE_FILE))?;
     database.close().map_err(|(_, e)| text(e))?;
@@ -276,7 +276,7 @@ pub fn backup(state: &AppState, dest: &Path) -> Result<(), String> {
 
 /// why: returns the files written, relative to `out`.
 pub fn safe_copy(
-    state: &AppState,
+    state: &ServerState,
     out: &Path,
     spec: &CopySpec<'_>,
 ) -> Result<Vec<PathBuf>, String> {
@@ -373,6 +373,7 @@ fn clear_settings(conn: &Connection, mini_node: &str) -> Result<(), String> {
         .node_routing_excluded_nodes
         .retain(|node| node != "local" && node != mini_node);
     settings.local_no_project_work = true;
+    crate::hub::project_work::leave_to_new_hub(conn)?;
     settings.ticket_manager_autopilot = false;
     settings.compute_queue_paused = true;
     let json = serde_json::to_string(&settings).map_err(text)?;
@@ -392,7 +393,7 @@ fn saved_key_names(data_dir: &Path) -> Result<Vec<String>, String> {
     Ok(entries.into_keys().collect())
 }
 
-pub fn export_keys(state: &AppState, mini_node: &str) -> Result<BTreeMap<String, String>, String> {
+pub fn export_keys(state: &ServerState, mini_node: &str) -> Result<BTreeMap<String, String>, String> {
     let mut keys = state.mcp.secrets().export_prefix("")?;
     if let Some(name) = saved_key_names(&state.data_dir)?
         .into_iter()
@@ -407,7 +408,7 @@ pub fn export_keys(state: &AppState, mini_node: &str) -> Result<BTreeMap<String,
     Ok(keys)
 }
 
-pub fn repos(state: &AppState) -> Result<Vec<RepoRef>, String> {
+pub fn repos(state: &ServerState) -> Result<Vec<RepoRef>, String> {
     let mut repos = Vec::new();
     for project in state.db.list_projects()? {
         for repo in &project.repos {
@@ -431,7 +432,7 @@ pub fn repos(state: &AppState) -> Result<Vec<RepoRef>, String> {
     Ok(repos)
 }
 
-fn set_enabled(state: &AppState, id: &str, enabled: bool) -> Result<(), String> {
+fn set_enabled(state: &ServerState, id: &str, enabled: bool) -> Result<(), String> {
     let patch = PatchWorkerReq {
         enabled: Some(enabled),
         ..Default::default()
@@ -443,7 +444,7 @@ fn set_enabled(state: &AppState, id: &str, enabled: bool) -> Result<(), String> 
         .ok_or_else(|| format!("Worker '{id}' not found"))
 }
 
-pub async fn switch_workers_off(state: &AppState, ids: &[String]) -> Result<(), String> {
+pub async fn switch_workers_off(state: &ServerState, ids: &[String]) -> Result<(), String> {
     // why: all are disabled first, so none is reconnected while another is still stopping.
     for id in ids {
         set_enabled(state, id, false)?;
@@ -465,12 +466,12 @@ pub async fn switch_workers_off(state: &AppState, ids: &[String]) -> Result<(), 
     Ok(())
 }
 
-pub async fn switch_workers_on(state: &AppState, ids: &[String]) -> Result<(), String> {
+pub async fn switch_workers_on(state: &ServerState, ids: &[String]) -> Result<(), String> {
     for id in ids {
         set_enabled(state, id, true)?;
         state
             .workers
-            .ensure_connection(state.clone(), id.clone())
+            .ensure_connection(state.app.clone(), id.clone())
             .await;
     }
     state.workers.publish_views(state);
@@ -488,7 +489,7 @@ fn home_of(conn: &Connection, id: &str) -> Result<Option<String>, String> {
     .ok_or_else(|| format!("Thread '{id}' not found"))
 }
 
-fn publish_tasks(state: &AppState, ids: &[String]) -> Result<(), String> {
+fn publish_tasks(state: &ServerState, ids: &[String]) -> Result<(), String> {
     for id in ids {
         if let Some(task) = store::get_task(&state.db, id)? {
             state
@@ -506,7 +507,7 @@ fn all_or_none(conn: &Connection, run: impl FnOnce() -> Result<(), String>) -> R
     transaction.commit().map_err(text)
 }
 
-pub fn hand_over(state: &AppState, ids: &[String], hub_machine: &str) -> Result<(), String> {
+pub fn hand_over(state: &ServerState, ids: &[String], hub_machine: &str) -> Result<(), String> {
     let journal = installed_journal(state)?;
     state.db.with_conn(|conn| {
         all_or_none(conn, || {
@@ -533,7 +534,7 @@ pub fn hand_over(state: &AppState, ids: &[String], hub_machine: &str) -> Result<
     publish_tasks(state, ids)
 }
 
-pub fn take_back(state: &AppState, ids: &[String]) -> Result<(), String> {
+pub fn take_back(state: &ServerState, ids: &[String]) -> Result<(), String> {
     let journal = installed_journal(state)?;
     state.db.with_conn(|conn| {
         all_or_none(conn, || {

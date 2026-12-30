@@ -1089,7 +1089,7 @@ fn hub(view: &View<'_>) -> Element {
         .child(divider(tokens))
         .child(view.setting_custom(
             local_no_project_work_label,
-            "Allows terminals, machine actions, and hub coordination on this machine while keeping project threads on workers.",
+            "Allows terminals, machine actions, and hub coordination on this machine while keeping project threads on workers. A new hub with less than 15 GB of memory starts with this on.",
             local_no_project_work_switch,
             true,
         ))
