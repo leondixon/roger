@@ -1,5 +1,5 @@
 use crate::features::cards::blocked::blocker_chip;
-use crate::features::cards::head::{node_label, node_menu_items, node_status_color};
+use crate::features::cards::head::{node_label, new_thread_node_items, node_status_color};
 use crate::features::routing_badge::{
     classification_badge, slot_chip, work_type_color, work_type_menu_popover, BadgeSize,
 };
@@ -9,8 +9,8 @@ use roger_core::{
     SubmitKey, TextAlign, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{
-    button, divider, label, menu, mono_line, paragraph, text_field, ButtonVariant, FieldProps,
-    MenuItem,
+    button, divider, label, menu, mono_line, paragraph, text_field, wrapping_row, ButtonVariant,
+    FieldProps, MenuItem,
 };
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle, Placement, Side};
 use roger_protocol::{
@@ -153,18 +153,14 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
         dismiss_btn = dismiss_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
     }
 
-    let mut actions = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .gap(6.0)
-                .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .child(start_btn);
+    let mut actions = wrapping_row(6.0).child(start_btn);
+    actions.style = actions
+        .style
+        .w_full()
+        .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
+        .shrink(0.0);
 
-    if !ctx.state.workers.is_empty() || proposal.requested_node_id.is_some() {
+    if ctx.state.can_choose_machine() || proposal.requested_node_id.is_some() {
         let node_btn_id = format!("proposal-node-btn-{}", proposal.id);
         let node_menu_id = format!("proposal-node-menu-{}", proposal.id);
         let resolved = ctx.state.resolved_proposal_node(proposal);
@@ -204,7 +200,7 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
         };
         let proposal_id = proposal.id.clone();
         let node_popover = open.then(|| {
-            let items = node_menu_items(
+            let items = new_thread_node_items(
                 ctx,
                 &format!("proposal-node-opt-{}", proposal.id),
                 Some(resolved.as_str()),
@@ -275,14 +271,8 @@ fn blocker_line(
         .blocked_by
         .iter()
         .map(|blocker| {
-            let line = Element::row(Role::Region).with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(6.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            );
+            let mut line = wrapping_row(6.0);
+            line.style = line.style.w_full().shrink(0.0);
             let line = if blocker.title.is_empty() {
                 line.child(
                     label(
@@ -635,7 +625,7 @@ fn edit_row(
         format!("Work type: {wt_display}"),
         wt_open || wt_hovered,
     )
-    .child(mono_line(wt_display, 10.5, wt_ink))
+    .child(mono_line(wt_display, 10.5, wt_ink).ellipsis())
     .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
 
     let placement = Placement {
@@ -692,22 +682,14 @@ fn edit_row(
         )
     });
 
-    let mut selectors = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .min_w(0.0)
-                .gap(8.0)
-                .align(Align::Center)
-                .shrink(0.0)
-                .clip(),
-        )
+    let mut selectors = wrapping_row(6.0)
         .child(repo_btn)
         .children(repo_popover.flatten())
         .child(wt_btn)
         .children(wt_popover.flatten());
+    selectors.style = selectors.style.w_full().shrink(0.0);
 
-    if !ctx.state.workers.is_empty() || draft.requested_node_id.is_some() {
+    if ctx.state.can_choose_machine() || draft.requested_node_id.is_some() {
         let node_btn_id = format!("proposal-edit-node-btn-{}", proposal.id);
         let node_menu_id = format!("proposal-edit-node-menu-{}", proposal.id);
         let resolved = draft
@@ -745,7 +727,7 @@ fn edit_row(
         .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
         let proposal_id = proposal.id.clone();
         let node_popover = open.then(|| {
-            let items = node_menu_items(
+            let items = new_thread_node_items(
                 ctx,
                 &format!("proposal-edit-node-opt-{}", proposal.id),
                 Some(resolved.as_str()),

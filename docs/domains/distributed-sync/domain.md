@@ -7,11 +7,11 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 - `crates/roger-sync/` — `src/{lib,catalog,change,exchange,journal,marks,merge,rows}.rs` *(SQLite journal, triggers, merge, protocol v1)*
 - `crates/roger-backend/src/sync/` — `{mod,catalog,wire,link,member,hub_side,arrivals,files,away,requests,clashes}.rs` *(hub-spoke HTTP sync, away middleware, outbox, clash cards)*
-- `crates/roger-backend/src/hub/` — `{mod,cli,backup}.rs` *(machine identity, `hub` CLI subcommands, 24h online SQLite backups)*
-- `crates/roger-backend/src/hub/transfer/` — `{run,routes,source,receive,host,wire}.rs` *(one-run hub transfer to a paired worker's Mac: `/api/hub/transfer*`, `/worker/hub/*`, record `hub-transfer.json`, event `hub:transfer_updated`; see [sync.md](../../sync.md))*
-- `crates/roger-backend/src/worker/` — `{mod,cli,server,protocol,git_sync,mcp_proxy,config_sync,builds,self_update,launchd,systemd}.rs` *(remote worker daemon, WS protocol v2, git/config sync, MCP proxy, self-update)*
+- `crates/roger-backend/src/hub/` — `{mod,cli,backup,phone_app,project_work}.rs` *(machine identity, whether the hub runs project threads, `hub` CLI subcommands, 24h online SQLite backups)*
+- `crates/roger-backend/src/hub/transfer/` — `{run,routes,source,receive,host,wire,check_log}.rs` *(one-run hub transfer to a paired worker's Mac or Linux machine: `/api/hub/transfer*`, `/worker/hub/*`, record `hub-transfer.json`, event `hub:transfer_updated`; see [sync.md](../../sync.md))*
+- `crates/roger-worker/src/` — `{lib,cli,server,protocol,git_sync,mcp_proxy,config_sync,builds,self_update,launchd,systemd}.rs` *(remote worker daemon, WS protocol v2, git/config sync, MCP proxy, self-update)*
 - Coordinator-side bridges *(owned by `coordination` / `workspace-persistence`, tightly coupled here)*:
-  - `crates/roger-backend/src/coordination/orchestrator/{nodes,node_routing,pair_card,home}.rs`
+  - `crates/roger-coordination/src/orchestrator/{nodes,node_routing,pair_card,home}.rs`
   - `crates/roger-backend/src/http/workers.rs`
 - Primary persistence artifacts: SQLite `sync_state` / `sync_rows` / `sync_shared` / `sync_marks` / `sync_machines` / `sync_requests` / `sync_request_results` / `sync_clashes` / `sync_adopted`, `machine_id` (`0600`), `backups/roger-hub-backup-*.db`, `worker_nodes`, `worker_pair_cards.json`, worker `repos/<project_id>.git`, `worktrees/`, `research-scratch/`, `synced_config.json`.
 
@@ -46,8 +46,8 @@ Hub Coordinator (WorkerNodeManager)          Remote Worker Daemon (worker serve)
 - **Worker lifecycle & MCP tunneling:** `WorkerNodeManager` maintains per-node WS sessions (`WorkerNodeStatus`: `Offline -> Online | Degraded | Draining`), drives self-update (`WorkerUpdateState`: `Idle -> WaitingForIdle -> Uploading | Building -> Restarting -> Idle | Failed | Unsupported`), places turns via `NodePlacement`, syncs git (origin or bundle), dispatches `task:start_turn`, streams `RemoteTurnEvent` to `runner.rs`, and executes tunneled agent MCP HTTP calls (`mcp:http_request` -> local `/mcp/*` -> `mcp:http_response`).
 - **Enforced boundaries (`scripts/lint-boundaries.py`):**
   - Workspace crate layer: `roger-sync` -> `roger-protocol` only.
-  - Backend module layer: `worker` may import `models, events, ticket_prefix, db, workspace, llm, runtime, auth, integrations, mcp` (forbidden: `coordination`, `sync`, `http`, `hub`); `coordination` may import `worker` + `app`; `sync` may import `models, events, ticket_prefix, db, llm, coordination, app` (forbidden: `worker`, `http`, `hub`); `hub` and `http` have full access.
-  - Tracked `KNOWN_EXCEPTIONS`: `events -> worker` (1), `mcp -> sync` (1), `worker -> hub` (1, the worker server mounts the transfer receiver).
+  - `roger-worker` sits below `roger-coordination` and never uses it, `sync`, `http` or `hub`. `roger-backend` passes the hub-transfer receiver in as `ExtraRoutes`, and the build stamp with `install_build_stamp`.
+  - Inside `roger-backend`, `sync` may use storage, `coordination` and `app` (forbidden: `worker`, `http`, `hub`); `hub` and `http` have full access. Tracked exception: `mcp -> sync` (1).
 
 ### Links
 

@@ -9,8 +9,11 @@ use roger_core::{
     Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, ResolvedTokens,
     Role, TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_scope, spacer};
-use roger_layout::{Align, Element, Justify, LayoutStyle};
+use roger_kit::{
+    divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_memory, spacer,
+    split_wrapping_row, wrapping_row,
+};
+use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::OrchDecision;
 use roger_state::features::cards::plan_document::QuestionInlineStatus;
 use roger_state::logic::plan::plan_card::plan_questions;
@@ -47,10 +50,11 @@ pub(super) fn build_plan_step_decision(
     decision: Option<&OrchDecision>,
 ) -> Element {
     let tokens = ctx.tokens;
-    let mut container = scroll_scope(
+    let mut container = scroll_memory(
         scroll_area(ctx.ui, "plan-decision-body", tokens),
         ctx.ui,
         format!("{}:{}", card.id, ctx.state.plan_step),
+        None,
     )
     .with_style(
         LayoutStyle::column()
@@ -101,21 +105,13 @@ pub(super) fn build_plan_step_decision(
         let inline_diff_key = format!("decision-inline-diff:{}:{question_id}", dec.id);
         let inline_diff_open = ctx.state.is_diff_block_expanded(&inline_diff_key);
 
-        let mut eyebrow = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .align(Align::Center)
-                    .justify(Justify::SpaceBetween)
-                    .gap(8.0)
-                    .shrink(0.0),
-            )
-            .child(label(
-                format!("Decision {} of {total_questions}", index + 1),
-                11.0,
-                FontWeight::SemiBold,
-                tokens.accent_text,
-            ));
+        let mut eyebrow = split_wrapping_row(6.0).child(label(
+            format!("Decision {} of {total_questions}", index + 1),
+            11.0,
+            FontWeight::SemiBold,
+            tokens.accent_text,
+        ));
+        eyebrow.style.flex_shrink = 0.0;
         let mut eyebrow_right = Vec::new();
         if let Some(status) = inline_status {
             if status.step_updated {
@@ -206,6 +202,8 @@ pub(super) fn build_plan_step_decision(
                                 .padding(Edges::xy(7.0, 2.0))
                                 .gap(5.0)
                                 .align(Align::Center)
+                                .min_w(0.0)
+                                .max_w_full()
                                 .shrink(0.0),
                         )
                         .with_background(if hovered {
@@ -228,7 +226,7 @@ pub(super) fn build_plan_step_decision(
                                 .with_background(tokens.success)
                                 .with_radius(2.5),
                         )
-                        .child(label(badge_text, 10.5, FontWeight::Medium, fg))
+                        .child(label(badge_text, 10.5, FontWeight::Medium, fg).ellipsis())
                         .child(Element::icon(IconKind::ArrowUpRight, fg, 11.0)),
                 );
             }
@@ -242,11 +240,7 @@ pub(super) fn build_plan_step_decision(
             ));
         }
         if !eyebrow_right.is_empty() {
-            eyebrow = eyebrow.child(
-                Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).shrink(0.0))
-                    .children(eyebrow_right),
-            );
+            eyebrow = eyebrow.child(wrapping_row(6.0).children(eyebrow_right));
         }
 
         let header = Element::column(Role::Region)
@@ -321,32 +315,38 @@ pub(super) fn build_plan_step_decision(
                 Some(parent) => format!("{parent} › {heading}"),
                 None => heading.to_string(),
             };
-            let mut anchored_top = Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(6.0))
+            let mut anchored_left = Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .align(Align::Center)
+                        .gap(6.0)
+                        .min_w(0.0)
+                        .max_w_full()
+                        .shrink(1.0),
+                )
                 .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 13.0))
-                .child(label(
-                    "Plan section",
-                    11.0,
-                    FontWeight::Medium,
-                    tokens.text_muted,
-                ));
+                .child(
+                    label("Plan section", 11.0, FontWeight::Medium, tokens.text_muted)
+                        .with_style(LayoutStyle::default().shrink(0.0)),
+                );
             if let Some(parent) = parent_heading {
-                anchored_top = anchored_top.child(label(
-                    format!("{parent} ›"),
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                ));
+                anchored_left = anchored_left.child(
+                    label(
+                        format!("{parent} ›"),
+                        11.0,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    )
+                    .ellipsis(),
+                );
             }
-            let anchored_top = anchored_top
-                .child(label(
-                    heading,
-                    11.0,
-                    FontWeight::Medium,
-                    tokens.text_primary,
-                ))
-                .child(spacer())
+            anchored_left = anchored_left.child(
+                label(heading, 11.0, FontWeight::Medium, tokens.text_primary).ellipsis(),
+            );
+            let mut anchored_top = split_wrapping_row(6.0)
+                .child(anchored_left)
                 .child(view_in_plan_btn);
+            anchored_top.style.flex_shrink = 0.0;
 
             let mut anchored_context = Element::column(Role::Region)
                 .with_test_id("plan-anchored-context")
@@ -828,10 +828,11 @@ pub(super) fn build_plan_step_approve(
         ))
         .children(settled_header);
 
-    let mut body = scroll_scope(
+    let mut body = scroll_memory(
         scroll_area(ctx.ui, "plan-approve-body", tokens),
         ctx.ui,
         card.id.as_str(),
+        None,
     )
         .with_style(
             LayoutStyle::column()
@@ -874,30 +875,37 @@ pub(super) fn build_plan_step_approve(
             let row_id = format!("plan-settled-row-{index}");
             let row_hovered = ctx.is_hovered(&row_id);
             let line1 = Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(6.0))
-                .child(label(
-                    format!("{}. {}", index + 1, question.prompt),
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                ))
-                .child(label(
-                    heading,
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                ))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .align(Align::Center)
+                        .gap(6.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    label(
+                        format!("{}. {}", index + 1, question.prompt),
+                        11.0,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    )
+                    .ellipsis(),
+                )
+                .child(label(heading, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis())
                 .child(spacer())
-                .child(label(
-                    "Edit",
-                    11.0,
-                    FontWeight::Medium,
-                    if row_hovered {
-                        tokens.text_primary
-                    } else {
-                        tokens.text_muted
-                    },
-                ));
+                .child(
+                    label(
+                        "Edit",
+                        11.0,
+                        FontWeight::Medium,
+                        if row_hovered {
+                            tokens.text_primary
+                        } else {
+                            tokens.text_muted
+                        },
+                    )
+                    .with_style(LayoutStyle::default().shrink(0.0)),
+                );
 
             let mut settled_row = Element::column(Role::Button)
                 .with_test_id(row_id)
@@ -913,11 +921,17 @@ pub(super) fn build_plan_step_approve(
                         .shrink(0.0),
                 )
                 .child(line1)
-                .child(label(
+                .child(Element::text(
                     chosen,
-                    13.0,
-                    FontWeight::Medium,
-                    tokens.text_strong,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 13.0,
+                        weight: FontWeight::Medium,
+                        line_height: 1.35,
+                        color: tokens.text_strong,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
                 ));
             let note_text = answer
                 .filter(|a| !a.is_custom())

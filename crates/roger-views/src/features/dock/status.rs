@@ -5,7 +5,10 @@ use roger_core::{
     PerfDisplayStyle, PerfProcessUsage, Role, SettingsSection, Shadow, TextAlign, TextStyle,
     ThemeMode, UiAction, UiCommand,
 };
-use roger_kit::{button, divider, label, paragraph, popover, spacer, ButtonVariant};
+use roger_kit::{
+    button, divider, label, paragraph, popover, spacer, split_wrapping_row, wrapping_row,
+    ButtonVariant,
+};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{
     ComputeSnapshot, LoadStage, NodeRoutingMode, OrchTaskStatus, WorkerNodeStatus, WorkerNodeView,
@@ -264,21 +267,30 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
     let inner = width - 16.0;
     let hovered = open || ctx.is_hovered(&id);
     let mut top = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(4.0))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .align(Align::Center)
+                .gap(4.0),
+        )
         .child(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(5.0))
+                .with_style(LayoutStyle::row().min_w(0.0).align(Align::Center).gap(5.0))
                 .child(Element::icon(brand_icon, brand_color, 11.0))
-                .child(label(name, 10.5, FontWeight::Medium, tokens.text_secondary)),
+                .child(label(name, 10.5, FontWeight::Medium, tokens.text_secondary).ellipsis()),
         )
         .child(spacer());
     if !ready {
-        top = top.child(label(
-            chip_value(item),
-            10.5,
-            FontWeight::SemiBold,
-            tone_text_color(ctx, item.tone),
-        ));
+        top = top.child(
+            label(
+                chip_value(item),
+                10.5,
+                FontWeight::SemiBold,
+                tone_text_color(ctx, item.tone),
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     }
     let mut chip = Element::column(Role::Button)
         .with_label(full_summary.clone())
@@ -317,18 +329,22 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
             chip = chip
                 .child(
                     Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().w_full())
+                        .with_style(LayoutStyle::row().w_full().min_w(0.0).gap(4.0))
                         .child(
                             label(split.label.clone(), 9.5, FontWeight::Medium, tokens.text_muted)
-                                .with_letter_spacing_em(0.01),
+                                .with_letter_spacing_em(0.01)
+                                .ellipsis(),
                         )
                         .child(spacer())
-                        .child(label(
-                            format!("{}%", split.pct),
-                            10.5,
-                            FontWeight::SemiBold,
-                            tone_text_color(ctx, split.tone),
-                        )),
+                        .child(
+                            label(
+                                format!("{}%", split.pct),
+                                10.5,
+                                FontWeight::SemiBold,
+                                tone_text_color(ctx, split.tone),
+                            )
+                            .with_style(LayoutStyle::default().shrink(0.0)),
+                        ),
                 )
                 .child(usage_track(
                     ctx,
@@ -443,17 +459,31 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                 .with_style(LayoutStyle::column().w(268.0).p(12.0).gap(8.0))
                 .child(
                     Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().w_full().align(Align::Center))
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .min_w(0.0)
+                                .gap(6.0)
+                                .align(Align::Center),
+                        )
                         .child(
                             Element::row(Role::Region)
-                                .with_style(LayoutStyle::row().align(Align::Center).gap(6.0))
+                                .with_style(
+                                    LayoutStyle::row()
+                                        .min_w(0.0)
+                                        .align(Align::Center)
+                                        .gap(6.0),
+                                )
                                 .child(Element::icon(brand_icon, brand_color, 13.0))
-                                .child(label(
-                                    format!("{name} usage"),
-                                    12.0,
-                                    FontWeight::SemiBold,
-                                    tokens.text_strong,
-                                )),
+                                .child(
+                                    label(
+                                        format!("{name} usage"),
+                                        12.0,
+                                        FontWeight::SemiBold,
+                                        tokens.text_strong,
+                                    )
+                                    .ellipsis(),
+                                ),
                         )
                         .child(spacer())
                         .child(refresh_btn),
@@ -467,26 +497,39 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                             FontWeight::SemiBold,
                             tokens.text_muted,
                         )
-                        .with_letter_spacing_em(0.05),
+                        .with_letter_spacing_em(0.05)
+                        .ellipsis(),
                     );
                 }
                 for bucket in &group.buckets {
                     let text_color = tone_text_color(ctx, bucket.tone);
                     let mut bucket_row = Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().w_full())
-                        .child(label(
-                            bucket.name.clone(),
-                            11.0,
-                            FontWeight::Regular,
-                            tokens.text_primary,
-                        ))
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .min_w(0.0)
+                                .gap(6.0)
+                                .align(Align::Center),
+                        )
+                        .child(
+                            label(
+                                bucket.name.clone(),
+                                11.0,
+                                FontWeight::Regular,
+                                tokens.text_primary,
+                            )
+                            .ellipsis(),
+                        )
                         .child(spacer())
-                        .child(label(
-                            format!("{}% left", bucket.remaining_pct.round()),
-                            10.5,
-                            FontWeight::SemiBold,
-                            text_color,
-                        ));
+                        .child(
+                            label(
+                                format!("{}% left", bucket.remaining_pct.round()),
+                                10.5,
+                                FontWeight::SemiBold,
+                                text_color,
+                            )
+                            .with_style(LayoutStyle::default().shrink(0.0)),
+                        );
                     if let Some(pace) = &bucket.pacing {
                         bucket_row =
                             bucket_row.with_tooltip(format!("{}: {}", bucket.name, pace.summary));
@@ -508,24 +551,30 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                         let over = pace.is_some_and(|p| p.status == PacingStatus::Over);
                         panel = panel.child(
                             Element::row(Role::Region)
-                                .with_style(LayoutStyle::row().w_full())
-                                .child(label(
-                                    bucket.reset_label.clone().unwrap_or_default(),
-                                    9.5,
-                                    FontWeight::Regular,
-                                    tokens.text_muted,
-                                ))
+                                .with_style(LayoutStyle::row().w_full().min_w(0.0).gap(6.0))
+                                .child(
+                                    label(
+                                        bucket.reset_label.clone().unwrap_or_default(),
+                                        9.5,
+                                        FontWeight::Regular,
+                                        tokens.text_muted,
+                                    )
+                                    .ellipsis(),
+                                )
                                 .child(spacer())
-                                .child(label(
-                                    pace.map(|p| p.short_label.clone()).unwrap_or_default(),
-                                    9.5,
-                                    FontWeight::Regular,
-                                    if over {
-                                        tokens.warning
-                                    } else {
-                                        tokens.text_muted
-                                    },
-                                )),
+                                .child(
+                                    label(
+                                        pace.map(|p| p.short_label.clone()).unwrap_or_default(),
+                                        9.5,
+                                        FontWeight::Regular,
+                                        if over {
+                                            tokens.warning
+                                        } else {
+                                            tokens.text_muted
+                                        },
+                                    )
+                                    .ellipsis(),
+                                ),
                         );
                     }
                 }
@@ -557,10 +606,12 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                 .with_style(
                     LayoutStyle::row()
                         .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
                         .padding(Edges::new(6.0, 0.0, 0.0, 0.0))
                         .align(Align::Center),
                 )
-                .child(label(fetched, 9.5, FontWeight::Regular, tokens.text_muted))
+                .child(label(fetched, 9.5, FontWeight::Regular, tokens.text_muted).ellipsis())
                 .child(spacer());
             if !item.groups.is_empty() {
                 foot = foot.child(link_button(
@@ -939,9 +990,11 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
             .with_style(
                 LayoutStyle::row()
                     .w_full()
+                    .min_w(0.0)
                     .padding(Edges::xy(8.0, 5.0))
                     .gap(6.0)
-                    .align(Align::Center),
+                    .align(Align::Center)
+                    .clip(),
             )
             .with_background(chip_bg)
             .with_border(Border::new(1.0, border))
@@ -1076,33 +1129,44 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
         .with_style(LayoutStyle::column().w_full().padding(pad).gap(4.0).shrink(0.0));
     if !compact {
         let mut badge_row = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().gap(3.0).align(Align::Center).shrink(0.0));
+            .with_style(
+                LayoutStyle::row()
+                    .gap(3.0)
+                    .align(Align::Center)
+                    .min_w(0.0)
+                    .shrink(1.0),
+            );
         if paused {
             badge_row = badge_row.child(Element::icon(IconKind::Pause, tokens.warning, 9.0));
         }
-        badge_row = badge_row.child(text_lh(
-            badge,
-            10.0,
-            FontWeight::Medium,
-            1.45,
-            if paused {
-                tokens.warning
-            } else {
-                tokens.text_muted
-            },
-        ));
+        badge_row = badge_row.child(
+            text_lh(
+                badge,
+                10.0,
+                FontWeight::Medium,
+                1.45,
+                if paused {
+                    tokens.warning
+                } else {
+                    tokens.text_muted
+                },
+            )
+            .ellipsis(),
+        );
         section = section.child(
             Element::row(Role::Region)
                 .with_style(
                     LayoutStyle::row()
                         .w_full()
+                        .min_w(0.0)
                         .px(4.0)
                         .gap(6.0)
                         .align(Align::Center),
                 )
                 .child(
                     text_lh("Performance", 11.0, FontWeight::Medium, 1.45, heading_ink)
-                        .with_letter_spacing_em(0.01),
+                        .with_letter_spacing_em(0.01)
+                        .with_style(LayoutStyle::default().shrink(0.0)),
                 )
                 .child(spacer())
                 .child(badge_row),
@@ -1268,30 +1332,41 @@ fn compute_panel(
         .with_label("Performance and compute caps")
         .with_style(LayoutStyle::column().w(268.0).p(10.0).gap(10.0))
         .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().align(Align::Center))
+            split_wrapping_row(6.0)
                 .child(
                     Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
+                        .with_style(
+                            LayoutStyle::row()
+                                .gap(6.0)
+                                .align(Align::Center)
+                                .min_w(0.0)
+                                .max_w_full(),
+                        )
                         .child(Element::icon(IconKind::Cpu, tokens.text_strong, 13.0))
-                        .child(label(
-                            "Performance",
-                            12.0,
-                            FontWeight::SemiBold,
-                            tokens.text_strong,
-                        )),
+                        .child(
+                            label(
+                                "Performance",
+                                12.0,
+                                FontWeight::SemiBold,
+                                tokens.text_strong,
+                            )
+                            .ellipsis(),
+                        ),
                 )
-                .child(spacer())
-                .child(label(
-                    slots,
-                    10.0,
-                    FontWeight::Medium,
-                    if paused {
-                        tokens.warning
-                    } else {
-                        tokens.text_muted
-                    },
-                )),
+                .child(
+                    label(
+                        slots,
+                        10.0,
+                        FontWeight::Medium,
+                        if paused {
+                            tokens.warning
+                        } else {
+                            tokens.text_muted
+                        },
+                    )
+                    .ellipsis()
+                    .with_style(LayoutStyle::default().shrink(0.0).max_w_full()),
+                ),
         );
     if let Some(c) = compute.filter(|_| paused) {
         let mut parts = Vec::new();
@@ -1341,20 +1416,32 @@ fn compute_panel(
         let fill = metric_fill_color(ctx, tone);
         let val = metric_val_color(ctx, tone);
         let mut head = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-            .child(label(
-                metric.label,
-                11.0,
-                FontWeight::Medium,
-                tokens.text_primary,
-            ));
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .align(Align::Center),
+            )
+            .child(
+                label(
+                    metric.label,
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.text_primary,
+                )
+                .with_style(LayoutStyle::default().shrink(0.0)),
+            );
         if let Some(detail) = &metric.detail {
-            head = head.child(label(
-                detail.clone(),
-                10.0,
-                FontWeight::Regular,
-                tokens.text_muted,
-            ));
+            head = head.child(
+                label(
+                    detail.clone(),
+                    10.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                )
+                .ellipsis(),
+            );
         }
         let sub = if compute.is_some_and(|c| c.caps_enabled) {
             format!(
@@ -1420,17 +1507,32 @@ fn compute_panel(
             .with_style(LayoutStyle::column().w_full().gap(5.0))
             .child(
                 Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().w_full().align(Align::Center))
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .min_w(0.0)
+                            .gap(6.0)
+                            .align(Align::Center),
+                    )
                     .child(
                         Element::row(Role::Region)
-                            .with_style(LayoutStyle::row().gap(5.0).align(Align::Center))
+                            .with_style(
+                                LayoutStyle::row()
+                                    .gap(5.0)
+                                    .align(Align::Center)
+                                    .min_w(0.0)
+                                    .shrink(1.0),
+                            )
                             .child(Element::icon(IconKind::Server, tokens.text_secondary, 11.0))
-                            .child(label(
-                                format!("Workers · {routing_label}"),
-                                11.0,
-                                FontWeight::Medium,
-                                tokens.text_secondary,
-                            )),
+                            .child(
+                                label(
+                                    format!("Workers · {routing_label}"),
+                                    11.0,
+                                    FontWeight::Medium,
+                                    tokens.text_secondary,
+                                )
+                                .ellipsis(),
+                            ),
                     )
                     .child(spacer())
                     .child(link_button(
@@ -1449,8 +1551,7 @@ fn compute_panel(
                 match worker.status {
                     WorkerNodeStatus::Online => tokens.success,
                     WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => tokens.warning,
-                    WorkerNodeStatus::Offline => tokens.danger,
-                    WorkerNodeStatus::Unknown => tokens.text_muted,
+                    WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => tokens.text_muted,
                 }
             };
             let telemetry = &worker.telemetry;
@@ -1467,59 +1568,80 @@ fn compute_panel(
             } else {
                 match worker.status {
                     WorkerNodeStatus::Draining => "Draining".to_string(),
-                    WorkerNodeStatus::Offline => "Offline".to_string(),
-                    _ => "Unknown".to_string(),
+                    _ => "Offline".to_string(),
                 }
             };
-            let mut head = Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
-                .child(
-                    Element::container(Role::Region)
-                        .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
-                        .with_background(color)
-                        .with_radius(2.5),
-                )
-                .child(label(
-                    worker.name.clone(),
-                    10.0,
-                    FontWeight::Medium,
-                    tokens.text_primary,
-                ));
+            let mut left = wrapping_row(5.0).child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .gap(5.0)
+                            .align(Align::Center)
+                            .min_w(0.0)
+                            .max_w_full(),
+                    )
+                    .child(
+                        Element::container(Role::Region)
+                            .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                            .with_background(color)
+                            .with_radius(2.5),
+                    )
+                    .child(
+                        label(
+                            worker.name.clone(),
+                            10.0,
+                            FontWeight::Medium,
+                            tokens.text_primary,
+                        )
+                        .ellipsis(),
+                    ),
+            );
             if online {
                 if let Some((stage_label, stage_color)) = telemetry
                     .load
                     .as_ref()
                     .and_then(|load| worker_stage_badge(load.stage, tokens))
                 {
-                    head = head.child(
+                    left = left.child(
                         Element::row(Role::Badge)
                             .with_test_id(format!("dock-worker-stage-{}", worker.id))
                             .with_label(stage_label)
                             .with_style(
-                                LayoutStyle::row().padding(Edges::xy(5.0, 1.0)).shrink(0.0),
+                                LayoutStyle::row()
+                                    .padding(Edges::xy(5.0, 1.0))
+                                    .shrink(0.0)
+                                    .min_w(0.0)
+                                    .max_w_full(),
                             )
                             .with_background(stage_color.with_alpha(0.14))
                             .with_radius(999.0)
-                            .child(label(stage_label, 9.0, FontWeight::SemiBold, stage_color)),
+                            .child(
+                                label(stage_label, 9.0, FontWeight::SemiBold, stage_color)
+                                    .ellipsis(),
+                            ),
                     );
                 }
             }
             if mismatch {
-                head = head.child(
+                left = left.child(
                     Element::row(Role::Badge)
                         .with_tooltip("Worker build or version does not match hub")
-                        .with_style(LayoutStyle::row().padding(Edges::xy(4.0, 1.0)).shrink(0.0))
+                        .with_style(
+                            LayoutStyle::row()
+                                .padding(Edges::xy(4.0, 1.0))
+                                .shrink(0.0)
+                                .min_w(0.0)
+                                .max_w_full(),
+                        )
                         .with_background(tokens.warning.with_alpha(0.14))
                         .with_radius(999.0)
-                        .child(label(
-                            "Outdated",
-                            9.0,
-                            FontWeight::SemiBold,
-                            tokens.warning,
-                        )),
+                        .child(
+                            label("Outdated", 9.0, FontWeight::SemiBold, tokens.warning)
+                                .ellipsis(),
+                        ),
                 );
             }
-            head = head.child(spacer()).child(
+            let head = split_wrapping_row(5.0).child(left).child(
                 label(
                     counts_text.clone(),
                     9.5,
@@ -1530,6 +1652,8 @@ fn compute_panel(
                         tokens.text_muted
                     },
                 )
+                .ellipsis()
+                .with_style(LayoutStyle::default().shrink(0.0).max_w_full())
                 .with_test_id(format!("dock-worker-counts-{}", worker.id))
                 .with_label(counts_text),
             );
@@ -1845,26 +1969,30 @@ pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {
         .with_radius(tokens.radius_md)
         .child(header);
     Some(panel.children(rows.into_iter().map(|(name, tip, value)| {
-        let mut dt = label(name, 11.0, FontWeight::Regular, tokens.text_secondary);
+        let mut dt = label(name, 11.0, FontWeight::Regular, tokens.text_secondary)
+            .with_style(LayoutStyle::default().shrink(0.0));
         if let Some(tip) = tip {
             dt = dt.with_tooltip(tip);
         }
         let warn = name == "Acceleration" && value.starts_with("Off");
         Element::row(Role::Region)
             .with_label(format!("{name}: {value}"))
-            .with_style(LayoutStyle::row().w_full().gap(14.0))
+            .with_style(LayoutStyle::row().w_full().min_w(0.0).gap(14.0))
             .child(dt)
             .child(spacer())
-            .child(label(
-                value,
-                11.0,
-                FontWeight::Regular,
-                if warn {
-                    tokens.warning
-                } else {
-                    tokens.text_primary
-                },
-            ))
+            .child(
+                label(
+                    value,
+                    11.0,
+                    FontWeight::Regular,
+                    if warn {
+                        tokens.warning
+                    } else {
+                        tokens.text_primary
+                    },
+                )
+                .ellipsis(),
+            )
     })))
 }
 

@@ -1,9 +1,10 @@
-use super::{effective_worker_max_slots, field, CREDENTIALS};
+use super::{effective_worker_max_slots, field, FormError, CREDENTIALS};
+use crate::logic::integrations::dates::parse_iso_ms;
 use crate::{AppState, BackendEffect};
 use roger_core::NativeAction;
 use roger_protocol::{
     ApiCommand, ApiResponse, IntegrationCheck, McpCommand, McpReply, SettingsCommand,
-    SettingsReply, WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerReply,
+    SettingsReply, WorkerCatchUp, WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerReply,
 };
 
 fn counted(count: usize, noun: &str) -> String {
@@ -17,6 +18,48 @@ pub fn status_label(status: WorkerNodeStatus) -> &'static str {
         WorkerNodeStatus::Draining => "Draining",
         WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => "Offline",
     }
+}
+
+fn span(secs: u64) -> String {
+    match secs {
+        0..60 => "under 1 min".to_string(),
+        60..3_600 => format!("{} min", secs / 60),
+        3_600..86_400 => format!("{} h", secs / 3_600),
+        _ => format!("{} d", secs / 86_400),
+    }
+}
+
+pub fn worker_status_line(worker: &WorkerNodeView, now_ms: i64) -> String {
+    let status = status_label(worker.status);
+    let offline = matches!(
+        worker.status,
+        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown
+    );
+    let seen = worker.last_seen_at.as_deref().and_then(parse_iso_ms);
+    match seen.filter(|_| offline) {
+        Some(seen) => match u64::try_from((now_ms - seen) / 1_000).unwrap_or(0) {
+            0..60 => format!("{status} · last seen just now"),
+            secs => format!("{status} · last seen {} ago", span(secs)),
+        },
+        None => status.to_string(),
+    }
+}
+
+pub fn catch_up_summary(catch_up: &WorkerCatchUp) -> Option<String> {
+    let mut parts = Vec::new();
+    if catch_up.away_secs > 0 {
+        parts.push(format!("Back after {}", span(catch_up.away_secs)));
+    }
+    if catch_up.turns_received > 0 {
+        parts.push(format!(
+            "{} received",
+            counted(catch_up.turns_received as usize, "turn")
+        ));
+    }
+    if catch_up.config_updated {
+        parts.push("config updated".to_string());
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 impl AppState {
@@ -207,14 +250,16 @@ impl AppState {
                     .insert(field::worker_max_slots(&worker.id), max.to_string());
                 self.set_success_toast(format!("{} max threads set to {max}", worker.name));
             }
-            (WorkerCommand::Upgrade { .. }, WorkerReply::Upgrade(worker)) => {
-                self.set_info_toast(format!("{} is restarting with the new build", worker.name));
-            }
-            (WorkerCommand::ForceUpgrade { .. }, WorkerReply::ForceUpgrade(worker)) => {
-                self.set_info_toast(format!("{} is restarting with the new build", worker.name));
+            (WorkerCommand::Upgrade { .. }, WorkerReply::Upgrade(worker))
+            | (WorkerCommand::ForceUpgrade { .. }, WorkerReply::ForceUpgrade(worker)) => {
+                self.announce_worker_upgrade(worker);
             }
             (WorkerCommand::UpgradeWhenIdle { .. }, WorkerReply::UpgradeWhenIdle(worker)) => {
-                self.set_info_toast(format!("{} will update when it is idle", worker.name));
+                if worker.update_status.state == roger_protocol::WorkerUpdateState::WaitingForIdle {
+                    self.set_info_toast(format!("{} will update when it is idle", worker.name));
+                } else {
+                    self.announce_worker_upgrade(worker);
+                }
             }
             (WorkerCommand::SyncConfig { id, .. }, WorkerReply::SyncConfig(reply)) => {
                 let name = self.worker_name(id);
@@ -263,6 +308,22 @@ impl AppState {
         }
     }
 
+    fn announce_worker_upgrade(&mut self, worker: &WorkerNodeView) {
+        if worker.update_status.state == roger_protocol::WorkerUpdateState::Restarting {
+            self.set_info_toast(format!("{} is restarting with the new build", worker.name));
+        } else if let Some(note) = worker
+            .update_status
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.set_info_toast(note.to_string());
+        } else {
+            self.set_info_toast(format!("{} is already up to date", worker.name));
+        }
+    }
+
     fn announce_test(&mut self, worker: &WorkerNodeView) {
         let message = format!("{}: {}", worker.name, status_label(worker.status));
         match worker.status {
@@ -278,25 +339,25 @@ impl AppState {
         let draft = &mut self.features.settings.draft;
         match command {
             ApiCommand::Settings(SettingsCommand::CreateAgent { .. }) => {
-                draft.agent_error = Some(message);
+                draft.agent_error = Some(FormError::Failed(message));
             }
             ApiCommand::Settings(SettingsCommand::Patch { .. }) => {
                 draft.saving_credentials = false;
                 return false;
             }
-            ApiCommand::Mcp(McpCommand::Import { .. }) => draft.mcp.error = Some(message),
+            ApiCommand::Mcp(McpCommand::Import { .. }) => draft.mcp.error = Some(FormError::Failed(message)),
             ApiCommand::Mcp(McpCommand::CreateServer { body }) => {
                 let typed = self.features.shell.fields.get(field::MCP_ID);
                 if typed.is_none_or(|id| id.trim() != body.id) {
                     return false;
                 }
-                draft.mcp.error = Some(message);
+                draft.mcp.error = Some(FormError::Failed(message));
             }
             ApiCommand::Mcp(McpCommand::CreateSetup { .. }) if draft.card_pending => {
                 draft.card_pending = false;
-                draft.card_error = Some(message);
+                draft.card_error = Some(FormError::Failed(message));
             }
-            ApiCommand::Worker(WorkerCommand::Pair { .. }) => draft.pair_error = Some(message),
+            ApiCommand::Worker(WorkerCommand::Pair { .. }) => draft.pair_error = Some(FormError::Failed(message)),
             ApiCommand::Worker(
                 WorkerCommand::UpsertGithubToken { .. } | WorkerCommand::DeleteGithubToken { .. },
             ) => draft.github_token_error = Some(message),

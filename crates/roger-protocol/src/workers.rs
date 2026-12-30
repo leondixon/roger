@@ -14,6 +14,57 @@ pub enum WorkerNodeStatus {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentProblemKind {
+    NotInstalled,
+    NodeMissing,
+    FailedToRun,
+    SignedOut,
+    #[serde(other)]
+    Unknown,
+}
+
+impl AgentProblemKind {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::NotInstalled => "is not installed",
+            Self::NodeMissing => "needs Node.js, which was not found",
+            Self::FailedToRun => "failed to run",
+            Self::SignedOut => "is not signed in",
+            Self::Unknown => "is unavailable",
+        }
+    }
+
+    pub fn fix(self, agent: &str, machine: &str) -> String {
+        match self {
+            Self::NotInstalled => format!("Install {agent} on {machine}."),
+            Self::NodeMissing => {
+                format!("Install Node.js on {machine} so that `npx` is available.")
+            }
+            Self::FailedToRun => {
+                format!("Run `{agent} --version` on {machine} to see why it fails.")
+            }
+            Self::SignedOut => {
+                let login = match agent {
+                    "claude" => "claude auth login",
+                    "agy" => "agy acp --login",
+                    _ => return format!("Sign in to {agent} on {machine}."),
+                };
+                format!("Run `{login}` on {machine}.")
+            }
+            Self::Unknown => format!("Check {agent} on {machine}."),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentProblem {
+    pub kind: AgentProblemKind,
+    #[serde(default)]
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct WorkerAgentCapability {
     pub id: String,
@@ -23,6 +74,8 @@ pub struct WorkerAgentCapability {
     pub version: Option<String>,
     #[serde(default)]
     pub logged_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<AgentProblem>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -250,6 +303,32 @@ pub struct WorkerTelemetry {
     pub load: Option<WorkerLoad>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CatchUpState {
+    #[default]
+    CatchingUp,
+    Done,
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// why: what a returning worker is doing, or did, to get back in step.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerCatchUp {
+    #[serde(default)]
+    pub state: CatchUpState,
+    #[serde(default)]
+    pub away_secs: u64,
+    #[serde(default)]
+    pub turns_received: u32,
+    #[serde(default)]
+    pub config_updated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct WorkerNodeView {
     pub id: String,
@@ -259,6 +338,8 @@ pub struct WorkerNodeView {
     pub tailscale_url: String,
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub no_project_work: bool,
     #[serde(default)]
     pub auto_sync_configs: bool,
     #[serde(default)]
@@ -291,6 +372,8 @@ pub struct WorkerNodeView {
     pub last_seen_at: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_up: Option<WorkerCatchUp>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -327,6 +410,8 @@ pub struct WorkerPairReq {
     pub max_slots_override: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_project_work: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -335,6 +420,8 @@ pub struct PatchWorkerReq {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_project_work: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_sync_configs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

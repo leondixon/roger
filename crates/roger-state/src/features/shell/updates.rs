@@ -358,6 +358,9 @@ fn single_worker_alert_copy(worker: &WorkerNodeView) -> (String, String) {
     }
 
     if worker.update_status.state == WorkerUpdateState::Idle {
+        if let Some(detail) = err {
+            return (format!("{name}: Roger build mismatch"), detail.to_string());
+        }
         match worker.mismatch {
             Some(WorkerMismatchKind::WorkerNewer) => {
                 return (
@@ -765,5 +768,41 @@ mod tests {
         state.apply_server_event(roger_protocol::ServerEvent::WorkersUpdated(Vec::new()));
         assert_eq!(state.worker_mismatch_alert(), None);
         assert!(!state.worker_alert_minimized());
+    }
+
+    #[test]
+    fn worker_upgrade_already_up_to_date_shows_note_instead_of_restarting_toast() {
+        let mut state = live_state();
+        let worker = WorkerNodeView {
+            id: "node_pi5".into(),
+            name: "Raspberry Pi 5".into(),
+            status: WorkerNodeStatus::Online,
+            mismatch: Some(WorkerMismatchKind::WorkerNewer),
+            update_status: WorkerUpdateStatus {
+                state: WorkerUpdateState::Idle,
+                error: Some("Raspberry Pi 5 is already running origin/main (ec2e3a5d40a1).".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        state.apply_response(
+            &roger_protocol::ApiCommand::Worker(roger_protocol::WorkerCommand::Upgrade {
+                id: "node_pi5".into(),
+            }),
+            roger_protocol::ApiResponse::Worker(roger_protocol::WorkerReply::Upgrade(Box::new(
+                worker,
+            ))),
+        );
+        assert_eq!(
+            state.status_toast.as_deref(),
+            Some("Raspberry Pi 5 is already running origin/main (ec2e3a5d40a1).")
+        );
+        assert_eq!(state.status_toast_variant, ToastVariant::Info);
+        let alert = state.worker_mismatch_alert().expect("mismatch alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
+        assert_eq!(
+            alert.detail,
+            "Raspberry Pi 5 is already running origin/main (ec2e3a5d40a1)."
+        );
     }
 }

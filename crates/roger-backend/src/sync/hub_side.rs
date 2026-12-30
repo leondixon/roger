@@ -7,7 +7,8 @@ use super::wire::{
     START_ROUTE,
 };
 use super::{arrived, files, hold, link::LONG_POLL, only_the_window, refuse, requests, start};
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
+use crate::app::MemberDevice;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
@@ -23,7 +24,7 @@ use tokio::time::Instant;
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 const MAX_PUSH_BYTES: usize = 64 * 1024 * 1024;
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route(PULL_ROUTE, post(pull))
         .route(PUSH_ROUTE, post(push))
@@ -39,14 +40,21 @@ pub fn router() -> Router<AppState> {
         ))
 }
 
-pub(super) fn welcome(
-    state: &AppState,
+pub(crate) fn welcome(
+    state: &ServerState,
     auth: &AuthContext,
+    member: Option<&MemberDevice>,
     caller: &Caller,
 ) -> Result<Arc<Journal>, Response> {
     only_the_window(auth)?;
     if !state.hub_identity.hub {
         return Err(refuse(StatusCode::CONFLICT, "That Roger is not a hub."));
+    }
+    if member.is_some_and(|member| member.machine != caller.machine) {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "This Mac's pairing belongs to another Mac. Pair it again.",
+        ));
     }
     let failed = |e: String| refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
     let journal = state.sync.journal().map_err(failed)?;
@@ -81,7 +89,7 @@ pub(super) fn welcome(
     Ok(journal)
 }
 
-async fn asks_here(state: &AppState) -> Asks {
+async fn asks_here(state: &ServerState) -> Asks {
     Asks {
         permissions: state.acp_manager.list_pending_permissions().await,
         approvals: state.approval_gate.list_pending().await,
@@ -90,7 +98,7 @@ async fn asks_here(state: &AppState) -> Asks {
 
 /// why: a Mac that heard something this database has no record of has outlived a restore.
 fn keeps_up(
-    state: &AppState,
+    state: &ServerState,
     journal: &Journal,
     caller: &Caller,
     marks: &Marks,
@@ -110,11 +118,12 @@ fn keeps_up(
 }
 
 async fn pull(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
+    member: Option<Extension<MemberDevice>>,
     Json(ask): Json<PullAsk>,
 ) -> Response {
-    let journal = match welcome(&state, &auth, &ask.caller) {
+    let journal = match welcome(&state, &auth, member.as_ref().map(|m| &m.0), &ask.caller) {
         Ok(journal) => journal,
         Err(refused) => return refused,
     };
@@ -203,11 +212,12 @@ async fn pull(
 }
 
 async fn push(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
+    member: Option<Extension<MemberDevice>>,
     Json(ask): Json<PushAsk>,
 ) -> Response {
-    let journal = match welcome(&state, &auth, &ask.caller) {
+    let journal = match welcome(&state, &auth, member.as_ref().map(|m| &m.0), &ask.caller) {
         Ok(journal) => journal,
         Err(refused) => return refused,
     };
@@ -270,11 +280,12 @@ async fn push(
 
 /// why: finished even if the caller goes away, so its answer is there when it asks again.
 async fn run(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
+    member: Option<Extension<MemberDevice>>,
     Json(ask): Json<RunAsk>,
 ) -> Response {
-    if let Err(refused) = welcome(&state, &auth, &ask.caller) {
+    if let Err(refused) = welcome(&state, &auth, member.as_ref().map(|m| &m.0), &ask.caller) {
         return refused;
     }
     if ask.request.from != ask.caller.machine
@@ -308,11 +319,12 @@ async fn run(
 }
 
 async fn repo_updated(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
+    member: Option<Extension<MemberDevice>>,
     Json(ask): Json<RepoUpdatedAsk>,
 ) -> Response {
-    if let Err(refused) = welcome(&state, &auth, &ask.caller) {
+    if let Err(refused) = welcome(&state, &auth, member.as_ref().map(|m| &m.0), &ask.caller) {
         return refused;
     }
     let project_id = ask.project_id.trim().to_string();
@@ -351,7 +363,7 @@ async fn repo_updated(
 }
 
 async fn send_file(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Path(name): Path<String>,
 ) -> Response {
@@ -374,7 +386,7 @@ async fn send_file(
 }
 
 async fn take_file(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
     Path(name): Path<String>,
     bytes: Bytes,

@@ -4,12 +4,18 @@ use crate::effect::HubEffect;
 use crate::logic::integrations::dates::parse_iso_ms;
 use crate::{AppState, BackendEffect};
 use roger_core::SettingsSection;
-use roger_protocol::{HubInfo, SyncState, SyncStatus, TransferReport, TransferStatus};
+use roger_protocol::{HubCommand, HubInfo, HubWorkerView, SyncState, SyncStatus, TransferReport, TransferStatus};
 use serde::{Deserialize, Serialize};
 
 pub const ACTION_TEST: &str = "hub:test";
 pub const ACTION_CONNECT: &str = "hub:connect";
 pub const ACTION_DISCONNECT: &str = "hub:disconnect";
+pub const ACTION_PAIR_PHONE: &str = "hub:pair-phone";
+pub const ACTION_PAIR_MAC: &str = "hub:pair-mac";
+pub const ACTION_REVOKE_DEVICE_PREFIX: &str = "hub:revoke-device:";
+
+/// why: names the hub itself, wherever this window is; the backend sends the thread there.
+pub const HUB_NODE: &str = "hub";
 
 pub const HUB_CHECK_INTERVAL_SECS: u64 = 30;
 pub const HUB_CHECK_MAX_BACKOFF_SECS: u64 = 300;
@@ -248,6 +254,7 @@ pub struct HubState {
     pub sync_status: Option<SyncStatus>,
     pub sync_unsupported: bool,
     pub sync_refused_non_loopback: bool,
+    pub workers: Vec<HubWorkerView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -391,6 +398,13 @@ impl HubState {
     }
 }
 
+fn hub_label(name: &str) -> String {
+    match name.trim() {
+        "" => "Hub".to_string(),
+        name => format!("{name} (hub)"),
+    }
+}
+
 fn address_key(raw: &str) -> String {
     validate_hub_address(raw).unwrap_or_else(|_| raw.trim().to_string())
 }
@@ -427,7 +441,65 @@ impl AppState {
             sync_status: None,
             sync_unsupported: false,
             sync_refused_non_loopback: false,
+            workers: std::mem::take(&mut self.features.settings.hub.workers),
         };
+    }
+
+    fn pair_phone(&mut self) -> Option<BackendEffect> {
+        if !self.can_pair_phone() {
+            return None;
+        }
+        self.features.settings.phone_app = None;
+        self.request(HubCommand::OpenPhoneApp {})
+    }
+
+    fn pair_mac(&mut self) -> Option<BackendEffect> {
+        if !self.can_pair_phone() {
+            return None;
+        }
+        self.features.settings.mac_pairing = None;
+        self.request(HubCommand::PairMac {})
+    }
+
+    fn revoke_device(&mut self, id: &str) -> Option<BackendEffect> {
+        if !self.can_pair_phone() {
+            return None;
+        }
+        self.devices.retain(|device| device.id != id);
+        self.request(HubCommand::RevokeDevice { id: id.to_string() })
+    }
+
+    pub(crate) fn load_hub_devices(&mut self) {
+        if self.can_pair_phone() {
+            self.enqueue(HubCommand::Devices {});
+        }
+    }
+
+    pub fn can_pair_phone(&self) -> bool {
+        self.connection.is_connected()
+            && !self.hub_transfer_locked()
+            && (self.this_machine.hub || self.features.settings.hub.connected)
+    }
+
+    pub fn this_machine_label(&self) -> String {
+        if self.this_machine.hub {
+            hub_label(&self.this_machine.name)
+        } else {
+            "This Mac".to_string()
+        }
+    }
+
+    pub fn away_hub_label(&self) -> Option<String> {
+        let hub = &self.features.settings.hub;
+        (hub.connected && !self.this_machine.hub)
+            .then(|| hub_label(hub.hub_name.as_deref().unwrap_or_default()))
+    }
+
+    pub fn can_choose_machine(&self) -> bool {
+        !self.workers.is_empty()
+            || !self.features.settings.hub.workers.is_empty()
+            || self.this_machine.hub
+            || self.away_hub_label().is_some()
     }
 
     pub fn is_hub_section_visible(&self) -> bool {
@@ -438,7 +510,7 @@ impl AppState {
         if query.is_empty() {
             return self.settings_section == SettingsSection::Workers;
         }
-        let haystack = "hub keeps this mac's threads in step with a roger that is always on each thread still runs on the mac it was started on sync remote tailscale address token connect disconnect status workers transfer always-on move mac mini";
+        let haystack = "hub keeps this mac's threads in step with a roger that is always on each thread still runs on the mac it was started on sync remote tailscale address token connect disconnect status workers transfer always-on move mac mini pair phone app mobile site devices revoke pair mac";
         query
             .split_whitespace()
             .all(|term| haystack.contains(&term.to_ascii_lowercase()))
@@ -449,6 +521,11 @@ impl AppState {
             ACTION_TEST => self.hub_test(),
             ACTION_CONNECT => self.hub_connect(),
             ACTION_DISCONNECT => self.hub_disconnect(),
+            ACTION_PAIR_PHONE => self.pair_phone(),
+            ACTION_PAIR_MAC => self.pair_mac(),
+            _ if action.starts_with(ACTION_REVOKE_DEVICE_PREFIX) => {
+                self.revoke_device(&action[ACTION_REVOKE_DEVICE_PREFIX.len()..])
+            }
             _ => self.apply_transfer_action(action),
         }
     }
@@ -692,6 +769,7 @@ impl AppState {
                 match outcome {
                     HubProbeOutcome::Connected(info) => {
                         self.adopt_hub(address, info, saved_token, at_ms);
+                        self.load_hub_devices();
                     }
                     other => {
                         self.features.settings.hub.status = status_from_failure(other);

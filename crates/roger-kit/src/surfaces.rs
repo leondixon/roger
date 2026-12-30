@@ -72,11 +72,13 @@ pub fn text_input(
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .min_h(28.0)
                 .px(4.0)
                 .py(4.0)
                 .gap(2.0)
-                .align(Align::Center),
+                .align(Align::Center)
+                .clip(),
         )
         .with_action(UiAction::FocusComposer)
         .with_focusable(true)
@@ -87,19 +89,25 @@ pub fn text_input(
         if focused {
             el = el.child(caret);
         }
-        el = el.child(label(
-            placeholder,
-            tokens.size_ui,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+        el = el.child(
+            label(
+                placeholder,
+                tokens.size_ui,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .ellipsis(),
+        );
     } else {
-        el = el.child(paragraph(
-            value,
-            tokens.size_ui,
-            tokens.text_primary,
-            tokens.line_height,
-        ));
+        el = el.child(
+            paragraph(
+                value,
+                tokens.size_ui,
+                tokens.text_primary,
+                tokens.line_height,
+            )
+            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+        );
         if focused {
             el = el.child(caret);
         }

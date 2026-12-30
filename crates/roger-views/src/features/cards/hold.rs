@@ -1,10 +1,10 @@
-use super::shell::{self, CardButton};
+use super::shell::CardButton;
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, CardsAction, CursorKind, Edges, FontWeight, HoldAction, IconKind, Role,
     UiAction, UiCommand,
 };
-use roger_kit::{label, paragraph, popover, text_field, ButtonVariant, FieldProps};
+use roger_kit::{label, paragraph, popover, text_field, wrapping_row, ButtonVariant, FieldProps};
 use roger_layout::{Align, Element, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchTask, TaskCommand};
 use roger_state::features::cards::hold::{HOLD_ADD, HOLD_PICKER, HOLD_SEARCH};
@@ -75,13 +75,8 @@ pub fn hold_bar(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
         .enabled(!busy)
         .build(ctx),
     );
-    let mut chips = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
-    while !items.is_empty() {
-        let rest = items.split_off(items.len().min(3));
-        chips = chips.child(shell::row().children(items));
-        items = rest;
-    }
+    let mut chips = wrapping_row(6.0).children(items);
+    chips.style = chips.style.w_full().shrink(0.0);
 
     Some(
         Element::column(Role::Region)
@@ -137,17 +132,21 @@ fn chip(ctx: &RenderCtx<'_>, card: &DeckCard, thread: &OrchTask, busy: bool) -> 
                 .gap(4.0)
                 .px(8.0)
                 .py(2.0)
+                .min_w(0.0)
                 .max_w(260.0)
                 .clip(),
         )
         .with_background(tokens.bg_elevated)
         .with_radius(tokens.radius_sm)
-        .child(label(
-            thread.title.as_str(),
-            11.0,
-            FontWeight::Regular,
-            tokens.text_primary,
-        ))
+        .child(
+            label(
+                thread.title.as_str(),
+                11.0,
+                FontWeight::Regular,
+                tokens.text_primary,
+            )
+            .ellipsis(),
+        )
         .child(remove)
 }
 
@@ -254,12 +253,15 @@ fn row(ctx: &RenderCtx<'_>, card: &DeckCard, thread: &OrchTask, picked: bool) ->
     .child(
         Element::row(Role::Region)
             .with_style(LayoutStyle::row().grow(1.0).min_w(0.0).clip())
-            .child(label(
-                thread.title.as_str(),
-                11.0,
-                FontWeight::Regular,
-                tokens.text_primary,
-            )),
+            .child(
+                label(
+                    thread.title.as_str(),
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_primary,
+                )
+                .ellipsis(),
+            ),
     )
     .child(label(
         describe_thread_status(thread).label,

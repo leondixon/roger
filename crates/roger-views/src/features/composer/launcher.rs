@@ -1,4 +1,5 @@
 use super::{composer, icon_button, Composer, Stop};
+use crate::features::cards::head::{new_thread_node_items, node_label, node_status_color};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Anchor, AnchorTo, Border, Color, ComposerAction, CursorKind, Edges, FontKind, FontWeight,
@@ -6,20 +7,21 @@ use roger_core::{
     TextStyle, UiAction, UiCommand, Wave,
 };
 use roger_kit::{
-    label, menu, paragraph, popover, scroll_area, spacer, text_field, ButtonVariant, FieldProps,
-    MenuItem,
+    label, menu, paragraph, popover, scroll_area, spacer, text_field, wrapping_row, ButtonVariant,
+    FieldProps, MenuItem,
 };
 use roger_layout::{
     AbsoluteInset, Align, Element, ElementKind, Justify, LayerSpec, LayoutStyle, Placement, Side,
 };
 use roger_protocol::{
     AutonomyMode, GithubDiscoveryState, LoopMode, Project, ProjectCommand, SettingsCommand,
-    WorkerNodeStatus, WorkspaceRepo, NO_REPO_PROJECT_ID,
+    WorkspaceRepo, NO_REPO_PROJECT_ID,
 };
 use roger_state::features::composer::{
     LAUNCHER_DRAFT, LAUNCHER_REPO_FIELD, LOOP_COMMAND_FIELD, LOOP_CRITERIA_FIELD, LOOP_POPOVER,
     LOOP_TIMEOUT_FIELD, LOOP_TOGGLE,
 };
+use roger_state::features::settings::hub::HUB_NODE;
 use roger_state::features::shell::ProjectForm;
 use roger_state::logic::integrations::engine_setup::saved_tier_choices;
 use roger_state::logic::integrations::model_presets::find_matching_preset;
@@ -75,6 +77,8 @@ fn chip(ctx: &RenderCtx<'_>, chip: Chip<'_>) -> Element {
                 .px(9.0)
                 .gap(5.0)
                 .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
                 .shrink(0.0),
         )
         .with_border(Border::new(1.0, border))
@@ -88,7 +92,7 @@ fn chip(ctx: &RenderCtx<'_>, chip: Chip<'_>) -> Element {
     if let Some(dot) = chip.dot {
         element = element.child(dot_of(dot));
     }
-    element.child(label(chip.text, 11.0, FontWeight::Medium, ink))
+    element.child(label(chip.text, 11.0, FontWeight::Medium, ink).ellipsis())
 }
 
 fn dot_of(color: Color) -> Element {
@@ -676,7 +680,8 @@ pub(crate) fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
                 .child(dot_of(color))
                 .child(
                     item_text(&repo.name, row_active)
-                        .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                        .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
+                        .ellipsis(),
                 );
             if repo.repos.len() > 1 {
                 row = row.child(
@@ -781,7 +786,8 @@ pub(crate) fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
                         tokens.accent_text
                     },
                 )
-                .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
+                .ellipsis(),
             ),
         );
     }
@@ -873,7 +879,8 @@ pub(crate) fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
                         menu_item(ctx, &id, &entry.name_with_owner, selected, action)
                             .child(
                                 item_text(&entry.name_with_owner, selected || hovered)
-                                    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                                    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
+                                    .ellipsis(),
                             )
                             .child(repo_tag_badge(ctx, visibility))
                     })
@@ -1048,23 +1055,14 @@ pub(crate) fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
     )
 }
 
-fn node_name<'a>(ctx: &RenderCtx<'a>) -> &'a str {
-    match ctx.state.features.composer.node_id.as_deref() {
-        None => "Auto",
-        Some(LOCAL_NODE) => "This Mac",
-        Some(id) => {
-            let worker = ctx.state.workers.iter().find(|worker| worker.id == id);
-            worker.map_or("Auto", |worker| worker.name.as_str())
-        }
-    }
-}
-
-fn worker_status_color(status: WorkerNodeStatus, tokens: &roger_core::ResolvedTokens) -> Color {
-    match status {
-        WorkerNodeStatus::Online => tokens.success,
-        WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => tokens.warning,
-        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => tokens.text_muted,
-    }
+fn node_name(ctx: &RenderCtx<'_>) -> String {
+    let chosen = ctx.state.features.composer.node_id.as_deref();
+    let known = chosen.is_none_or(|id| {
+        matches!(id, LOCAL_NODE | HUB_NODE)
+            || ctx.state.workers.iter().any(|w| w.id == id)
+            || ctx.state.features.settings.hub.workers.iter().any(|w| w.id == id)
+    });
+    node_label(ctx, chosen.filter(|_| known))
 }
 
 fn active_preset_label(ctx: &RenderCtx<'_>) -> String {
@@ -1134,20 +1132,12 @@ fn preset_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
 }
 
 pub(crate) fn node_chip(ctx: &RenderCtx<'_>) -> Element {
-    let selected_worker = ctx
-        .state
-        .features
-        .composer
-        .node_id
-        .as_deref()
-        .filter(|id| *id != LOCAL_NODE)
-        .and_then(|id| ctx.state.workers.iter().find(|worker| worker.id == id));
-    let dot = selected_worker.map(|worker| worker_status_color(worker.status, ctx.tokens));
+    let dot = node_status_color(ctx, ctx.state.features.composer.node_id.as_deref());
     chip(
         ctx,
         Chip {
             id: NODE_CHIP,
-            text: node_name(ctx).to_string(),
+            text: node_name(ctx),
             icon: if dot.is_some() {
                 None
             } else {
@@ -1165,7 +1155,7 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>) -> Element {
 }
 
 fn node_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
-    let items = crate::features::cards::head::node_menu_items(
+    let items = new_thread_node_items(
         ctx,
         "launcher-node",
         ctx.state.features.composer.node_id.as_deref(),
@@ -1634,21 +1624,15 @@ fn thread_repo_picker(ctx: &RenderCtx<'_>) -> Option<Element> {
     let tokens = ctx.tokens;
     let active_repo_id = ctx.state.selected_launcher_repo_id();
 
-    let mut pills = Element::row(Role::Region)
+    let mut pills = wrapping_row(6.0)
         .with_test_id("launcher-repo-pills")
-        .with_style(
-            LayoutStyle::row()
-                .gap(6.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .shrink(0.0),
-        )
         .child(label(
             "Repo to change",
             11.0,
             FontWeight::Medium,
             tokens.text_muted,
         ));
+    pills.style = pills.style.w_full().justify(Justify::Center).shrink(0.0);
 
     for repo in &project.repos {
         let id = format!("launcher-repo-pill-{}", repo.repo_id);
@@ -1684,11 +1668,13 @@ fn thread_repo_picker(ctx: &RenderCtx<'_>) -> Option<Element> {
                     .h(22.0)
                     .px(8.0)
                     .align(Align::Center)
+                    .min_w(0.0)
+                    .max_w_full()
                     .shrink(0.0),
             )
             .with_border(Border::new(1.0, border))
             .with_radius(999.0)
-            .child(label(name, 11.0, FontWeight::Medium, ink));
+            .child(label(name, 11.0, FontWeight::Medium, ink).ellipsis());
         if fill.a > 0.0 {
             pill = pill.with_background(fill);
         }
@@ -1775,16 +1761,9 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         }),
         catch_all: ctx.state.active_input == roger_core::TextInputTarget::Launcher,
     };
-    let mut options = Element::row(Role::Region)
+    let mut options = wrapping_row(6.0)
         .with_test_id("launcher-options")
         .with_label("New thread options")
-        .with_style(
-            LayoutStyle::row()
-                .margin(Edges::new(2.0, 0.0, 0.0, 0.0))
-                .gap(6.0)
-                .align(Align::Center)
-                .justify(Justify::Center),
-        )
         .child(chat_chip(ctx))
         .child(
             Element::container(Role::Separator)
@@ -1801,9 +1780,14 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         .child(loop_chip(ctx))
         .child(repo_chip(ctx))
         .child(preset_chip(ctx));
-    if !ctx.state.workers.is_empty() || ctx.state.features.settings.hub.connected {
+    if ctx.state.can_choose_machine() {
         options = options.child(node_chip(ctx));
     }
+    options.style = options
+        .style
+        .w_full()
+        .margin(Edges::new(2.0, 0.0, 0.0, 0.0))
+        .justify(Justify::Center);
     let mut stack = Element::column(Role::Region)
         .with_test_id("launcher")
         .with_label("Orchestrator launcher")
@@ -1837,7 +1821,7 @@ mod tests {
     use crate::render_view_with;
     use roger_core::{AccentName, Size, ThemeMode, ViewMode};
     use roger_kit::Interaction;
-    use roger_protocol::{AppSettings, NodeRoutingMode, WorkerNodeView};
+    use roger_protocol::{AppSettings, NodeRoutingMode, WorkerNodeStatus, WorkerNodeView};
     use roger_state::{AppState, ConnectionStatus};
     use roger_text::FontEngine;
     use roger_tokens::TokenBundle;

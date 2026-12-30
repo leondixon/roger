@@ -168,7 +168,9 @@ fn inline(children: Vec<Element>) -> Element {
                 .w_full()
                 .shrink(0.0)
                 .gap(8.0)
-                .align(Align::Center),
+                .align(Align::Center)
+                .wrapping()
+                .min_w(0.0),
         )
         .children(children)
 }
@@ -240,8 +242,8 @@ fn row(
         GuideItem::Path(hunk) => {
             let (dir, name) = split_path(&review.hunks[hunk].path);
             inline(vec![
-                label(name, tokens.size_sm, FontWeight::SemiBold, tokens.text_strong),
-                mono_line(dir, tokens.size_xs, tokens.text_muted),
+                label(name, tokens.size_sm, FontWeight::SemiBold, tokens.text_strong).ellipsis(),
+                mono_line(dir, tokens.size_xs, tokens.text_muted).ellipsis(),
             ])
             .with_label(review.hunks[hunk].path.clone())
         }
@@ -317,7 +319,7 @@ fn head(
         .with_role(Role::Heading)
         .with_test_id("guide-title"),
         inline(vec![
-            mono_line(scope, tokens.size_xs, tokens.text_secondary),
+            mono_line(scope, tokens.size_xs, tokens.text_secondary).ellipsis(),
             Element::row(Role::Badge)
                 .with_test_id("guide-ranking")
                 .with_label(if ranked { "AI ranked" } else { "Rules only" })
@@ -325,6 +327,8 @@ fn head(
                     LayoutStyle::row()
                         .padding(Edges::xy(7.0, 1.0))
                         .shrink(0.0)
+                        .min_w(0.0)
+                        .max_w_full()
                         .align(Align::Center),
                 )
                 .with_background(if ranked {
@@ -333,16 +337,19 @@ fn head(
                     tokens.bg_surface
                 })
                 .with_radius(999.0)
-                .child(label(
-                    if ranked { "AI ranked" } else { "Rules only" },
-                    10.5,
-                    FontWeight::Medium,
-                    if ranked {
-                        tokens.accent_text
-                    } else {
-                        tokens.text_secondary
-                    },
-                )),
+                .child(
+                    label(
+                        if ranked { "AI ranked" } else { "Rules only" },
+                        10.5,
+                        FontWeight::Medium,
+                        if ranked {
+                            tokens.accent_text
+                        } else {
+                            tokens.text_secondary
+                        },
+                    )
+                    .ellipsis(),
+                ),
             text_line(
                 if review.guide_found {
                     "Using this repo's review guide"
@@ -351,7 +358,8 @@ fn head(
                 },
                 11.5,
                 tokens.text_muted,
-            ),
+            )
+            .ellipsis(),
         ]),
     ];
     if guide.source == "ai" && !guide.summary.is_empty() {
@@ -473,12 +481,22 @@ fn head(
     } else if review.state == RankingState::RulesOnly {
         rows.push(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-                .child(text_line(
-                    "AI has not ranked these changes.",
-                    11.5,
-                    tokens.text_muted,
-                ))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .wrapping()
+                        .min_w(0.0),
+                )
+                .child(
+                    text_line(
+                        "AI has not ranked these changes.",
+                        11.5,
+                        tokens.text_muted,
+                    )
+                    .ellipsis(),
+                )
                 .child(text_btn("guide-rank", "Rank with AI")),
         );
     } else if review.state == RankingState::Failed {
@@ -490,9 +508,19 @@ fn head(
             Element::row(Role::Region)
                 .with_test_id("guide-failed")
                 .with_label(message.clone())
-                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .wrapping()
+                        .min_w(0.0),
+                )
                 .child(Element::icon(IconKind::AlertTriangle, tokens.warning, 12.0))
-                .child(text_line(message, 11.5, tokens.text_primary))
+                .child(
+                    wrapped(message, 11.5, tokens.text_primary)
+                        .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+                )
                 .child(text_btn("guide-rank-retry", "Retry")),
         );
     }
@@ -535,13 +563,15 @@ fn story_head(
             FontWeight::SemiBold,
             tokens.text_strong,
         )
-        .with_role(Role::Heading),
+        .with_role(Role::Heading)
+        .ellipsis(),
         badge(review_level_label(data.level), level_tone(data.level), tokens),
         text_line(
             format!("{} of {}", view.review_count, view.total),
             tokens.size_xs,
             tokens.text_muted,
-        ),
+        )
+        .with_style(LayoutStyle::default().shrink(0.0)),
     ])];
     if !data.summary.is_empty() {
         rows.push(wrapped(&*data.summary, tokens.size_sm, tokens.text_secondary));
@@ -615,19 +645,21 @@ fn card(
     if show_path {
         let (dir, name) = split_path(&hunk.path);
         toggle = toggle
-            .child(label(
-                name,
-                tokens.size_sm,
-                FontWeight::SemiBold,
-                tokens.text_strong,
-            ))
-            .child(mono_line(dir, tokens.size_xs, tokens.text_muted));
+            .child(
+                label(
+                    name,
+                    tokens.size_sm,
+                    FontWeight::SemiBold,
+                    tokens.text_strong,
+                )
+                .ellipsis(),
+            )
+            .child(mono_line(dir, tokens.size_xs, tokens.text_muted).ellipsis());
     }
-    toggle = toggle.child(text_line(
-        &*location,
-        tokens.size_sm,
-        tokens.text_secondary,
-    ));
+    toggle = toggle.child(
+        text_line(&*location, tokens.size_sm, tokens.text_secondary)
+            .with_style(LayoutStyle::default().shrink(0.0)),
+    );
 
     let border = if focused {
         Border::new(1.0, tokens.focus_ring)
@@ -639,6 +671,7 @@ fn card(
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .h(34.0)
                 .shrink(0.0)
                 .px(10.0)
@@ -649,16 +682,22 @@ fn card(
         .with_border(border)
         .with_radius(tokens.radius_md)
         .child(toggle)
-        .child(mono_line(
-            format!("+{}", format_count(hunk.additions)),
-            tokens.size_xs,
-            tokens.success,
-        ))
-        .child(mono_line(
-            format!("−{}", format_count(hunk.deletions)),
-            tokens.size_xs,
-            tokens.danger,
-        ));
+        .child(
+            mono_line(
+                format!("+{}", format_count(hunk.additions)),
+                tokens.size_xs,
+                tokens.success,
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        )
+        .child(
+            mono_line(
+                format!("−{}", format_count(hunk.deletions)),
+                tokens.size_xs,
+                tokens.danger,
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     if !show_path {
         head = head.child(
             small_button(

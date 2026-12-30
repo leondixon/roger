@@ -511,6 +511,46 @@ pub async fn current_git_branch(dir: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+pub async fn default_base_branch(repo_dir: &Path) -> Option<String> {
+    if !repo_dir.is_dir() {
+        return None;
+    }
+    if let Some(current) = current_git_branch(repo_dir)
+        .await
+        .filter(|b| !is_thread_branch(b))
+    {
+        if local_branch_exists(repo_dir, &current).await {
+            return Some(current);
+        }
+    }
+    if let Ok(origin_head) = run_git(
+        repo_dir,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )
+    .await
+    {
+        let trimmed = origin_head.trim();
+        let branch = trimmed.strip_prefix("origin/").unwrap_or(trimmed);
+        if !branch.is_empty()
+            && !is_thread_branch(branch)
+            && local_branch_exists(repo_dir, branch).await
+        {
+            return Some(branch.to_string());
+        }
+    }
+    for candidate in ["main", "master"] {
+        if local_branch_exists(repo_dir, candidate).await {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
 pub async fn is_git_repo(dir: &Path) -> bool {
     dir.is_dir() && run_git(dir, &["rev-parse", "--show-toplevel"]).await.is_ok()
 }
@@ -879,10 +919,22 @@ pub async fn resolve_merge_base_ref(
     }
     let local = format!("refs/heads/{base_branch}");
     let remote = format!("refs/remotes/origin/{base_branch}");
-    if run_git(repo_dir, &["merge-base", "--is-ancestor", &local, &remote])
+    let use_remote = run_git(repo_dir, &["merge-base", "--is-ancestor", &local, &remote])
         .await
         .is_ok()
-    {
+        || (!local_branch_exists(repo_dir, base_branch).await
+            && run_git(
+                repo_dir,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{remote}^{{commit}}"),
+                ],
+            )
+            .await
+            .is_ok());
+    if use_remote {
         format!("origin/{base_branch}")
     } else {
         base_branch.to_string()
@@ -2236,14 +2288,168 @@ pub async fn worktree_has_uncommitted_files(worktree_dir: &Path) -> Result<bool,
         .map_err(|e| format!("Failed to check worktree status: {e}"))
 }
 
-/// Returns `Ok(true)` if the worktree has any uncommitted/untracked changes OR any commits
-/// ahead of its base branch; returns `Ok(false)` only when verified completely clean & even.
-pub async fn worktree_has_repo_changes(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoChangesCheck {
+    pub has_changes: bool,
+    pub base_ref: String,
+    pub missing_base_branch: Option<String>,
+}
+
+async fn resolve_exact_base_ref(repo_root: &Path, name: &str) -> Option<String> {
+    let local_spec = format!("refs/heads/{name}^{{commit}}");
+    if run_git(repo_root, &["rev-parse", "--verify", "--quiet", &local_spec])
+        .await
+        .is_ok()
+    {
+        return Some(name.to_string());
+    }
+    let remote_spec = format!("refs/remotes/origin/{name}^{{commit}}");
+    if run_git(repo_root, &["rev-parse", "--verify", "--quiet", &remote_spec])
+        .await
+        .is_ok()
+    {
+        return Some(format!("origin/{name}"));
+    }
+    let direct_spec = format!("{name}^{{commit}}");
+    if run_git(repo_root, &["rev-parse", "--verify", "--quiet", &direct_spec])
+        .await
+        .is_ok()
+    {
+        return Some(name.to_string());
+    }
+    None
+}
+
+async fn resolve_freshest_branch_ref(repo_root: &Path, name: &str) -> Option<String> {
+    let local_ref = format!("refs/heads/{name}");
+    let remote_ref = format!("refs/remotes/origin/{name}");
+    let local_sha = run_git(
+        repo_root,
+        &["rev-parse", "--verify", "--quiet", &format!("{local_ref}^{{commit}}")],
+    )
+    .await
+    .ok()
+    .map(|s| s.trim().to_string());
+    let remote_sha = run_git(
+        repo_root,
+        &["rev-parse", "--verify", "--quiet", &format!("{remote_ref}^{{commit}}")],
+    )
+    .await
+    .ok()
+    .map(|s| s.trim().to_string());
+
+    match (local_sha, remote_sha) {
+        (Some(local), Some(remote)) => {
+            if local != remote
+                && run_git(repo_root, &["merge-base", "--is-ancestor", &local_ref, &remote_ref])
+                    .await
+                    .is_ok()
+            {
+                Some(format!("origin/{name}"))
+            } else {
+                Some(name.to_string())
+            }
+        }
+        (Some(_), None) => Some(name.to_string()),
+        (None, Some(_)) => Some(format!("origin/{name}")),
+        (None, None) => {
+            let direct_spec = format!("{name}^{{commit}}");
+            run_git(repo_root, &["rev-parse", "--verify", "--quiet", &direct_spec])
+                .await
+                .ok()
+                .map(|_| name.to_string())
+        }
+    }
+}
+
+async fn resolve_verification_base_ref(
+    repo_root: &Path,
+    base_branch: &str,
+    branch: &str,
+    fallback_default_branch: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+    if let Some(resolved) = resolve_exact_base_ref(repo_root, base_branch).await {
+        return Ok((resolved, None));
+    }
+
+    let mut candidates: Vec<String> = Vec::with_capacity(6);
+    let mut push_candidate = |cand: String| {
+        let trimmed = cand.trim();
+        if !trimmed.is_empty()
+            && trimmed != base_branch
+            && trimmed != branch
+            && !candidates.iter().any(|existing| existing == trimmed)
+        {
+            candidates.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(default_hint) = fallback_default_branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| validate_branch_name(s).ok())
+    {
+        push_candidate(default_hint.to_string());
+    }
+
+    if let Ok(symref) = run_git(
+        repo_root,
+        &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+    )
+    .await
+    {
+        let trimmed = symref.trim();
+        let normalized = trimmed.strip_prefix("origin/").unwrap_or(trimmed);
+        push_candidate(normalized.to_string());
+    }
+
+    push_candidate("main".to_string());
+    push_candidate("master".to_string());
+
+    if let Some(current) = current_git_branch(repo_root).await {
+        if !is_thread_branch(&current) {
+            push_candidate(current);
+        }
+    }
+
+    for candidate in candidates {
+        if let Some(resolved) = resolve_freshest_branch_ref(repo_root, &candidate).await {
+            return Ok((resolved, Some(base_branch.to_string())));
+        }
+    }
+
+    Err(format!(
+        "Base branch '{base_branch}' no longer exists and no default branch (e.g. 'main' or 'origin/main') could be found to verify against — review Diff or close without merging"
+    ))
+}
+
+async fn branch_changes_already_in_base(repo_root: &Path, base_ref: &str, branch: &str) -> bool {
+    let base_tree_spec = format!("{base_ref}^{{tree}}");
+    let Ok(base_tree) = run_git(repo_root, &["rev-parse", "--verify", "--quiet", &base_tree_spec]).await else {
+        return false;
+    };
+    let base_tree = base_tree.trim();
+    if base_tree.is_empty() {
+        return false;
+    }
+    match run_git(
+        repo_root,
+        &["merge-tree", "--write-tree", "--no-messages", base_ref, branch],
+    )
+    .await
+    {
+        Ok(out) => out.lines().next().map(str::trim) == Some(base_tree),
+        Err(_) => false,
+    }
+}
+
+pub async fn check_worktree_repo_changes(
     repo_dir: &Path,
     worktree_dir: &Path,
     wt_branch: &str,
     base_branch_hint: Option<&str>,
-) -> Result<bool, String> {
+    fallback_default_branch: Option<&str>,
+) -> Result<RepoChangesCheck, String> {
     if !repo_dir.is_dir() {
         return Err(format!(
             "Repository directory not found: {}",
@@ -2263,7 +2469,15 @@ pub async fn worktree_has_repo_changes(
             .await
             .map_err(|e| format!("Failed to check worktree status: {e}"))?;
     if !wt_status.trim().is_empty() {
-        return Ok(true);
+        return Ok(RepoChangesCheck {
+            has_changes: true,
+            base_ref: base_branch_hint
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("main")
+                .to_string(),
+            missing_base_branch: None,
+        });
     }
 
     let repo_root_str = run_git(repo_dir, &["rev-parse", "--show-toplevel"])
@@ -2279,31 +2493,72 @@ pub async fn worktree_has_repo_changes(
     };
 
     if wt_branch == base_branch {
-        return Ok(false);
+        return Ok(RepoChangesCheck {
+            has_changes: false,
+            base_ref: base_branch,
+            missing_base_branch: None,
+        });
     }
 
-    let base_commit_spec = format!("{base_branch}^{{commit}}");
-    run_git(&repo_root, &["rev-parse", "--verify", "--quiet", &base_commit_spec])
-        .await
-        .map_err(|_| format!("Base branch '{base_branch}' does not exist or has no commits"))?;
+    let (base_ref, missing_base_branch) = resolve_verification_base_ref(
+        &repo_root,
+        &base_branch,
+        &wt_branch,
+        fallback_default_branch,
+    )
+    .await?;
 
-    let range = format!("{base_branch}..{wt_branch}");
+    if wt_branch == base_ref {
+        return Ok(RepoChangesCheck {
+            has_changes: false,
+            base_ref,
+            missing_base_branch,
+        });
+    }
+
+    let range = format!("{base_ref}..{wt_branch}");
     let ahead_str = run_git(&repo_root, &["rev-list", "--count", &range])
         .await
-        .map_err(|e| format!("Failed to check commits ahead of '{base_branch}': {e}"))?;
+        .map_err(|e| format!("Failed to check commits ahead of '{base_ref}': {e}"))?;
     let ahead_count = ahead_str
         .trim()
         .parse::<usize>()
         .map_err(|e| format!("Invalid commit count from git rev-list: {e}"))?;
 
-    Ok(ahead_count > 0)
+    let has_changes = if ahead_count == 0 {
+        false
+    } else if missing_base_branch.is_some() {
+        !branch_changes_already_in_base(&repo_root, &base_ref, &wt_branch).await
+    } else {
+        true
+    };
+
+    Ok(RepoChangesCheck {
+        has_changes,
+        base_ref,
+        missing_base_branch,
+    })
 }
 
-pub async fn branch_has_repo_changes(
+/// Returns `Ok(true)` if the worktree has any uncommitted/untracked changes OR any commits
+/// ahead of its base branch; returns `Ok(false)` only when verified completely clean & even.
+pub async fn worktree_has_repo_changes(
+    repo_dir: &Path,
+    worktree_dir: &Path,
+    wt_branch: &str,
+    base_branch_hint: Option<&str>,
+) -> Result<bool, String> {
+    check_worktree_repo_changes(repo_dir, worktree_dir, wt_branch, base_branch_hint, None)
+        .await
+        .map(|check| check.has_changes)
+}
+
+pub async fn check_branch_repo_changes(
     repo_dir: &Path,
     branch: &str,
     base_branch_hint: Option<&str>,
-) -> Result<bool, String> {
+    fallback_default_branch: Option<&str>,
+) -> Result<RepoChangesCheck, String> {
     if !repo_dir.is_dir() {
         return Err(format!(
             "Repository directory not found: {}",
@@ -2317,14 +2572,6 @@ pub async fn branch_has_repo_changes(
         .map_err(|e| format!("Not a git repository: {e}"))?;
     let repo_root = PathBuf::from(repo_root_str.trim());
 
-    let branch_spec = format!("refs/heads/{branch}^{{commit}}");
-    if run_git(&repo_root, &["rev-parse", "--verify", "--quiet", &branch_spec])
-        .await
-        .is_err()
-    {
-        return Ok(false);
-    }
-
     let base_branch = match base_branch_hint.map(str::trim).filter(|s| !s.is_empty()) {
         Some(b) => validate_branch_name(b)?.to_string(),
         None => current_git_branch(&repo_root)
@@ -2332,25 +2579,74 @@ pub async fn branch_has_repo_changes(
             .unwrap_or_else(|| "main".to_string()),
     };
 
-    if branch == base_branch {
-        return Ok(false);
+    let branch_spec = format!("refs/heads/{branch}^{{commit}}");
+    if run_git(&repo_root, &["rev-parse", "--verify", "--quiet", &branch_spec])
+        .await
+        .is_err()
+    {
+        return Ok(RepoChangesCheck {
+            has_changes: false,
+            base_ref: base_branch,
+            missing_base_branch: None,
+        });
     }
 
-    let base_commit_spec = format!("{base_branch}^{{commit}}");
-    run_git(&repo_root, &["rev-parse", "--verify", "--quiet", &base_commit_spec])
-        .await
-        .map_err(|_| format!("Base branch '{base_branch}' does not exist or has no commits"))?;
+    if branch == base_branch {
+        return Ok(RepoChangesCheck {
+            has_changes: false,
+            base_ref: base_branch,
+            missing_base_branch: None,
+        });
+    }
 
-    let range = format!("{base_branch}..{branch}");
+    let (base_ref, missing_base_branch) = resolve_verification_base_ref(
+        &repo_root,
+        &base_branch,
+        &branch,
+        fallback_default_branch,
+    )
+    .await?;
+
+    if branch == base_ref {
+        return Ok(RepoChangesCheck {
+            has_changes: false,
+            base_ref,
+            missing_base_branch,
+        });
+    }
+
+    let range = format!("{base_ref}..{branch}");
     let ahead_str = run_git(&repo_root, &["rev-list", "--count", &range])
         .await
-        .map_err(|e| format!("Failed to check commits ahead of '{base_branch}': {e}"))?;
+        .map_err(|e| format!("Failed to check commits ahead of '{base_ref}': {e}"))?;
     let ahead_count = ahead_str
         .trim()
         .parse::<usize>()
         .map_err(|e| format!("Invalid commit count from git rev-list: {e}"))?;
 
-    Ok(ahead_count > 0)
+    let has_changes = if ahead_count == 0 {
+        false
+    } else if missing_base_branch.is_some() {
+        !branch_changes_already_in_base(&repo_root, &base_ref, &branch).await
+    } else {
+        true
+    };
+
+    Ok(RepoChangesCheck {
+        has_changes,
+        base_ref,
+        missing_base_branch,
+    })
+}
+
+pub async fn branch_has_repo_changes(
+    repo_dir: &Path,
+    branch: &str,
+    base_branch_hint: Option<&str>,
+) -> Result<bool, String> {
+    check_branch_repo_changes(repo_dir, branch, base_branch_hint, None)
+        .await
+        .map(|check| check.has_changes)
 }
 
 pub async fn capture_git_diff(workspace_dir: &Path) -> GitDiffResponse {

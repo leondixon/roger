@@ -211,6 +211,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub node_routing_excluded_nodes: Vec<String>,
     #[serde(default)]
+    pub local_no_project_work: bool,
+    #[serde(default)]
     pub projects_root: String,
 }
 

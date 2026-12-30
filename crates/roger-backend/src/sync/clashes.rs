@@ -1,7 +1,7 @@
 use super::catalog::Subject;
 use super::requests::{self, target_of};
 use super::wire::{OutcomeState, Request};
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::coordination::orchestrator::activity_summary::run_fast_summarizer;
 use crate::coordination::orchestrator::home::machine_name;
 use crate::coordination::orchestrator::store::{CreateOrchDecisionParams, UpdateOrchTaskParams};
@@ -98,11 +98,11 @@ pub fn answer_text(conn: &Connection, decision_id: &str, body: &Value) -> Result
         .map_or_else(|| option.to_string(), |o| o.label))
 }
 
-pub fn is_gone(state: &AppState, request: &Request) -> Result<bool, String> {
+pub fn is_gone(state: &ServerState, request: &Request) -> Result<bool, String> {
     Ok(store::get_task(&state.db, &request.task_id)?.is_none())
 }
 
-pub async fn check(state: &AppState, request: &Request) -> Result<Step, String> {
+pub async fn check(state: &ServerState, request: &Request) -> Result<Step, String> {
     if is_gone(state, request)? {
         return Ok(Step::Gone);
     }
@@ -209,7 +209,7 @@ struct Comparison {
     combined: String,
 }
 
-async fn compare(state: &AppState, clash: &Clash) -> Comparison {
+async fn compare(state: &ServerState, clash: &Clash) -> Comparison {
     if cfg!(test) || std::env::var("ROGER_SYNC_COMPARE").as_deref() == Ok("0") {
         return Comparison::default();
     }
@@ -268,7 +268,7 @@ fn short(text: &str) -> String {
     format!("{}…", line.chars().take(89).collect::<String>().trim_end())
 }
 
-pub async fn raise(state: &AppState, request: &Request, clash: Clash) -> Result<(), String> {
+pub async fn raise(state: &ServerState, request: &Request, clash: Clash) -> Result<(), String> {
     let comparison = compare(state, &clash).await;
     let there = state
         .db
@@ -363,7 +363,7 @@ pub async fn raise(state: &AppState, request: &Request, clash: Clash) -> Result<
     )
 }
 
-pub async fn not_done(state: &AppState, request: &Request, reason: &str) -> Result<(), String> {
+pub async fn not_done(state: &ServerState, request: &Request, reason: &str) -> Result<(), String> {
     let (what, detail) = match target_of(&request.method, &request.path) {
         Some((Subject::Task, _)) => (
             "A message was not delivered",
@@ -406,7 +406,7 @@ pub async fn not_done(state: &AppState, request: &Request, reason: &str) -> Resu
     )
 }
 
-pub fn removed(state: &AppState, task_id: &str) -> Result<(), String> {
+pub fn removed(state: &ServerState, task_id: &str) -> Result<(), String> {
     let waiting = state.db.with_conn(|conn| {
         let mut waiting = requests::made_here_for(conn, task_id)?;
         for request in &waiting {
@@ -483,7 +483,7 @@ struct Card<'a> {
     combined: Option<String>,
 }
 
-fn open_card(state: &AppState, card: Card<'_>) -> Result<(), String> {
+fn open_card(state: &ServerState, card: Card<'_>) -> Result<(), String> {
     let decision = store::create_decision(
         &state.db,
         CreateOrchDecisionParams {
@@ -527,7 +527,7 @@ fn open_card(state: &AppState, card: Card<'_>) -> Result<(), String> {
     Ok(())
 }
 
-pub fn is_clash(state: &AppState, decision_id: &str) -> Result<bool, String> {
+pub fn is_clash(state: &ServerState, decision_id: &str) -> Result<bool, String> {
     state.db.with_conn(|conn| {
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sync_clashes WHERE decision_id=?1)",
@@ -556,7 +556,7 @@ fn internal(error: String) -> Refused {
 
 /// why: only a person picks, so this is reached from the window's routes and never from an agent.
 pub async fn settle(
-    state: &AppState,
+    state: &ServerState,
     decision_id: &str,
     body: &Value,
     dismissed: bool,
@@ -673,7 +673,7 @@ pub async fn settle(
 
 #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 async fn act(
-    state: &AppState,
+    state: &ServerState,
     decision: &OrchDecision,
     kind: Kind,
     choice: &str,
@@ -762,7 +762,7 @@ async fn act(
 }
 
 /// why: goes through the ledger, so pressing it again after a failure repeats nothing.
-async fn keep(state: &AppState, waiting: &[Request]) -> Result<(), Refused> {
+async fn keep(state: &ServerState, waiting: &[Request]) -> Result<(), Refused> {
     for request in waiting {
         state
             .db

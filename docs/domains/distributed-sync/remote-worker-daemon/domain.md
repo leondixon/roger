@@ -4,7 +4,7 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 ## Owning Paths
 
-`crates/roger-backend/src/worker/{cli,server,protocol,git_sync,mcp_proxy,config_sync,builds,self_update,launchd,systemd}.rs`
+`crates/roger-worker/src/{cli,server,protocol,outbox,exec,git_sync,mcp_proxy,config_sync,builds,self_update,launchd,systemd}.rs`
 
 ## Core Types
 
@@ -22,5 +22,5 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 | Event | Transport | Producer -> Consumer | Payload Summary |
 |---|---|---|---|
-| `WorkerToHubFrame` — telemetry & turns | WS `/worker/session` JSON (v2) | `worker/server.rs` -> `WorkerNodeManager` (`nodes.rs`) | `worker:heartbeat` (3s), `task:progress` (200ms), `task:permission_requested`, `task:turn_finished` |
+| `WorkerToHubFrame` — telemetry & turns | WS `/worker/session` JSON (v2) | `worker/server.rs` -> `WorkerNodeManager` (`nodes.rs`) | `worker:heartbeat` (3s), `task:progress` (200ms), `task:permission_requested`, `task:turn_finished`, return report and recovered turns (answered by the hub's catch-up frame) |
 | `WorkerToHubFrame` — RPC & MCP | WS `/worker/session` JSON (v2) | `worker/server.rs` -> `WorkerNodeManager` (`nodes.rs`) | `task:{diff,file,image,cleanup}_response`, `worktree:cleanup_response`, `config:sync_response`, `mcp:http_request` (`StagedMediaFile[]`) |

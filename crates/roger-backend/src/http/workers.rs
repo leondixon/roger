@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::{AppState, ServerState};
 use crate::http::err_resp;
 use crate::worker::protocol::{
     PatchWorkerReq, WorkerNodeStatus, WorkerPairReq, WorkerSetProjectsRootReq,
@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use serde_json::json;
 use std::time::Duration;
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/workers", get(api_list_workers))
         .route("/api/workers/pair", post(api_pair_worker))
@@ -277,4 +277,100 @@ async fn api_set_worker_repo_path(
 ) -> Response {
     let suffix = format!("/worker/repos/{repo_id}/path");
     forward_worker_put(&state, &id, &suffix, &req).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker::protocol::{WorkerNodeRecord, WorkerNodeView};
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use crate::db::Database;
+    use tower::ServiceExt;
+
+    async fn test_worker_at(url: String) -> (StatusCode, serde_json::Value, WorkerNodeRecord) {
+        let dir = std::env::temp_dir().join(format!("roger-worker-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::new_with_data_dir(
+            Database::open(&dir).unwrap(),
+            crate::runtime::agent_registry::AgentRegistry::open(&dir).unwrap(),
+            dir.clone(),
+            0,
+        );
+        let now = chrono::Utc::now().to_rfc3339();
+        let secret_key = "worker/node_test/token".to_string();
+        state.mcp.secrets().set(&secret_key, "tok").unwrap();
+        state
+            .db
+            .insert_worker_node(&WorkerNodeRecord {
+                id: "node_test".into(),
+                name: "Mac Mini".into(),
+                tailscale_url: url,
+                token_secret_key: secret_key,
+                enabled: true,
+                no_project_work: false,
+                auto_sync_configs: false,
+                routing_priority: 100,
+                max_slots_override: None,
+                status: WorkerNodeStatus::Online,
+                capabilities: Default::default(),
+                telemetry: Default::default(),
+                synced_config_hash: None,
+                synced_config_at: None,
+                last_seen_at: None,
+                last_error: None,
+                created_at: now.clone(),
+                updated_at: now,
+            })
+            .unwrap();
+
+        let response = router()
+            .with_state(state.clone().into())
+            .oneshot(
+                Request::post("/api/workers/node_test/test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let saved = state.db.get_worker_node("node_test").unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        (status, serde_json::from_slice(&body).unwrap(), saved)
+    }
+
+    #[tokio::test]
+    async fn testing_an_unreachable_worker_answers_that_it_is_offline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let (status, body, saved) = test_worker_at(format!("http://{addr}")).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let view: WorkerNodeView = serde_json::from_value(body).unwrap();
+        assert_eq!(view.status, WorkerNodeStatus::Offline);
+        assert!(view
+            .last_error
+            .is_some_and(|e| e.starts_with("Failed to reach worker")));
+        assert_eq!(saved.status, WorkerNodeStatus::Offline);
+    }
+
+    #[tokio::test]
+    async fn testing_a_worker_that_rejects_the_probe_still_fails() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let rejecting = Router::new().route(
+            "/worker/probe",
+            get(|| async { (StatusCode::UNAUTHORIZED, "bad token") }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, rejecting).await });
+
+        let (status, body, _) = test_worker_at(format!("http://{addr}")).await;
+        server.abort();
+
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(body["error"].as_str().unwrap().contains("bad token"));
+    }
 }

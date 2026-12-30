@@ -1,5 +1,5 @@
-use crate::app::AppState;
-use super::devices::pair_device;
+use crate::app::ServerState;
+use super::devices::{join_hub, pair_device};
 use axum::{
     extract::{Request, State},
     http::{header, HeaderName, HeaderValue, StatusCode},
@@ -42,6 +42,22 @@ pub(crate) fn resolve_web_dir() -> Option<PathBuf> {
         .find(|d| d.is_dir())
 }
 
+pub(crate) fn installed_client_dir(state: &ServerState) -> PathBuf {
+    state.data_dir.join("phone-app")
+}
+
+/// why: a client shipped with this Roger matches its version, so it wins over one another Mac sent.
+pub(crate) fn own_client_dir(state: &ServerState) -> Option<PathBuf> {
+    match &state.web_dir {
+        Some(dir) => dir.is_dir().then(|| dir.clone()),
+        None => resolve_web_dir(),
+    }
+}
+
+pub(crate) fn client_dir(state: &ServerState) -> Option<PathBuf> {
+    own_client_dir(state).or_else(|| Some(installed_client_dir(state)).filter(|dir| dir.is_dir()))
+}
+
 fn extension_content_type(path: &str) -> Option<&'static str> {
     match path.rsplit('.').next()? {
         "wasm" => Some("application/wasm"),
@@ -58,12 +74,8 @@ fn not_built() -> Response {
     (StatusCode::NOT_FOUND, "Roger web client not built").into_response()
 }
 
-async fn serve_web(State(state): State<AppState>, req: Request) -> Response {
-    let dir = match state.web_dir.clone() {
-        Some(dir) => dir.is_dir().then_some(dir),
-        None => resolve_web_dir(),
-    };
-    let Some(dir) = dir else {
+async fn serve_web(State(state): State<ServerState>, req: Request) -> Response {
+    let Some(dir) = client_dir(&state) else {
         return not_built();
     };
     let rest = req
@@ -139,10 +151,11 @@ async fn web_headers(req: Request, next: Next) -> Response {
     resp
 }
 
-pub fn router() -> Router<AppState> {
+pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/m", get(|| async { Redirect::permanent("/m/") }))
         .route("/m/pair", post(pair_device))
+        .route("/m/join", post(join_hub))
         .route("/m/", get(serve_web))
         .route("/m/{*rest}", get(serve_web))
         .layer(middleware::from_fn(web_headers))

@@ -2514,6 +2514,12 @@ export interface WorkerAgentCapability {
   available: boolean;
   version?: string | null;
   logged_in: boolean;
+  problem?: AgentProblem | null;
+}
+
+export interface AgentProblem {
+  kind: 'not_installed' | 'node_missing' | 'failed_to_run' | 'signed_out' | 'unknown';
+  detail: string;
 }
 
 export interface WorkerCapabilities {

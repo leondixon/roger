@@ -32,13 +32,13 @@ pub use modal::{discard_bar, guard_close, modal};
 pub use popover::{completions, menu, popover, preview_enter, tooltip_layer, MenuItem};
 pub use primitives::{
     badge, divider, heading, hstack, kbd_chip, label, mono_line, paragraph, perf_metric_chip,
-    spacer, status_dot, tone_colors, vstack, Tone,
+    spacer, split_wrapping_row, status_dot, tone_colors, vstack, wrapping_row, Tone,
 };
 pub use rich::markdown_view;
 pub use selection::{Selected, SelectionContext};
 pub use scroll::{
     pannable, quiet_scroll_area, quiet_virtual_list, scroll_area, scroll_axis, scroll_into_view,
-    scroll_into_view_smooth, scroll_scope, steady_scrollbar, stick_to_end, virtual_list,
+    scroll_into_view_smooth, scroll_memory, scroll_scope, steady_scrollbar, stick_to_end, virtual_list,
     virtual_list_around,
 };
 pub use surfaces::{card, orbit_banner, pill_surface, text_input};

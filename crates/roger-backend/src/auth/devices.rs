@@ -35,7 +35,7 @@ struct Inner {
     last_seen: Mutex<HashMap<String, Instant>>,
     sockets: Mutex<HashMap<String, broadcast::Sender<()>>>,
     ttl: Duration,
-    public_url: Option<String>,
+    public_url: Mutex<Option<String>>,
     extra_origins: Vec<String>,
 }
 
@@ -54,6 +54,11 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn normalize_origin(raw: &str) -> String {
     raw.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn tidy_url(raw: &str) -> Option<String> {
+    let url = raw.trim().trim_end_matches('/');
+    (!url.is_empty()).then(|| url.to_string())
 }
 
 fn origin_of_url(url: &str) -> Option<String> {
@@ -114,15 +119,17 @@ impl DeviceService {
             last_seen: Mutex::default(),
             sockets: Mutex::default(),
             ttl,
-            public_url: public_url
-                .map(|u| u.trim().trim_end_matches('/').to_string())
-                .filter(|u| !u.is_empty()),
+            public_url: Mutex::new(public_url.as_deref().and_then(tidy_url)),
             extra_origins: extra_origins.iter().map(|o| normalize_origin(o)).collect(),
         }))
     }
 
     pub fn install_url(&self) -> Option<String> {
-        self.0.public_url.as_ref().map(|u| format!("{u}/m/"))
+        locked(&self.0.public_url).as_ref().map(|u| format!("{u}/m/"))
+    }
+
+    pub fn set_public_url(&self, url: &str) {
+        *locked(&self.0.public_url) = tidy_url(url);
     }
 
     pub fn issue_code(&self) -> (String, i64) {
@@ -210,9 +217,7 @@ impl DeviceService {
         if self.0.extra_origins.contains(&origin) {
             return true;
         }
-        if self
-            .0
-            .public_url
+        if locked(&self.0.public_url)
             .as_deref()
             .and_then(origin_of_url)
             .is_some_and(|p| p == origin)
@@ -251,6 +256,9 @@ pub(crate) fn device_route_allowed(method: &Method, path: &str) -> bool {
     if under(path, "/api/devices") {
         return *method == Method::GET && path == "/api/devices/me";
     }
+    if under(path, "/api/hub/devices") {
+        return false;
+    }
     if under(path, "/api/hub") {
         return *method == Method::GET;
     }
@@ -269,6 +277,10 @@ pub(crate) fn device_route_allowed(method: &Method, path: &str) -> bool {
         path,
         "/api/integrations/test" | "/api/integrations/browser/install"
     )
+}
+
+pub(crate) fn member_route_denied(path: &str) -> bool {
+    under(path, "/api/sync/hub") || under(path, "/api/hub/transfer")
 }
 
 pub(crate) fn device_needs_origin(method: &Method, path: &str) -> bool {

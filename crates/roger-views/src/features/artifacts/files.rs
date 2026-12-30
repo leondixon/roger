@@ -5,7 +5,10 @@ use roger_core::{
     Border, DocumentsAction, Edges, FileCopy, FilesAction, FontWeight, IconKind, MdEvent,
     NativeAction, Role, UiAction, WebAuth, WebContent,
 };
-use roger_kit::{badge, label, rich::MarkdownView, scroll_area, ButtonVariant, Tone};
+use roger_kit::{
+    badge, label, rich::MarkdownView, scroll_area, split_wrapping_row, wrapping_row, ButtonVariant,
+    Tone,
+};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     chat_file_path, task_image_path, ChatCommand, FileViewerContent, OrchTask, ReviewCommand,
@@ -143,6 +146,7 @@ fn bar() -> Element {
     Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .w_full()
+            .min_w(0.0)
             .shrink(0.0)
             .padding(Edges::new(12.0, 16.0, 12.0, 20.0))
             .gap(12.0)
@@ -155,7 +159,9 @@ fn path_line(ctx: &RenderCtx<'_>, path: &str) -> Element {
     bar().child(
         roger_kit::mono_line(path, tokens.size_xs, tokens.text_muted)
             .with_test_id("file-path")
-            .with_tooltip(path),
+            .with_tooltip(path)
+            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
+            .ellipsis(),
     )
 }
 
@@ -407,25 +413,36 @@ fn open_externally(ctx: &RenderCtx<'_>, file: &FileViewerContent, text: &str) ->
 fn page(ctx: &RenderCtx<'_>, file: &FileViewerContent, html: &str) -> Element {
     let tokens = ctx.tokens;
     let reloads = ctx.state.features.files.reloads;
-    let notice = bar()
-        .child(text_line(
-            "Interactive HTML preview · isolated sandbox",
-            tokens.size_xs,
-            tokens.text_muted,
-        ))
-        .child(roger_kit::spacer())
+    let mut notice = split_wrapping_row(6.0)
         .child(
-            small_button(
-                ctx,
-                "file-reload",
-                "Reload",
-                ButtonVariant::Ghost,
-                Some(IconKind::Refresh),
-                FilesAction::ReloadPreview.into(),
+            text_line(
+                "Interactive HTML preview · isolated sandbox",
+                tokens.size_xs,
+                tokens.text_muted,
             )
-            .with_tooltip("Reload HTML preview"),
+            .ellipsis(),
         )
-        .child(open_externally(ctx, file, "External").with_tooltip("Open in system browser"));
+        .child(
+            wrapping_row(6.0)
+                .child(
+                    small_button(
+                        ctx,
+                        "file-reload",
+                        "Reload",
+                        ButtonVariant::Ghost,
+                        Some(IconKind::Refresh),
+                        FilesAction::ReloadPreview.into(),
+                    )
+                    .with_tooltip("Reload HTML preview"),
+                )
+                .child(
+                    open_externally(ctx, file, "External").with_tooltip("Open in system browser"),
+                ),
+        );
+    notice.style = notice
+        .style
+        .shrink(0.0)
+        .padding(Edges::new(12.0, 16.0, 12.0, 20.0));
     let mut parts = fill().child(notice);
     if file.truncated {
         let notice = "Preview truncated to the first section of the file.";
@@ -521,7 +538,7 @@ fn binary(ctx: &RenderCtx<'_>, file: &FileViewerContent, reason: &str) -> Elemen
         filename: Some(file.name.clone()),
     };
     let reveal = NativeAction::RevealInFinder(file.resolved_path.clone());
-    let actions = roger_kit::hstack(8.0)
+    let actions = wrapping_row(8.0)
         .child(open_externally(ctx, file, "Open in default app"))
         .child(small_button(
             ctx,
@@ -543,13 +560,23 @@ fn binary(ctx: &RenderCtx<'_>, file: &FileViewerContent, reason: &str) -> Elemen
         .with_test_id("file-binary")
         .with_label(file.name.clone())
         .with_value(reason)
-        .with_style(LayoutStyle::column().w(460.0).shrink(0.0).gap(10.0))
-        .child(label(
-            file.name.clone(),
-            tokens.size_base,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
+        .with_style(
+            LayoutStyle::column()
+                .w(460.0)
+                .max_w_full()
+                .min_w(0.0)
+                .shrink(0.0)
+                .gap(10.0),
+        )
+        .child(
+            label(
+                file.name.clone(),
+                tokens.size_base,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            )
+            .ellipsis(),
+        )
         .child(wrapped(reason, tokens.size_sm, tokens.text_muted));
     for (name, value) in facts {
         let mut name = text_line(name, tokens.size_xs, tokens.text_muted);

@@ -2,7 +2,7 @@ use super::widgets::{column, fill, row, Field, View};
 use super::{run, Section};
 use roger_core::{FontWeight, IconKind, SettingsAction};
 use roger_kit::{completions, ButtonVariant, MenuItem, Tone};
-use roger_layout::{Element, LayoutStyle, Placement, Side};
+use roger_layout::{Align, Element, LayoutStyle, Placement, Side};
 use roger_protocol::{AgentStatusView, SettingsCommand, UpsertAgentReq};
 use roger_state::features::settings::field;
 
@@ -136,7 +136,14 @@ fn card(view: &View<'_>, agent: &AgentStatusView) -> Element {
     }
     let header = view.card_header_titled(
         IconKind::Bot,
-        view.text_lh(&agent.name, 13.5, FontWeight::SemiBold, 1.45, tokens.text_strong),
+        view.text_lh(
+            &agent.name,
+            13.5,
+            FontWeight::SemiBold,
+            1.45,
+            tokens.text_strong,
+        )
+        .ellipsis(),
         vec![view.outline_pill_badge(id.clone(), true), availability],
         actions,
     );
@@ -166,6 +173,14 @@ fn card(view: &View<'_>, agent: &AgentStatusView) -> Element {
     }
     card.child(
         row(6.0)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .min_w(0.0)
+                    .shrink(0.0),
+            )
             .child(view.outline_pill_badge(agent.transport.clone(), true))
             .child(fill(0.0).child(view.mono_primary(&line))),
     )
@@ -187,7 +202,7 @@ fn add_form(view: &View<'_>) -> Element {
         .card("settings-agents-add")
         .child(view.card_header_desc(IconKind::Plus, entry.label, entry.description, Vec::new()));
     if let Some(error) = &draft.agent_error {
-        card = card.child(view.error(error));
+        card = card.child(view.form_error("agent", error));
     }
     card.children(model_suggestions(view))
         .child(
@@ -197,12 +212,15 @@ fn add_form(view: &View<'_>) -> Element {
                 .child(input(field::AGENT_NAME, "Display name", "e.g. Codex ACP"))
                 .child(view.form_row(
                     "Transport",
-                    view.text_lh(
-                        "ACP (JSON-RPC stdio)",
-                        12.5,
-                        FontWeight::Regular,
-                        1.45,
-                        view.tokens.text_primary,
+                    fill(0.0).child(
+                        view.text_lh(
+                            "ACP (JSON-RPC stdio)",
+                            12.5,
+                            FontWeight::Regular,
+                            1.45,
+                            view.tokens.text_primary,
+                        )
+                        .ellipsis(),
                     ),
                 ))
                 .child(input(

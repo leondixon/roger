@@ -16,7 +16,7 @@ pub use hub::{
 pub(crate) use models::picked;
 pub use models::{fallback_key, ProviderModel};
 pub use recorder::command_name;
-pub use replies::status_label;
+pub use replies::{catch_up_summary, status_label, worker_status_line};
 pub use transfer::{
     TransferPhase, TransferView, ACTION_TRANSFER_CANCEL, ACTION_TRANSFER_CHECK,
     ACTION_TRANSFER_CONFIRM, ACTION_TRANSFER_DEMO_NEXT, ACTION_TRANSFER_DISMISS,
@@ -34,6 +34,7 @@ use roger_core::{
     ShellAction, UiAction,
 };
 use roger_protocol::{
+    PairingCodeResponse, PhoneApp,
     AgentUpdateOutcome, AgentUpdatesStatusResponse, AntigravityUsageResponse, DiscoveredMcpServer,
     ExternalIntegrationsStatus, IntegrationCheck, IntegrationsModelsResponse,
     IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot, OrchRoutingFeedback,
@@ -80,11 +81,19 @@ pub struct SettingsState {
     pub worker_sync_results: Vec<WorkerSyncOutcome>,
     pub worker_github_tokens: Vec<WorkerGithubTokenView>,
     pub hub: HubState,
+    pub phone_app: Option<PhoneApp>,
+    pub mac_pairing: Option<PairingCodeResponse>,
     pub transfer: TransferView,
     pub draft: SettingsDraft,
     checking_update: bool,
     refreshing_models: bool,
     refreshing_external: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FormError {
+    Invalid(String),
+    Failed(String),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -94,15 +103,15 @@ pub struct SettingsDraft {
     pub recording: Option<RecordTarget>,
     pub record_error: Option<String>,
     pub new_shortcut: Option<NewShortcut>,
-    pub agent_error: Option<String>,
+    pub agent_error: Option<FormError>,
     pub mcp: McpForm,
     pub card_pending: bool,
-    pub card_error: Option<String>,
+    pub card_error: Option<FormError>,
     pub profile: FallbackProfile,
     pub naming_preset: bool,
     pub selected_preset: Option<String>,
     pub pair_without_sync: bool,
-    pub pair_error: Option<String>,
+    pub pair_error: Option<FormError>,
     pub github_token_error: Option<String>,
     pub revealed: Vec<String>,
     saving_credentials: bool,
@@ -121,7 +130,7 @@ pub struct McpForm {
     pub json: bool,
     pub editing: Option<String>,
     pub transport: String,
-    pub error: Option<String>,
+    pub error: Option<FormError>,
 }
 
 impl AppState {
@@ -388,6 +397,7 @@ impl AppState {
             SettingsSection::Workers => {
                 self.enqueue(WorkerCommand::List {});
                 self.enqueue(WorkerCommand::ListGithubTokens {});
+                self.load_hub_devices();
             }
             SettingsSection::Integrations => {
                 self.enqueue(SettingsCommand::ExternalStatus {});

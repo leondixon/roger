@@ -5,8 +5,11 @@ use roger_core::{
     AnchorTo, Border, FontWeight, IconKind, InspectorTab, NativeAction, Role, RunToTestAction,
     UiAction, UiCommand,
 };
-use roger_kit::{label, menu, spacer, text_field, ButtonVariant, FieldProps, MenuItem, Tone};
-use roger_layout::{Align, Element, LayoutStyle, Placement};
+use roger_kit::{
+    label, menu, split_wrapping_row, text_field, wrapping_row, ButtonVariant, FieldProps, MenuItem,
+    Tone,
+};
+use roger_layout::{Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{ResolvedRunTarget, TaskTestRun};
 use roger_state::features::run_to_test::run_command_field;
 use roger_state::logic::threads::task_run_helpers::{
@@ -129,19 +132,19 @@ impl Card<'_, '_> {
         let confirm = UiAction::from(RunToTestAction::Confirm(task_id.clone()));
         let cancel = UiAction::from(RunToTestAction::Cancel(task_id.clone()));
 
-        let mut head = line()
-            .child(label(
-                run_target_confirm_heading(target.source),
-                11.0,
-                FontWeight::SemiBold,
-                tokens.text_secondary,
-            ))
-            .child(label(
-                &target.label,
-                12.5,
-                FontWeight::SemiBold,
-                tokens.text_strong,
-            ));
+        let mut head = split_wrapping_row(8.0).child(
+            wrapping_row(6.0)
+                .child(label(
+                    run_target_confirm_heading(target.source),
+                    11.0,
+                    FontWeight::SemiBold,
+                    tokens.text_secondary,
+                ))
+                .child(
+                    label(&target.label, 12.5, FontWeight::SemiBold, tokens.text_strong).ellipsis(),
+                ),
+        );
+        head.style.flex_shrink = 0.0;
         if let Some(cwd) = target.cwd_rel.as_deref().filter(|cwd| !cwd.is_empty()) {
             head = head.child(
                 folder_pill(ctx, "card-run-cwd", cwd, cwd)
@@ -168,21 +171,22 @@ impl Card<'_, '_> {
             .with_radius(8.0)
             .child(input);
 
-        let mut foot = line().with_style(
-            LayoutStyle::row()
-                .w_full()
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        );
+        let mut foot = split_wrapping_row(8.0);
+        foot.style.flex_shrink = 0.0;
+        let mut has_left = false;
         if target.trusted {
-            foot = foot.child(label(
-                "Trusted repo command",
-                11.0,
-                FontWeight::Regular,
-                tokens.text_muted,
-            ));
+            has_left = true;
+            foot = foot.child(
+                label(
+                    "Trusted repo command",
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                )
+                .ellipsis(),
+            );
         } else if self.task.project_id.is_some() {
+            has_left = true;
             let toggle = UiAction::from(RunToTestAction::ToggleRemember(task_id.clone()));
             let icon = remember.then_some(IconKind::Check);
             let text = "Save to repo settings (one-click next time)";
@@ -190,6 +194,9 @@ impl Card<'_, '_> {
                 .button("card-run-remember", text, ButtonVariant::Ghost, icon, toggle)
                 .with_checked(Some(remember));
             foot = foot.child(disabled(save, starting));
+        }
+        if !has_left {
+            foot.style.justify_content = Justify::End;
         }
         let dismiss = self.button(
             "card-run-cancel",
@@ -205,10 +212,11 @@ impl Card<'_, '_> {
             Some(IconKind::Play),
             confirm,
         );
-        foot = foot
-            .child(spacer())
-            .child(disabled(dismiss, starting))
-            .child(disabled(now, starting || command.trim().is_empty()));
+        foot = foot.child(
+            wrapping_row(8.0)
+                .child(disabled(dismiss, starting))
+                .child(disabled(now, starting || command.trim().is_empty())),
+        );
 
         let mut panel = section()
             .with_test_id("card-run-confirm")
@@ -274,17 +282,11 @@ impl Card<'_, '_> {
             || "Starting test run".to_string(),
             |run| format!("{} ({})", run.command, run.cwd),
         );
-        let mut row = line()
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .gap(8.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            )
+        let mut left = wrapping_row(6.0)
             .child(status_pill(ctx, "card-run-status", &status))
             .child(
                 label(name, 12.0, FontWeight::Medium, tokens.text_primary)
+                    .ellipsis()
                     .with_test_id("card-run-name")
                     .with_tooltip(title),
             );
@@ -293,7 +295,7 @@ impl Card<'_, '_> {
             detected.and_then(|raw| Some((safe_run_http_url(raw)?, format_run_url_label(raw)?)))
         {
             let open = UiAction::Native(NativeAction::OpenExternal(url.to_string()));
-            row = row.child(
+            left = left.child(
                 self.button(
                     "card-run-url",
                     text,
@@ -304,13 +306,13 @@ impl Card<'_, '_> {
                 .with_tooltip(format!("Open {url}")),
             );
         }
-        row = row.child(spacer());
+        let mut right = wrapping_row(6.0);
         if run.is_some() {
             let logs = UiAction::OpenInspector {
                 task_id: self.id(),
                 tab: InspectorTab::Run,
             };
-            row = row.child(
+            right = right.child(
                 self.button(
                     "card-run-logs",
                     "Logs",
@@ -322,7 +324,7 @@ impl Card<'_, '_> {
             );
         }
         if !starting {
-            row = row.child(
+            right = right.child(
                 self.button(
                     "card-run-restart",
                     "Restart",
@@ -335,7 +337,7 @@ impl Card<'_, '_> {
         }
         match run {
             Some(run) if run.status == "running" => {
-                row = row.child(
+                right = right.child(
                     self.button(
                         "card-run-stop",
                         "Stop",
@@ -347,7 +349,7 @@ impl Card<'_, '_> {
                 );
             }
             Some(_) if !starting => {
-                row = row.child(icon_button(
+                right = right.child(icon_button(
                     ctx,
                     "card-run-dismiss",
                     "Dismiss run status",
@@ -357,6 +359,8 @@ impl Card<'_, '_> {
             }
             _ => {}
         }
+        let mut row = split_wrapping_row(8.0).child(left).child(right);
+        row.style.flex_shrink = 0.0;
         section()
             .with_test_id("card-run-strip")
             .child(row)

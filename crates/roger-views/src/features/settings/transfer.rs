@@ -92,7 +92,7 @@ fn offer(view: &View<'_>) -> Element {
     };
     let mut offer = block("hub-transfer-offer").child(view.setting_custom(
         "Always-on hub",
-        "Move your threads, settings and workers to a Mac that stays on.",
+        "Move your threads, settings and workers to a machine that stays on.",
         button,
         true,
     ));
@@ -107,7 +107,7 @@ fn offer(view: &View<'_>) -> Element {
             .collect();
         offer = offer.child(wrapping_row(8.0).child(view.segmented_xs(
             "hub-transfer-pick",
-            "Mac to become the hub",
+            "Machine to become the hub",
             options,
             &target.id.as_str(),
         )));
@@ -115,7 +115,7 @@ fn offer(view: &View<'_>) -> Element {
     match phase {
         TransferPhase::Checking { .. } => offer.child(line(
             "hub-transfer-checking",
-            "Checking both Macs. This can take up to a minute.",
+            "Checking both machines. This can take up to a minute.",
             tokens.text_secondary,
         )),
         TransferPhase::Checked(report) if !report.passed() => offer.child(failures(view, report)),
@@ -147,7 +147,9 @@ fn retry(view: &View<'_>) -> Element {
 
 fn marked(view: &View<'_>, icon: IconKind, tone: Tone, title: &str, detail: &[&str]) -> Element {
     let tokens = view.tokens;
-    let mut text = fill(2.0).child(label(title, 12.5, FontWeight::Medium, tokens.text_primary));
+    let mut text = fill(2.0).child(
+        label(title, 12.5, FontWeight::Medium, tokens.text_primary).ellipsis(),
+    );
     for part in detail {
         text = text.child(paragraph(*part, 11.5, tokens.text_secondary, 1.4));
     }
@@ -157,19 +159,38 @@ fn marked(view: &View<'_>, icon: IconKind, tone: Tone, title: &str, detail: &[&s
                 .w_full()
                 .gap(8.0)
                 .align(Align::Start)
+                .min_w(0.0)
                 .shrink(0.0),
         )
         .child(Element::icon(icon, tone_fg(tone, tokens), 14.0))
         .child(text)
 }
 
+fn warnings(tokens: &roger_core::ResolvedTokens, report: &TransferReport) -> Vec<Element> {
+    report
+        .warnings
+        .iter()
+        .enumerate()
+        .map(|(index, warning)| {
+            line(
+                &format!("hub-transfer-warning-{index}"),
+                warning,
+                tokens.warning,
+            )
+        })
+        .collect()
+}
+
 fn failures(view: &View<'_>, report: &TransferReport) -> Element {
-    let mut list = block("hub-transfer-failures").child(label(
-        format!("{} can't become the hub yet", report.target),
-        12.5,
-        FontWeight::SemiBold,
-        view.tokens.text_strong,
-    ));
+    let mut list = block("hub-transfer-failures").child(
+        label(
+            format!("{} can't become the hub yet", report.target),
+            12.5,
+            FontWeight::SemiBold,
+            view.tokens.text_strong,
+        )
+        .ellipsis(),
+    );
     for (index, check) in report.checks.iter().enumerate().filter(|(_, c)| !c.ok) {
         let fix = check.fix.as_deref().map(|fix| format!("Fix: {fix}"));
         let detail: Vec<&str> = [Some(check.detail.as_str()), fix.as_deref()]
@@ -183,7 +204,8 @@ fn failures(view: &View<'_>, report: &TransferReport) -> Element {
                 .with_label(spoken),
         );
     }
-    list.child(line(
+    list.children(warnings(view.tokens, report))
+    .child(line(
         "hub-transfer-unchanged",
         "Nothing was changed.",
         view.tokens.text_secondary,
@@ -212,7 +234,7 @@ fn headline(status: &TransferStatus) -> (Tone, String) {
         TransferState::WaitingToUndo => (
             Tone::Warning,
             format!(
-                "Waiting for {target} to undo the transfer. Workers stay off on this Mac until then. To stop its hub by hand, run `/Applications/Roger.app/Contents/MacOS/roger-backend hub uninstall` on it; the undo finishes once this Mac reaches it."
+                "Waiting for {target} to undo the transfer. Workers stay off on this computer until then. To stop its hub by hand, run `roger-backend hub uninstall` on it; the undo finishes once this computer reaches it."
             ),
         ),
         TransferState::Done => (Tone::Success, format!("{target} is the hub now.")),
@@ -269,7 +291,7 @@ fn progress(view: &View<'_>, status: &TransferStatus) -> Element {
     }
     let save_error = view.state.features.settings.transfer.save_error.as_deref();
     if let Some(error) = save_error {
-        let message = format!("Couldn't save the new hub on this Mac: {error}");
+        let message = format!("Couldn't save the new hub on this computer: {error}");
         card = card.child(
             view.error(&message)
                 .with_test_id("hub-transfer-save-error")
@@ -342,7 +364,7 @@ fn confirm_card(ctx: &RenderCtx<'_>, report: Option<&TransferReport>) -> Element
     let tokens = ctx.tokens;
     let card = Element::column(Role::Dialog)
         .with_label("Transfer the hub")
-        .with_style(LayoutStyle::column().w(460.0).p(20.0).gap(10.0))
+        .with_style(LayoutStyle::column().w(460.0).max_w_full().p(20.0).gap(10.0))
         .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(12.0);
@@ -350,18 +372,21 @@ fn confirm_card(ctx: &RenderCtx<'_>, report: Option<&TransferReport>) -> Element
         return card;
     };
     let target = &report.target;
-    let mut card = card.child(label(
-        format!("Transfer the hub to {target}?"),
-        15.0,
-        FontWeight::SemiBold,
-        tokens.text_strong,
-    ));
+    let mut card = card.child(
+        label(
+            format!("Transfer the hub to {target}?"),
+            15.0,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        )
+        .ellipsis(),
+    );
     let happens = [
         "Autopilot and new threads pause.".to_string(),
-        "Both Macs are backed up.".to_string(),
+        "Both machines are backed up.".to_string(),
         format!("The database, settings and keys are copied to {target}."),
         format!("Workers move to {target}."),
-        "This Mac becomes a member.".to_string(),
+        "This computer becomes a member.".to_string(),
         format!("Unfinished threads on workers are handed to {target}."),
         "Phones pair again, at a new address on port 8443.".to_string(),
     ];
@@ -372,13 +397,7 @@ fn confirm_card(ctx: &RenderCtx<'_>, report: Option<&TransferReport>) -> Element
                 .with_label(text.clone()),
         );
     }
-    for (index, warning) in report.warnings.iter().enumerate() {
-        card = card.child(
-            paragraph(warning, 12.0, tokens.warning, 1.45)
-                .with_test_id(format!("hub-transfer-warning-{index}"))
-                .with_label(warning.clone()),
-        );
-    }
+    card = card.children(warnings(tokens, report));
     let footer = |id: &str, text: &str, variant, action: &str| {
         button(
             id,
@@ -393,7 +412,14 @@ fn confirm_card(ctx: &RenderCtx<'_>, report: Option<&TransferReport>) -> Element
     };
     card.child(
         Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().gap(8.0).justify(Justify::End))
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(8.0)
+                    .justify(Justify::End)
+                    .wrapping()
+                    .min_w(0.0),
+            )
             .child(footer(
                 "hub-transfer-cancel",
                 "Cancel",
@@ -550,7 +576,7 @@ mod tests {
             (TransferState::RollingBack, "Undoing the transfer…", true),
             (
                 TransferState::WaitingToUndo,
-                "Waiting for Mac mini to undo the transfer. Workers stay off on this Mac until then. To stop its hub by hand, run `/Applications/Roger.app/Contents/MacOS/roger-backend hub uninstall` on it; the undo finishes once this Mac reaches it.",
+                "Waiting for Mac mini to undo the transfer. Workers stay off on this computer until then. To stop its hub by hand, run `roger-backend hub uninstall` on it; the undo finishes once this computer reaches it.",
                 true,
             ),
             (TransferState::RolledBack, "Your old setup is back.", false),

@@ -6,9 +6,8 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 ## Owning Crates & Paths
 
-- `crates/roger-backend/src/mcp/` — `mod.rs`, `registry.rs`, `secrets.rs`, `oauth.rs`, `relay.rs`, `client.rs`, `sign_in.rs`
-- `crates/roger-backend/src/mcp/server/` — `mod.rs`, `protocol.rs`, `orchestrator.rs`, `integrations.rs`
-- `crates/roger-backend/src/mcp/setup/` — `mod.rs`, `routes.rs`, `tool.rs`, `flow.rs`, `background.rs`, `catalog.rs`, `guard.rs`, `command_line.rs`, `backend.rs`, `types.rs`
+- `crates/roger-mcp/src/` — `registry.rs`, `secrets.rs`, `client.rs`, `oauth.rs`, `sign_in.rs`, `vault/`, `server/protocol.rs`, `setup/types.rs`
+- `crates/roger-backend/src/mcp/` — `relay.rs`, `server/{mod,orchestrator,integrations}.rs` (request handlers), `setup/{mod,routes,tool,flow,background,catalog,guard,command_line,backend}.rs`
 - `crates/roger-integrations/src/` — `lib.rs`, `approval_gate.rs`, `external.rs`, `slack.rs`, `path_env.rs` *(re-exported as `crate::integrations` in `roger-backend`; REST routes mounted by `crates/roger-backend/src/http/integrations.rs`)*
 - **Persisted state**: `<data_dir>/{mcp_servers.json, mcp_secrets.json (0o600), mcp_setups.json (0o600), trusted_workspaces.json}`, macOS Keychain (`service = "Roger MCP secrets"`, `account = <canonical data_dir>`), SQLite `approval_requests` & `screenshots` tables
 
@@ -16,7 +15,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 | Sub-Domain | Responsibility |
 |---|---|
-| [**Built-in MCP Servers**](built-in-mcp-servers/domain.md) | Stateless Streamable HTTP JSON-RPC 2.0 (`POST` only; `GET`/`DELETE` -> `405 Allow: POST`) on `/mcp/orchestrator` (`?role=orchestrator` 23 tools, `?role=task-worker` 12 tools) and `/mcp/integrations` (8 tools); protocol negotiation `2025-11-25`..`2024-11-05` (default `2025-03-26`); enforces role auth and away-Mac forwarding via `sync::away_tool` |
+| [**Built-in MCP Servers**](built-in-mcp-servers/domain.md) | Stateless Streamable HTTP JSON-RPC 2.0 (`POST` only; `GET`/`DELETE` -> `405 Allow: POST`) on `/mcp/orchestrator` (`?role=orchestrator` 23 tools, `?role=task-worker` 13 tools) and `/mcp/integrations` (8 tools); protocol negotiation `2025-11-25`..`2024-11-05` (default `2025-03-26`); enforces role auth and away-Mac forwarding via `sync::away_tool` |
 | [**External MCP Registry & Secret Relay**](external-mcp-registry-secret-relay/domain.md) | Persists external servers & workspace `.mcp.json` trust (30s/256-entry cache); implements `McpServerProvider` for ACP injection; seals secrets in AES-256-GCM (`ring::aead`, AAD = secret name) with Keychain master key; runs OAuth 2.1 PKCE (`S256`) + RFC 9728/DCR (`/oauth/mcp/callback`, 10m pending TTL, 60s refresh window); relays `/mcp/external/{id}` injecting credentials; probes stdio/HTTP tools (`client.rs`, 90s/30s timeouts) and workspace Claude OAuth elicitations (`sign_in.rs`, 11m probe TTL) |
 | [**MCP Setup Cards**](mcp-setup-cards/domain.md) | Guided add/edit/remove setup cards (no secrets ever persisted or broadcast on cards); searches local Claude/Antigravity configs + `registry.modelcontextprotocol.io`; validates HTTPS/shell-free commands and rejects key-like strings (`guard`, `command_line`); enforces `UiOnly` on `/api/mcp/setups*` and verbatim user-message address check on `mcp_setup_open`; promotes draft OAuth grants and auto-opens re-auth cards on server grant expiry |
 | [**Approval Gate**](approval-gate/domain.md) | Pauses mutating external actions (`linear.comment`, `linear.update`, `slack.post`) and `slack.dm_access` for human approve (with optional payload edit) or reject; unbounded wait via `oneshot`; sync `CancelOnDrop` rejects dropped/aborted callers; Turbo refusal hook short-circuits unattended threads |
@@ -36,8 +35,8 @@ UI (/api/ws approval:respond | POST /api/approvals/{id}/respond) ──► Appro
 ```
 
 - **Built-in MCP tool surfaces**:
-  - `roger-orchestrator` (`?role=orchestrator`, requires `is_orchestrator_session`, 23 tools): `mcp_setup_open`, `projects_list`, `models_{get,update,preset_manage}`, `task_{spawn,spawn_subthreads,group,promote_worktree,list,get,send,decide,publish_decision,publish_artifact,diff,read_file,stop,cancel,block,unblock}`, `status_get`, `worker_pair_open`.
-  - `roger-task-worker` (`?role=task-worker`, requires `otask_*` or orchestrator session, 12 tools): `task_{run_writers,spawn_subthreads,get_subthread,get_source,send_subthread,request_decision,publish_artifact,complete,loop_retry,block}`, `status_get`, `worker_pair_open`.
+  - `roger-orchestrator` (`?role=orchestrator`, requires `is_orchestrator_session`, 24 tools): `mcp_setup_open`, `projects_list`, `models_{get,update,preset_manage}`, `task_{spawn,spawn_subthreads,group,promote_worktree,list,get,send,decide,publish_decision,publish_artifact,diff,read_file,stop,cancel,block,unblock}`, `status_get`, `worker_pair_open`, `phone_app_open`.
+  - `roger-task-worker` (`?role=task-worker`, requires `otask_*` or orchestrator session, 13 tools): `task_{run_writers,spawn_subthreads,get_subthread,get_source,send_subthread,request_decision,publish_artifact,complete,loop_retry,block}`, `status_get`, `worker_pair_open`, `phone_app_open`.
   - `roger-integrations` (`/mcp/integrations`, 9 tools): `linear_{list,get,comment,update}`, `slack_{channels,history,post}`, `browser_capture`, `workspace_repo_card` (only opens a confirm card; side chats allow it by exact tool name).
 - **ACP injection & relay isolation**: `McpRegistry` implements `roger_runtime::acp_transport::McpServerProvider` and appends `mcp::server::acp_entries_for_chat`. Agents only receive local `Bearer clks_*` URLs; `/mcp/external/{id}` (`POST`/`GET`/`DELETE`, 25 MB cap, `AgentSession` only) enforces `relay_target` access rules, blocks repo-scoped servers from orchestrator chat, requires `is_secure_url` (HTTPS/loopback) for secrets/OAuth, retries `401` once with forced OAuth refresh, and converts auth failures to JSON-RPC `-32001` (`SIGN_IN_NEEDED_CODE`) + `report_sign_in_needed` so agents never initiate their own OAuth flow.
 - **HTTP route surfaces**:
@@ -47,7 +46,8 @@ UI (/api/ws approval:respond | POST /api/approvals/{id}/respond) ──► Appro
 - **Approval Gate & Slack DM gate**: `ApprovalGate::request_approval` checks `refuses_outside_actions` (Turbo auto-refusal), persists `approval_requests` (`pending`), emits `CoreEvent::ApprovalRequested`, and awaits a `oneshot`. `slack.rs` serializes per-chat `slack.dm_access` prompts under `dm_locks` and caches approvals in SQLite (`has_approved_approval`). After `slack_post` succeeds, `mcp/server/integrations.rs` invokes `orchestrator::slack_threads::record_sent`.
 - **Enforced boundaries (`scripts/lint-boundaries.py`)**:
   - Crate layer: `roger-integrations` -> `{roger-protocol, roger-backend-models, roger-workspace, roger-db}` only (no `roger-runtime`, `roger-sync`, or `roger-backend`; publishes via `CoreEventPublisher`).
-  - Backend module layer: `integrations` -> `{models, events, ticket_prefix, db, workspace, llm, runtime, auth}`; `mcp` adds `integrations`. Tracked legacy exceptions (`KNOWN_EXCEPTIONS`, must not grow): `mcp -> coordination` (21), `mcp -> app` (9), `mcp -> sync` (1).
+  - `roger-mcp` sits below `roger-worker` and `roger-coordination`, and never uses `roger-backend`. Tracked legacy exception: `mcp -> sync` (1) in `roger-backend`.
+- **Key store:** the server asks for the macOS Keychain with `secrets::use_system_key()`; without that call the key is a file in the data folder, so tests never touch the Keychain.
 
 ### Links
 

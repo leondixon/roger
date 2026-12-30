@@ -3,7 +3,10 @@ use super::BackendClient;
 #[cfg(not(target_arch = "wasm32"))]
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 #[cfg(not(target_arch = "wasm32"))]
-use roger_protocol::{SyncHubConfig, TransferAsk, TransferOverview, TransferReport, TransferStatus};
+use roger_protocol::{
+    JoinSyncHubRequest, JoinSyncHubResponse, SyncHubConfig, TransferAsk, TransferOverview,
+    TransferReport, TransferStatus,
+};
 use roger_protocol::{HubInfo, SyncStatus};
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -88,6 +91,21 @@ impl BackendClient {
         };
         let request = client.put(self.endpoint("/api/sync/hub")).json(config);
         send_sync_request(request).await
+    }
+
+    pub async fn join_sync_hub(
+        &self,
+        request: &JoinSyncHubRequest,
+    ) -> Result<JoinSyncHubResponse, String> {
+        if self.read_only {
+            return Err("Roger is read-only.".to_string());
+        }
+        let builder = self.transfer_request(
+            reqwest::Method::POST,
+            "/api/sync/hub/join",
+            TRANSFER_TIMEOUT,
+        )?;
+        read_json(send_transfer(builder.json(request)).await?).await
     }
 
     pub async fn delete_sync_hub(&self) -> SyncApiOutcome {

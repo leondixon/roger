@@ -4,7 +4,7 @@ use roger_core::{
     Border, CardsAction, Color, CursorKind, Ease, Edges, FontKind, FontWeight, IconKind,
     ResolvedTokens, Role, TextAlign, TextStyle, ThemeMode, Wave,
 };
-use roger_kit::{label, spacer};
+use roger_kit::{label, split_wrapping_row, wrapping_row};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_state::features::cards::catch_up::{
     card_supports_catch_up, CardCatchUpEntry, CatchUpNeedTone,
@@ -126,37 +126,28 @@ fn build_strip(
     let updated_since = entry.is_some_and(|e| e.updated_since);
     let loading = entry.is_none_or(|e| e.loading || e.content.is_none());
 
-    let mut header = Element::row(Role::Region)
-        .with_normal_tracking()
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .align(Align::Center)
-                .gap(7.0)
-                .shrink(0.0),
+    let mut left = wrapping_row(6.0).child(
+        Element::text(
+            "Catch up",
+            head_text_style(FontKind::Sans, FontWeight::SemiBold, tokens.text_secondary),
         )
-        .child(
-            Element::text(
-                "Catch up",
-                head_text_style(FontKind::Sans, FontWeight::SemiBold, tokens.text_secondary),
-            )
-            .with_letter_spacing_em(0.02),
-        );
+        .with_letter_spacing_em(0.02),
+    );
 
     if let Some(last_seen_text) = last_seen {
-        header = header.child(meta_sep(tokens)).child(
+        left = left.child(meta_sep(tokens)).child(
             Element::text(
                 last_seen_text,
                 head_text_style(FontKind::Sans, FontWeight::Regular, tokens.text_muted),
             )
+            .ellipsis()
             .with_test_id("catch-up-last-seen"),
         );
     }
 
-    header = header.child(spacer());
-
+    let mut right = wrapping_row(6.0);
     if updated_since {
-        header = header
+        right = right
             .child(
                 Element::text(
                     "Updated since",
@@ -166,8 +157,13 @@ fn build_strip(
             )
             .child(refresh_button(ctx, &card.task_id));
     }
+    right = right.child(close_button(ctx, &card.task_id));
 
-    header = header.child(close_button(ctx, &card.task_id));
+    let mut header = split_wrapping_row(8.0)
+        .with_normal_tracking()
+        .child(left)
+        .child(right);
+    header.style.flex_shrink = 0.0;
 
     let body = if loading {
         skeleton_body(ctx)

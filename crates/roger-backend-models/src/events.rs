@@ -26,6 +26,14 @@ pub enum CoreEvent {
         skills: Vec<SkillInfo>,
     },
     ClaudeUsageUpdated(AntigravityUsageResponse),
+    TerminalOutput {
+        id: String,
+        data_b64: String,
+    },
+    TerminalExit {
+        id: String,
+        exit_code: Option<i32>,
+    },
 }
 
 pub trait CoreEventPublisher: Send + Sync {

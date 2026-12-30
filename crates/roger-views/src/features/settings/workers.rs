@@ -6,18 +6,22 @@ use roger_core::{
     Border, CardsAction, Edges, FontKind, FontWeight, IconKind, NativeAction, Role, Secrecy,
     SettingsAction, TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{button, divider, label, paragraph, text_field, ButtonVariant, FieldProps, Tone};
+use roger_kit::{
+    button, divider, label, paragraph, split_wrapping_row, text_field, ButtonVariant, FieldProps,
+    Tone,
+};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    LoadStage, NodeRoutingMode, OrchTaskStatus, OriginSync, PatchWorkerReq, SetWorkerProjectsRootReq, SyncState,
+    AgentProblemKind, CatchUpState, LoadStage, NodeRoutingMode, OrchTaskStatus, OriginSync, PatchWorkerReq,
+    SetWorkerProjectsRootReq, SyncState,
     TerminalTarget, UpsertWorkerGithubTokenReq, WorkerCapabilities, WorkerCommand,
     WorkerGithubTokenStatus, WorkerGithubTokenView, WorkerHubBuildInfo, WorkerMismatchKind,
     WorkerNodeStatus,
     WorkerNodeView, WorkerPairReq, WorkerTelemetry, WorkerUpdateState,
 };
 use roger_state::features::settings::{
-    field, status_label, HubBusy, HubStatus, HubStatusTone, HUB_ACTION_CONNECT,
-    HUB_ACTION_DISCONNECT, HUB_ACTION_TEST,
+    catch_up_summary, field, worker_status_line, HubBusy, HubStatus, HubStatusTone,
+    HUB_ACTION_CONNECT, HUB_ACTION_DISCONNECT, HUB_ACTION_TEST,
 };
 
 use roger_state::AppState;
@@ -312,15 +316,8 @@ fn github_token_row(view: &View<'_>, token: &WorkerGithubTokenView) -> Element {
             (Tone::Neutral, "Unchecked")
         }
     };
-    let mut header = row(8.0)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .gap(8.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .child(label(owner, 12.5, FontWeight::SemiBold, tokens.text_strong))
+    let mut left = wrapping_row(8.0)
+        .child(label(owner, 12.5, FontWeight::SemiBold, tokens.text_strong).ellipsis())
         .child(
             view.status_badge(badge_tone, badge_text)
                 .with_test_id(format!("worker-github-token-status-{owner}")),
@@ -331,13 +328,14 @@ fn github_token_row(view: &View<'_>, token: &WorkerGithubTokenView) -> Element {
         .map(format_expiry)
         .filter(|s| !s.is_empty())
     {
-        header = header.child(
+        left = left.child(
             label(
                 format!("Expires {exp}"),
                 11.5,
                 FontWeight::Regular,
                 tokens.text_muted,
             )
+            .ellipsis()
             .with_test_id(format!("worker-github-token-expiry-{owner}")),
         );
     }
@@ -372,7 +370,10 @@ fn github_token_row(view: &View<'_>, token: &WorkerGithubTokenView) -> Element {
             text: owner.clone(),
         },
     );
-    header = header.child(fill(0.0)).child(replace_btn).child(remove_btn);
+    let mut header = split_wrapping_row(8.0)
+        .child(left)
+        .child(wrapping_row(6.0).child(replace_btn).child(remove_btn));
+    header.style.flex_shrink = 0.0;
 
     let mut block = column(6.0)
         .with_test_id(format!("worker-github-token-row-{owner}"))
@@ -499,32 +500,72 @@ fn github_tokens(view: &View<'_>) -> Element {
             false,
         )
     };
-    let add_row = row(6.0)
-        .with_test_id("workers-github-token-add-row")
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .child(
-            row(0.0)
-                .with_style(LayoutStyle::row().w(150.0).shrink(0.0))
-                .child(view.field(Field::new(
-                    field::GITHUB_TOKEN_OWNER,
-                    "Owner",
-                    "Owner (optional)",
-                ))),
-        )
-        .child(view.field(token_field))
-        .child(view.surface_icon_button(
-            "reveal-worker-github-token",
-            &format!("{verb} GitHub token"),
-            if shown { IconKind::EyeOff } else { IconKind::Eye },
-            SettingsAction::ToggleReveal(field::GITHUB_TOKEN_VALUE.to_string()),
-        ))
-        .child(save_btn);
+    let reveal_btn = view.surface_icon_button(
+        "reveal-worker-github-token",
+        &format!("{verb} GitHub token"),
+        if shown { IconKind::EyeOff } else { IconKind::Eye },
+        SettingsAction::ToggleReveal(field::GITHUB_TOKEN_VALUE.to_string()),
+    );
+    let owner_input = view.field(Field::new(
+        field::GITHUB_TOKEN_OWNER,
+        "Owner",
+        "Owner (optional)",
+    ));
+    let add_row = if view.ctx.is_compact() {
+        column(6.0)
+            .with_test_id("workers-github-token-add-row")
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .gap(6.0)
+                    .min_w(0.0)
+                    .shrink(0.0),
+            )
+            .child(
+                row(0.0)
+                    .with_style(LayoutStyle::row().w_full().min_w(0.0).shrink(0.0))
+                    .child(owner_input),
+            )
+            .child(
+                row(6.0)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .gap(6.0)
+                            .align(Align::Center)
+                            .min_w(0.0)
+                            .shrink(0.0),
+                    )
+                    .child(view.field(token_field))
+                    .child(reveal_btn)
+                    .child(save_btn),
+            )
+    } else {
+        row(6.0)
+            .with_test_id("workers-github-token-add-row")
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .min_w(0.0)
+                    .shrink(0.0),
+            )
+            .child(
+                row(0.0)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w(150.0)
+                            .min_w(0.0)
+                            .max_w_full()
+                            .shrink(0.0),
+                    )
+                    .child(owner_input),
+            )
+            .child(view.field(token_field))
+            .child(reveal_btn)
+            .child(save_btn)
+    };
 
     card.child(add_row)
 }
@@ -560,6 +601,7 @@ fn projects_folders(view: &View<'_>) -> Element {
                         .w_full()
                         .gap(6.0)
                         .align(Align::Center)
+                        .min_w(0.0)
                         .shrink(0.0),
                 )
                 .child(view.field(
@@ -669,9 +711,12 @@ fn projects_folders(view: &View<'_>) -> Element {
                             .w_full()
                             .gap(8.0)
                             .align(Align::Center)
+                            .min_w(0.0)
                             .shrink(0.0),
                     )
-                    .child(label(&w.name, 12.5, FontWeight::SemiBold, tokens.text_strong))
+                    .child(
+                        label(&w.name, 12.5, FontWeight::SemiBold, tokens.text_strong).ellipsis(),
+                    )
                     .child(
                         label(
                             cloned_label.clone(),
@@ -679,6 +724,7 @@ fn projects_folders(view: &View<'_>) -> Element {
                             FontWeight::Regular,
                             tokens.text_muted,
                         )
+                        .with_style(LayoutStyle::default().shrink(0.0))
                         .with_test_id(format!("worker-projects-repos-count-{id}"))
                         .with_label(cloned_label),
                     ),
@@ -690,6 +736,7 @@ fn projects_folders(view: &View<'_>) -> Element {
                             .w_full()
                             .gap(6.0)
                             .align(Align::Center)
+                            .min_w(0.0)
                             .shrink(0.0),
                     )
                     .child(input_el)
@@ -817,7 +864,7 @@ fn hub(view: &View<'_>) -> Element {
     let token_placeholder = if hub.has_saved_token {
         "Saved in Keychain"
     } else {
-        "Paste hub token"
+        "Hub token or pairing code"
     };
     let token_control = row(6.0)
         .with_style(
@@ -957,15 +1004,17 @@ fn hub(view: &View<'_>) -> Element {
         )
     };
 
-    let actions = row(8.0)
+    let actions = wrapping_row(6.0)
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .gap(8.0)
+                .gap(6.0)
                 .align(Align::Center)
+                .justify(Justify::End)
+                .wrapping()
+                .min_w(0.0)
                 .shrink(0.0),
         )
-        .child(fill(0.0))
         .child(test_btn)
         .child(connect_btn)
         .child(disconnect_btn);
@@ -1021,14 +1070,39 @@ fn hub(view: &View<'_>) -> Element {
             );
         }
     }
-    card.child(actions).children(super::transfer::section(view))
+    let local_no_project_work = state
+        .settings
+        .as_ref()
+        .is_some_and(|s| s.local_no_project_work);
+    let local_no_project_work_label = "Machine actions only (no project work)";
+    let local_no_project_work_action: UiAction = SettingsAction::Patch(serde_json::json!({
+        "local_no_project_work": !local_no_project_work
+    }))
+    .into();
+    let local_no_project_work_switch = view.switch_small(
+        "hub-local-no-project-work",
+        local_no_project_work_label,
+        local_no_project_work,
+        local_no_project_work_action,
+    );
+    card.child(actions)
+        .child(divider(tokens))
+        .child(view.setting_custom(
+            local_no_project_work_label,
+            "Allows terminals, machine actions, and hub coordination on this machine while keeping project threads on workers. A new hub with less than 15 GB of memory starts with this on.",
+            local_no_project_work_switch,
+            true,
+        ))
+        .children(super::phone::section(view))
+        .children(super::devices::section(view))
+        .children(super::transfer::section(view))
 }
 
 fn pair(view: &View<'_>) -> Element {
     let draft = &view.state.features.settings.draft;
     let mut card = heading(view, "workers-pair", IconKind::Plus, Vec::new());
     if let Some(error) = &draft.pair_error {
-        card = card.child(view.error(error));
+        card = card.child(view.form_error("worker-pair", error));
     }
     let input = |id, name, placeholder| {
         view.form_row(
@@ -1144,7 +1218,7 @@ fn install(view: &View<'_>) -> Element {
                 line_height: 1.55,
                 color: tokens.text_primary,
                 align: TextAlign::Left,
-                wrap: false,
+                wrap: true,
             },
         ));
     heading(view, "workers-install", IconKind::Terminal, vec![copy]).child(code_box)
@@ -1189,18 +1263,23 @@ fn metric(view: &View<'_>, name: &str, value: String) -> Element {
                 .gap(5.0)
                 .padding(Edges::xy(8.0, 3.0))
                 .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
                 .shrink(0.0),
         )
         .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_sm)
         .child(label(name, 11.5, FontWeight::Medium, tokens.text_muted))
-        .child(label(
-            value,
-            11.5,
-            FontWeight::SemiBold,
-            tokens.text_primary,
-        ))
+        .child(
+            label(
+                value,
+                11.5,
+                FontWeight::SemiBold,
+                tokens.text_primary,
+            )
+            .ellipsis(),
+        )
 }
 
 fn compare_line(view: &View<'_>, who: &str, descriptor: &str) -> Element {
@@ -1319,6 +1398,7 @@ fn update_error_banner(view: &View<'_>, worker: &WorkerNodeView, allow_retry: bo
                 .padding(Edges::xy(10.0, 8.0))
                 .gap(8.0)
                 .align(Align::Start)
+                .min_w(0.0)
                 .shrink(0.0),
         )
         .with_background(tone_soft_bg(Tone::Danger, tokens))
@@ -1404,7 +1484,7 @@ fn busy_update_card(ctx: &RenderCtx<'_>, worker: Option<&WorkerNodeView>) -> Ele
     let tokens = ctx.tokens;
     let card = Element::column(Role::Dialog)
         .with_label("Worker is busy")
-        .with_style(LayoutStyle::column().w(420.0).p(20.0).gap(12.0))
+        .with_style(LayoutStyle::column().w(420.0).max_w_full().p(20.0).gap(12.0))
         .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(12.0);
@@ -1435,19 +1515,30 @@ fn busy_update_card(ctx: &RenderCtx<'_>, worker: Option<&WorkerNodeView>) -> Ele
         force,
     };
     let mut card = card
-        .child(label(
-            format!("{} is busy", worker.name),
-            15.0,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
+        .child(
+            label(
+                format!("{} is busy", worker.name),
+                15.0,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            )
+            .ellipsis(),
+        )
         .child(paragraph(&summary, 12.0, tokens.text_secondary, 1.4));
     for title in threads {
         card = card.child(paragraph(title, 12.0, tokens.text_primary, 1.4));
     }
     card.child(
-        Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().gap(8.0).justify(Justify::End))
+        wrapping_row(8.0)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(8.0)
+                    .align(Align::Center)
+                    .justify(Justify::End)
+                    .wrapping()
+                    .min_w(0.0),
+            )
             .child(footer_button(
                 "worker-busy-cancel",
                 "Cancel",
@@ -1485,21 +1576,33 @@ fn update_state_banner(view: &View<'_>, worker: &WorkerNodeView) -> Option<Eleme
         .map(|b| format!(" (target build {})", short_hash(b, 8)))
         .unwrap_or_default();
     let (tone, text) = match worker.update_status.state {
-        WorkerUpdateState::Idle if !is_offline(worker) => match worker.mismatch {
-            Some(WorkerMismatchKind::WorkerNewer) => (
-                Tone::Warning,
-                "Worker is running a newer Roger build than this hub. Auto-update is paused to avoid downgrading; click Match Hub Build to replace it.".to_string(),
-            ),
-            Some(WorkerMismatchKind::DifferentProfile) => (
-                Tone::Warning,
-                "Worker is running a different build profile at the same commit. Auto-update is paused; click Match Hub Build to replace it.".to_string(),
-            ),
-            Some(WorkerMismatchKind::DifferentBuild) => (
-                Tone::Warning,
-                "Worker is running a different Roger build with ambiguous provenance. Auto-update is paused; click Match Hub Build to replace it.".to_string(),
-            ),
-            _ => return None,
-        },
+        WorkerUpdateState::Idle if !is_offline(worker) => {
+            if let Some(note) = worker
+                .update_status
+                .error
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                (Tone::Warning, note.to_string())
+            } else {
+                match worker.mismatch {
+                    Some(WorkerMismatchKind::WorkerNewer) => (
+                        Tone::Warning,
+                        "Worker is running a newer Roger build than this hub. Auto-update is paused to avoid downgrading; click Match Hub Build to replace it.".to_string(),
+                    ),
+                    Some(WorkerMismatchKind::DifferentProfile) => (
+                        Tone::Warning,
+                        "Worker is running a different build profile at the same commit. Auto-update is paused; click Match Hub Build to replace it.".to_string(),
+                    ),
+                    Some(WorkerMismatchKind::DifferentBuild) => (
+                        Tone::Warning,
+                        "Worker is running a different Roger build with ambiguous provenance. Auto-update is paused; click Match Hub Build to replace it.".to_string(),
+                    ),
+                    _ => return None,
+                }
+            }
+        }
         WorkerUpdateState::WaitingForIdle => (
             Tone::Warning,
             format!(
@@ -1594,16 +1697,10 @@ fn manual_update_guidance(view: &View<'_>, worker: &WorkerNodeView) -> Option<El
         UiAction::Native(NativeAction::CopyText(MANUAL_UPDATE_COMMAND.to_string())),
     );
 
-    let header_row = row(8.0)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .gap(8.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .child(fill(0.0).child(label(headline, 12.0, FontWeight::SemiBold, tokens.warning)))
+    let mut header_row = split_wrapping_row(8.0)
+        .child(label(headline, 12.0, FontWeight::SemiBold, tokens.warning).ellipsis())
         .child(copy_btn);
+    header_row.style.flex_shrink = 0.0;
 
     let mut body = fill(4.0)
         .child(header_row)
@@ -1645,6 +1742,7 @@ fn manual_update_guidance(view: &View<'_>, worker: &WorkerNodeView) -> Option<El
                     .padding(Edges::xy(10.0, 8.0))
                     .gap(8.0)
                     .align(Align::Start)
+                    .min_w(0.0)
                     .shrink(0.0),
             )
             .with_background(tone_soft_bg(Tone::Warning, tokens))
@@ -1661,17 +1759,39 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     let tone = match worker.status {
         WorkerNodeStatus::Online => Tone::Success,
         WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => Tone::Warning,
-        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => Tone::Danger,
+        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => Tone::Muted,
     };
-    let (sync_label, sync_tone) = if worker.config_in_sync {
-        ("In sync", Tone::Success)
+    let catch_up = worker.catch_up.as_ref();
+    let catch_up_state = catch_up.map(|c| c.state);
+    let catching_up = catch_up_state == Some(CatchUpState::CatchingUp) && !is_offline(worker);
+    let catch_up_failed = catch_up_state == Some(CatchUpState::Failed);
+    let mut badges = vec![view
+        .status_badge(tone, worker_status_line(worker, view.state.now_ms))
+        .with_test_id(format!("worker-status-{id}"))];
+    if catching_up {
+        badges.push(
+            view.status_badge(Tone::Neutral, "Catching up")
+                .with_test_id(format!("worker-catching-up-{id}")),
+        );
+    }
+    let sync_badge = if worker.config_in_sync {
+        Some((Tone::Success, "In sync"))
+    } else if catching_up || is_offline(worker) {
+        None
+    } else if catch_up_failed {
+        Some((Tone::Warning, "Out of date"))
     } else {
-        ("Out of date", Tone::Warning)
+        Some((Tone::Neutral, "Out of date"))
     };
-    let mut badges = vec![
-        view.status_badge(tone, status_label(worker.status)),
-        view.status_badge(sync_tone, sync_label),
-    ];
+    if let Some((sync_tone, sync_label)) = sync_badge {
+        badges.push(view.status_badge(sync_tone, sync_label));
+    }
+    if worker.no_project_work {
+        badges.push(
+            view.status_badge(Tone::Neutral, "Machine actions only")
+                .with_test_id(format!("worker-no-project-work-badge-{id}")),
+        );
+    }
     if let Some(load) = worker.telemetry.load.as_ref() {
         let stage_badge = match load.stage {
             LoadStage::Open => Some((Tone::Success, "Open")),
@@ -1927,15 +2047,12 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         ));
     }
 
-    let title = wrapping_row(7.0)
-        .child(label(
-            &worker.name,
-            13.5,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
-        .children(badges);
-    let header = view.card_header_titled(IconKind::Server, title, Vec::new(), remove);
+    let header = view.card_header_titled(
+        IconKind::Server,
+        label(&worker.name, 13.5, FontWeight::SemiBold, tokens.text_strong).ellipsis(),
+        badges,
+        remove,
+    );
     let mut card = view
         .card(&format!("worker-{id}"))
         .with_label(worker.name.clone())
@@ -1969,12 +2086,36 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
                 .with_test_id(format!("worker-origin-error-{id}")),
         );
     }
+    if let Some(catch_up) = catch_up {
+        if catch_up.state == CatchUpState::Failed {
+            let problem = catch_up
+                .problem
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .unwrap_or("Catching up failed.");
+            card = card.child(
+                view.banner_simple(Tone::Warning, problem, None)
+                    .with_test_id(format!("worker-catch-up-failed-{id}")),
+            );
+        } else if catch_up.state == CatchUpState::Done && !is_offline(worker) {
+            if let Some(summary) = catch_up_summary(catch_up) {
+                card = card.child(
+                    paragraph(&summary, 11.5, tokens.text_secondary, 1.4)
+                        .with_test_id(format!("worker-catch-up-{id}"))
+                        .with_label(summary.clone()),
+                );
+            }
+        }
+    }
     if worker.update_status.state != WorkerUpdateState::Restarting {
         if let Some(error) = worker.last_error.as_deref().filter(|e| !e.is_empty()) {
-            card = card.child(
+            let shown = if is_offline(worker) {
+                paragraph(error, 11.5, tokens.text_muted, 1.4).with_label(error.to_string())
+            } else {
                 view.error(error)
-                    .with_test_id(format!("worker-last-error-{id}")),
-            );
+            };
+            card = card.child(shown.with_test_id(format!("worker-last-error-{id}")));
         }
     }
     if let Some(compare) = build_comparison(view, worker) {
@@ -1988,14 +2129,20 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     if let Some(guidance) = manual_update_guidance(view, worker) {
         card = card.child(guidance);
     }
-    let mut address = row(8.0).child(view.mono(&worker.tailscale_url));
+    let mut address = wrapping_row(8.0).child(
+        view.mono(&worker.tailscale_url)
+            .with_style(LayoutStyle::default().min_w(0.0).max_w_full()),
+    );
     if let Some(hostname) = worker.capabilities.hostname.as_deref() {
-        address = address.child(label(
-            hostname,
-            11.5,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+        address = address.child(
+            label(
+                hostname,
+                11.5,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .ellipsis(),
+        );
     }
     card = card.child(address);
     if let Some(hardware) = format_hardware_summary(&worker.capabilities) {
@@ -2003,13 +2150,21 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             row(6.0)
                 .with_test_id(format!("worker-hardware-{id}"))
                 .with_label(hardware.clone())
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .shrink(0.0),
+                )
                 .child(Element::icon(IconKind::Cpu, tokens.text_muted, 12.0))
-                .child(label(
+                .child(fill(0.0).child(paragraph(
                     hardware,
                     11.5,
-                    FontWeight::Regular,
                     tokens.text_secondary,
-                )),
+                    1.4,
+                ))),
         );
     }
 
@@ -2035,7 +2190,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         Some(limit) => format!("{}/{limit}", telemetry.active_slots),
         None => format!("{} · Auto", telemetry.active_slots),
     };
-    let mut metrics = row(6.0)
+    let mut metrics = wrapping_row(6.0)
         .child(
             metric(view, "Running", running_value)
                 .with_test_id(format!("worker-metric-running-{id}")),
@@ -2069,32 +2224,66 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
 
     if !worker.capabilities.agents.is_empty() {
         let pills = worker.capabilities.agents.iter().map(|agent| {
-            let (tone, text, title) = match (agent.available, agent.logged_in) {
-                (true, true) => {
-                    let version = agent.version.as_deref().map(|v| format!(" ({v})"));
-                    let ready = format!("{} ready{}", agent.id, version.unwrap_or_default());
-                    (Tone::Success, agent.id.clone(), ready)
-                }
-                (true, false) => (
+            let (tone, text, title) = if let Some(problem) = &agent.problem {
+                let short = match problem.kind {
+                    AgentProblemKind::NotInstalled => "not installed",
+                    AgentProblemKind::NodeMissing => "Node missing",
+                    AgentProblemKind::FailedToRun => "failed to run",
+                    AgentProblemKind::SignedOut => "sign in",
+                    AgentProblemKind::Unknown => "unavailable",
+                };
+                (
                     Tone::Warning,
-                    format!("{} · sign in", agent.id),
-                    format!("{} installed, sign-in required", agent.id),
-                ),
-                (false, _) => (
-                    Tone::Muted,
-                    agent.id.clone(),
-                    format!("{} unavailable", agent.id),
-                ),
+                    format!("{} · {short}", agent.id),
+                    format!("{} {}", agent.id, problem.kind.reason()),
+                )
+            } else {
+                match (agent.available, agent.logged_in) {
+                    (true, true) => {
+                        let version = agent.version.as_deref().map(|v| format!(" ({v})"));
+                        let ready = format!("{} ready{}", agent.id, version.unwrap_or_default());
+                        (Tone::Success, agent.id.clone(), ready)
+                    }
+                    (true, false) => (
+                        Tone::Warning,
+                        format!("{} · sign in", agent.id),
+                        format!("{} installed, sign-in required", agent.id),
+                    ),
+                    (false, _) => (
+                        Tone::Muted,
+                        agent.id.clone(),
+                        format!("{} unavailable, update the worker to see why", agent.id),
+                    ),
+                }
             };
             view.status_badge(tone, text)
                 .with_label(title.clone())
                 .with_tooltip(title)
         });
         card = card.child(
-            row(6.0)
+            wrapping_row(6.0)
                 .with_label(format!("Installed agents on {}", worker.name))
                 .children(pills),
         );
+        for agent in &worker.capabilities.agents {
+            let Some(problem) = &agent.problem else {
+                continue;
+            };
+            let mut line = format!(
+                "{} {}. {}",
+                agent.id,
+                problem.kind.reason(),
+                problem.kind.fix(&agent.id, &worker.name)
+            );
+            if problem.kind == AgentProblemKind::FailedToRun {
+                line = format!("{line} {}", problem.detail);
+            }
+            card = card.child(
+                paragraph(&line, 11.5, tokens.text_secondary, 1.4)
+                    .with_test_id(format!("worker-agent-problem-{id}-{}", agent.id))
+                    .with_label(line.clone()),
+            );
+        }
     }
 
     let slots_field = field::worker_max_slots(&id);
@@ -2121,6 +2310,29 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         true,
     );
 
+    let no_project_work_label = "Machine actions only (no project work)";
+    let no_project_work_update = WorkerCommand::Update {
+        id: id.clone(),
+        body: PatchWorkerReq {
+            no_project_work: Some(!worker.no_project_work),
+            ..Default::default()
+        },
+    };
+    let no_project_work_id = format!("worker-no-project-work-{id}");
+    let mut no_project_work_switch = view.switch_small(
+        &no_project_work_id,
+        no_project_work_label,
+        worker.no_project_work,
+        run(no_project_work_update),
+    );
+    if view.state.hub_transfer_locked() {
+        no_project_work_switch.action = None;
+        no_project_work_switch = no_project_work_switch
+            .with_disabled(true)
+            .with_focusable(false)
+            .with_effects(0.5, 0.0, 0.0);
+    }
+
     let auto_sync = "Keep up to date";
     let update = WorkerCommand::Update {
         id: id.clone(),
@@ -2141,6 +2353,13 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     }
     card.child(divider(tokens))
         .child(thread_limit_row)
+        .child(divider(tokens))
+        .child(view.setting_custom(
+            no_project_work_label,
+            "Allows terminals and machine actions on this worker without routing project threads here.",
+            no_project_work_switch,
+            true,
+        ))
         .child(divider(tokens))
         .child(view.setting_custom(
             auto_sync,
@@ -2314,6 +2533,31 @@ mod tests {
                 .any(|n| n.label.contains("Syncing is not available yet"));
             assert!(!has_old_text, "old placeholder text still rendered");
         }
+
+        let render = |state: &AppState| {
+            let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+            render_view(state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 0, &engine)
+        };
+        assert!(render(&state).ui_tree.find_by_test_id("hub-pair-phone").is_some());
+        state.apply_action(roger_core::UiAction::Custom("hub:pair-phone".into()));
+        state.apply_response(
+            &roger_protocol::HubCommand::OpenPhoneApp {}.into(),
+            roger_protocol::ApiResponse::Hub(roger_protocol::HubReply::OpenPhoneApp(Box::new(
+                roger_protocol::PhoneApp {
+                    hub_name: "mini".into(),
+                    url: "https://mini.ts.net:8443/m/".into(),
+                    code: "ABCD-EFGH".into(),
+                    expires_at: state.now_ms / 1_000 + 300,
+                },
+            ))),
+        );
+        let code = |state: &AppState| {
+            let frame = render(state);
+            frame.ui_tree.find_by_test_id("hub-phone-code").map(|n| n.label.clone())
+        };
+        assert_eq!(code(&state).as_deref(), Some("Pairing code ABCD-EFGH"));
+        state.now_ms += 301_000;
+        assert_eq!(code(&state), None);
 
         state.apply_hub_event(HubEvent::SyncUnsupported);
         let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
@@ -3090,5 +3334,82 @@ mod tests {
             .ui_tree
             .find_by_test_id("worker-projects-offline-offline-box")
             .is_some());
+    }
+
+    #[test]
+    fn no_project_work_badge_and_toggles_render_for_workers_and_hub() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.settings_open = true;
+        state.settings_section = SettingsSection::Workers;
+        state.settings = Some(AppSettings {
+            local_no_project_work: true,
+            ..Default::default()
+        });
+        state.workers = vec![
+            WorkerNodeView {
+                id: "pi".to_string(),
+                name: "Raspberry Pi".to_string(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                no_project_work: true,
+                ..Default::default()
+            },
+            WorkerNodeView {
+                id: "mini".to_string(),
+                name: "Mac Mini".to_string(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                no_project_work: false,
+                ..Default::default()
+            },
+        ];
+
+        let bundle = TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let frame = render_view(
+            &state,
+            &tokens,
+            Size::new(1280.0, 2000.0),
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+
+        let pi_badge = frame
+            .ui_tree
+            .find_by_test_id("worker-no-project-work-badge-pi")
+            .expect("pi no_project_work badge");
+        assert_eq!(pi_badge.label, "Machine actions only");
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("worker-no-project-work-badge-mini")
+            .is_none());
+
+        let pi_toggle = frame
+            .ui_tree
+            .find_by_test_id("worker-no-project-work-pi")
+            .expect("pi toggle");
+        assert_eq!(pi_toggle.label, "Machine actions only (no project work)");
+        assert_eq!(pi_toggle.checked, Some(true));
+        assert!(!pi_toggle.disabled);
+
+        let mini_toggle = frame
+            .ui_tree
+            .find_by_test_id("worker-no-project-work-mini")
+            .expect("mini toggle");
+        assert_eq!(mini_toggle.checked, Some(false));
+        assert!(!mini_toggle.disabled);
+
+        let hub_toggle = frame
+            .ui_tree
+            .find_by_test_id("hub-local-no-project-work")
+            .expect("hub local_no_project_work toggle");
+        assert_eq!(hub_toggle.label, "Machine actions only (no project work)");
+        assert_eq!(hub_toggle.checked, Some(true));
     }
 }

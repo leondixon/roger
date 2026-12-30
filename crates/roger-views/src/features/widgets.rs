@@ -108,6 +108,7 @@ pub fn banner(
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .shrink(0.0)
                 .gap(10.0)
                 .padding(Edges::xy(12.0, 10.0))
@@ -118,16 +119,7 @@ pub fn banner(
         .child(leading)
         .child(words);
     if !actions.is_empty() {
-        row = row.child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .gap(6.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .children(actions),
-        );
+        row = row.child(roger_kit::wrapping_row(6.0).children(actions));
     }
     row
 }
@@ -188,7 +180,19 @@ pub fn empty_state(
         column = column.child(text);
     }
     if !actions.is_empty() {
-        column = column.child(roger_kit::hstack(8.0).children(actions));
+        column = column.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .wrapping()
+                        .min_w(0.0)
+                        .max_w_full(),
+                )
+                .children(actions),
+        );
     }
     column
 }

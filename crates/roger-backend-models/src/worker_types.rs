@@ -1,5 +1,5 @@
 pub use roger_protocol::{
-    Admission, LoadCaps, LoadStage, WorkerHubBuildInfo, WorkerLoad, WorkerMismatchKind,
+    Admission, AgentProblem, AgentProblemKind, LoadCaps, LoadStage, WorkerHubBuildInfo, WorkerLoad, WorkerMismatchKind,
     WorkerUpdateState, WorkerUpdateStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,8 @@ pub struct WorkerAgentCapability {
     pub version: Option<String>,
     #[serde(default)]
     pub logged_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<AgentProblem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -143,6 +145,8 @@ pub struct WorkerNodeRecord {
     pub tailscale_url: String,
     pub token_secret_key: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub no_project_work: bool,
     pub auto_sync_configs: bool,
     pub routing_priority: i32,
     pub max_slots_override: Option<u32>,
@@ -161,6 +165,8 @@ pub struct WorkerNodeRecord {
 pub struct PatchWorkerReq {
     pub name: Option<String>,
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub no_project_work: Option<bool>,
     pub auto_sync_configs: Option<bool>,
     pub routing_priority: Option<i32>,
     pub max_slots_override: Option<Option<u32>>,

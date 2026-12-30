@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::{AppState, ServerState};
 use crate::http::err_resp;
 use crate::worker::github_tokens;
 use crate::workspace::gh::{gh_binary, looks_signed_out, stderr_or_stdout};
@@ -37,7 +37,7 @@ fn repos_cache() -> &'static Mutex<Option<CachedGithubRepos>> {
     GITHUB_REPOS_CACHE.get_or_init(|| Mutex::new(None))
 }
 
-pub(super) fn router() -> Router<AppState> {
+pub(super) fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/github/repos", get(list_github_repos))
         .route(
@@ -583,7 +583,8 @@ mod tests {
     use std::path::PathBuf;
     use tower::ServiceExt;
 
-    use crate::workspace::gh::ENV_LOCK;
+    use crate::test_app::ENV_LOCK;
+
 
     fn make_test_state() -> (AppState, PathBuf) {
         let dir = std::env::temp_dir().join(format!("roger-http-gh-{}", uuid::Uuid::new_v4()));

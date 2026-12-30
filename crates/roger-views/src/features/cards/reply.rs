@@ -9,7 +9,7 @@ use roger_core::{
     BlockBreak, Border, CardsAction, Color, CursorKind, DocumentsAction, Edges, FontWeight,
     IconKind, InspectorAction, MdEvent, PixelSpriteKind, Role, Selectable, UiAction,
 };
-use roger_kit::{divider, label, stick_to_end, ButtonVariant};
+use roger_kit::{divider, label, split_wrapping_row, stick_to_end, wrapping_row, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::StatusRefTone;
 use roger_state::features::cards::reply::{reply_draft_key, reply_field};
@@ -332,50 +332,49 @@ pub fn build_reply_card(
             catch_all: true,
         },
     );
-    let actions = row()
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(label(
-            "Select text to Quote · Reply in-card or spin up a thread",
-            11.0,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ))
-        .child(roger_kit::spacer())
+    let mut actions = split_wrapping_row(8.0)
         .child(
-            CardButton::new(
-                "reply-to-chat",
-                "Continue in Chat",
-                UiAction::from(CardsAction::ContinueReplyInChat(reply.id.clone())),
+            label(
+                "Select text to Quote · Reply in-card or spin up a thread",
+                11.0,
+                FontWeight::Regular,
+                tokens.text_muted,
             )
-            .variant(ButtonVariant::Ghost)
-            .icon(IconKind::MessageSquare)
-            .enabled(!busy && !opening)
-            .build(ctx),
+            .ellipsis(),
         )
         .child(
-            CardButton::new(
-                "reply-dismiss",
-                "Dismiss",
-                UiAction::DismissDeckCard(card.id.clone()),
-            )
-            .variant(ButtonVariant::Ghost)
-            .icon(IconKind::X)
-            .kbd("⌘2")
-            .enabled(!opening)
-            .build(ctx),
-        )
-        .child(
-            CardButton::new("reply-send", "Reply", send)
-                .variant(ButtonVariant::Primary)
-                .enabled(written && !busy && !opening && !uploading)
-                .build(ctx),
+            wrapping_row(8.0)
+                .child(
+                    CardButton::new(
+                        "reply-to-chat",
+                        "Continue in Chat",
+                        UiAction::from(CardsAction::ContinueReplyInChat(reply.id.clone())),
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .icon(IconKind::MessageSquare)
+                    .enabled(!busy && !opening)
+                    .build(ctx),
+                )
+                .child(
+                    CardButton::new(
+                        "reply-dismiss",
+                        "Dismiss",
+                        UiAction::DismissDeckCard(card.id.clone()),
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .icon(IconKind::X)
+                    .kbd("⌘2")
+                    .enabled(!opening)
+                    .build(ctx),
+                )
+                .child(
+                    CardButton::new("reply-send", "Reply", send)
+                        .variant(ButtonVariant::Primary)
+                        .enabled(written && !busy && !opening && !uploading)
+                        .build(ctx),
+                ),
         );
+    actions.style.flex_shrink = 0.0;
 
     let mut reply_head = head_with_controls(
         ctx,

@@ -2,9 +2,9 @@ use super::hub_side::welcome;
 use super::link::{Link, StartError};
 use super::wire::StartAsk;
 use super::{caller, files, refuse, SyncService};
-use crate::app::{AppState, AuthContext};
+use crate::app::{ServerState, AuthContext};
 use crate::coordination::orchestrator::spawn::{
-    spawn_orchestrator_task, SpawnTaskError, SpawnTaskOutcome, SpawnTaskRequest,
+    spawn_orchestrator_task, HubStart, SpawnTaskError, SpawnTaskRequest,
 };
 use crate::coordination::orchestrator::store;
 use axum::extract::State;
@@ -19,43 +19,47 @@ const ARRIVES_WITHIN: Duration = Duration::from_secs(10);
 
 impl SyncService {
     /// why: a thread stays on the Mac it starts on, so one made on the hub outlives this Mac sleeping.
-    /// `None` means the hub made nothing and the thread should start here.
     pub(crate) async fn start_on_hub(
         &self,
-        state: &AppState,
+        state: &ServerState,
         thread: SpawnTaskRequest,
-    ) -> Result<Option<SpawnTaskOutcome>, SpawnTaskError> {
-        if state.hub_identity.hub || !self.is_reachable() {
-            return Ok(None);
+    ) -> Result<HubStart, SpawnTaskError> {
+        let declined = |why: &str| Ok(HubStart::Declined(why.to_string()));
+        if state.hub_identity.hub {
+            return declined("This Roger is the hub.");
+        }
+        if !self.is_reachable() {
+            return declined("It can't be reached.");
         }
         let (Some(link), Ok(journal)) = (self.link(), self.journal()) else {
-            return Ok(None);
+            return declined("This Mac is not connected to a hub.");
         };
         let caller = caller(state, &journal).map_err(SpawnTaskError::Internal)?;
         let mut names = BTreeSet::new();
         let text = serde_json::to_string(&thread).map_err(|e| SpawnTaskError::Internal(e.to_string()))?;
         files::named_in(&text, &mut names);
         if let Err(e) = files::send(state, &link, names).await {
-            eprintln!("[sync] starting here, the hub did not take the files: {}", e.text());
-            return Ok(None);
+            eprintln!("[sync] the hub did not take the files: {}", e.text());
+            return declined(&format!("It did not take the files. {}", e.text()));
         }
         let ask = StartAsk {
             caller,
             id: format!("sstart_{}", Uuid::new_v4()),
             thread,
         };
-        let Some(mut outcome) = ask_hub(&link, &ask).await? else {
-            return Ok(None);
+        let mut outcome = match ask_hub(&link, &ask).await? {
+            HubStart::Started(outcome) => outcome,
+            HubStart::Declined(why) => return Ok(HubStart::Declined(why)),
         };
         if let Some(task) = self.arrived_from_hub(state, &outcome.task.id).await? {
             outcome.task = task;
         }
-        Ok(Some(outcome))
+        Ok(HubStart::Started(outcome))
     }
 
     async fn arrived_from_hub(
         &self,
-        state: &AppState,
+        state: &ServerState,
         task_id: &str,
     ) -> Result<Option<crate::coordination::orchestrator::types::OrchTask>, SpawnTaskError> {
         self.nudge();
@@ -70,29 +74,31 @@ impl SyncService {
     }
 }
 
-async fn ask_hub(link: &Link, ask: &StartAsk) -> Result<Option<SpawnTaskOutcome>, SpawnTaskError> {
+async fn ask_hub(link: &Link, ask: &StartAsk) -> Result<HubStart, SpawnTaskError> {
     let first = match link.start(ask).await {
-        Ok(outcome) => return Ok(Some(outcome)),
+        Ok(outcome) => return Ok(HubStart::Started(Box::new(outcome))),
         Err(StartError::NotStarted(why)) => {
-            eprintln!("[sync] starting here, the hub did not start the thread: {why}");
-            return Ok(None);
+            eprintln!("[sync] the hub did not start the thread: {why}");
+            return Ok(HubStart::Declined(why));
         }
         Err(StartError::Unknown(why)) => why,
     };
-    link.start(ask).await.map(Some).map_err(|_| {
-        SpawnTaskError::Conflict(format!(
+    match link.start(ask).await {
+        Ok(outcome) => Ok(HubStart::Started(Box::new(outcome))),
+        Err(_) => Err(SpawnTaskError::Conflict(format!(
             "The hub may have started this thread ({first}). Look for it before trying again."
-        ))
-    })
+        ))),
+    }
 }
 
 /// why: finished even if the caller goes away, so a repeated ask finds the thread.
 pub(super) async fn take(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
+    member: Option<Extension<crate::app::MemberDevice>>,
     Json(ask): Json<StartAsk>,
 ) -> Response {
-    if let Err(refused) = welcome(&state, &auth, &ask.caller) {
+    if let Err(refused) = welcome(&state, &auth, member.as_ref().map(|m| &m.0), &ask.caller) {
         return refused;
     }
     let work = tokio::spawn(async move {

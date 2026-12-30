@@ -1,8 +1,8 @@
-use super::widgets::{column, fill, row, BtnSize, Field, View};
+use super::widgets::{column, fill, row, wrapping_row, BtnSize, Field, View};
 use super::{run, Section};
 use roger_core::{FontWeight, IconKind, Secrecy, SettingsAction};
 use roger_kit::{label, ButtonVariant, Tone};
-use roger_layout::{Element, LayoutStyle};
+use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
     McpCommand, McpServerConfig, McpSignInServer, McpSignInStatus, PatchMcpServerReq,
     NO_REPO_PROJECT_ID,
@@ -161,7 +161,7 @@ fn sign_in(view: &View<'_>, entry: &McpSignInServer) -> Element {
     }
     let header = view.card_header_titled(
         IconKind::KeyRound,
-        label(server, 13.5, FontWeight::SemiBold, tokens.text_strong),
+        label(server, 13.5, FontWeight::SemiBold, tokens.text_strong).ellipsis(),
         vec![view.status_badge(tone, status)],
         actions,
     );
@@ -304,7 +304,7 @@ fn server_card(view: &View<'_>, server: &McpServerConfig) -> Element {
     }
     let header = view.card_header_titled(
         IconKind::Server,
-        label(name, 13.5, FontWeight::SemiBold, tokens.text_strong),
+        label(name, 13.5, FontWeight::SemiBold, tokens.text_strong).ellipsis(),
         badges,
         actions,
     );
@@ -324,6 +324,14 @@ fn server_card(view: &View<'_>, server: &McpServerConfig) -> Element {
     }
     card = card.child(
         row(8.0)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(8.0)
+                    .align(Align::Center)
+                    .min_w(0.0)
+                    .shrink(0.0),
+            )
             .child(view.pill_badge(server.transport.clone(), Tone::Neutral, true))
             .child(fill(0.0).child(view.mono(&endpoint(server)))),
     );
@@ -380,13 +388,21 @@ fn card_setup(view: &View<'_>) -> Element {
         ))
         .child(
             row(8.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .shrink(0.0),
+                )
                 .child(view.field(
                     Field::new(field::MCP_CARD, name, "Linear")
                         .submit(SettingsAction::SetUpWithCard),
                 ))
                 .child(button),
         )
-        .children(draft.card_error.as_deref().map(|error| view.error(error)))
+        .children(draft.card_error.as_ref().map(|error| view.form_error("mcp-card", error)))
 }
 
 fn form(view: &View<'_>) -> Element {
@@ -417,7 +433,7 @@ fn form(view: &View<'_>) -> Element {
         modes.into_iter().collect(),
     ));
     if let Some(error) = &form.error {
-        card = card.child(view.error(error));
+        card = card.child(view.form_error("mcp", error));
     }
     let submit = SettingsAction::SubmitMcp;
     let input = |id, name, placeholder| {
@@ -490,14 +506,24 @@ fn form(view: &View<'_>) -> Element {
                 (name, value, action.into())
             })
             .collect();
-        let mut cell = row(8.0).child(view.segmented_xs(
+        let mut cell = wrapping_row(8.0).child(view.segmented_xs(
             "mcp-transport",
             "Transport",
             transports,
             &transport,
         ));
         if transport == "sse" {
-            cell = cell.child(view.muted("Supported by Claude ACP (skipped on Antigravity ACP)"));
+            cell = cell.child(
+                fill(0.0)
+                    .with_style(
+                        LayoutStyle::column()
+                            .grow(1.0)
+                            .shrink(1.0)
+                            .min_w(0.0)
+                            .max_w_full(),
+                    )
+                    .child(view.muted("Supported by Claude ACP (skipped on Antigravity ACP)")),
+            );
         }
         grid = grid.child(view.form_row("Transport", cell));
         grid = if transport == "stdio" {
@@ -622,7 +648,8 @@ fn discovered(view: &View<'_>) -> Element {
                         13.5,
                         FontWeight::SemiBold,
                         view.tokens.text_strong,
-                    ),
+                    )
+                    .ellipsis(),
                     vec![
                         view.pill_badge(config.transport.clone(), Tone::Neutral, true),
                         view.pill_badge(item.source_label.clone(), Tone::Neutral, false),
@@ -678,7 +705,7 @@ fn trusted(view: &View<'_>) -> Element {
                 }
                 let header = view.card_header_titled(
                     IconKind::Server,
-                    label(name, 13.5, FontWeight::SemiBold, view.tokens.text_strong),
+                    label(name, 13.5, FontWeight::SemiBold, view.tokens.text_strong).ellipsis(),
                     vec![status],
                     vec![forget_btn],
                 );

@@ -6,7 +6,7 @@ use roger_core::{
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::approvals::{ApprovalRule, ApprovalScope};
-use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -904,6 +904,109 @@ fn offline_worker_hides_build_mismatch_toast_banner_and_badges() {
 }
 
 #[test]
+fn offline_catching_up_returned_and_failed_workers_read_differently() {
+    let mut state = seeded();
+    state.now_ms = 1_798_563_600_000;
+    let worker = |id: &str, status, catch_up: Option<WorkerCatchUp>| WorkerNodeView {
+        id: id.into(),
+        name: id.into(),
+        enabled: true,
+        status,
+        catch_up,
+        ..Default::default()
+    };
+    let mut offline = worker("shed-box", WorkerNodeStatus::Offline, None);
+    offline.last_seen_at = Some(roger_state::clock::iso(state.now_ms - 2 * 3_600_000));
+    state.workers = vec![
+        offline,
+        worker(
+            "studio",
+            WorkerNodeStatus::Online,
+            Some(WorkerCatchUp {
+                state: CatchUpState::CatchingUp,
+                ..Default::default()
+            }),
+        ),
+        worker(
+            "laptop",
+            WorkerNodeStatus::Online,
+            Some(WorkerCatchUp {
+                state: CatchUpState::Done,
+                away_secs: 7_300,
+                turns_received: 1,
+                config_updated: true,
+                ..Default::default()
+            }),
+        ),
+        worker(
+            "attic",
+            WorkerNodeStatus::Online,
+            Some(WorkerCatchUp {
+                state: CatchUpState::Failed,
+                problem: Some("The config could not be copied.".into()),
+                ..Default::default()
+            }),
+        ),
+    ];
+    open_at(&mut state, SettingsSection::Workers);
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 1500.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "worker-status-shed-box", "label_contains": "Offline · last seen 2 h ago" },
+            { "op": "assert_node", "test_id": "worker-catching-up-studio", "label_contains": "Catching up" },
+            { "op": "assert_node", "test_id": "worker-catch-up-laptop", "label_contains": "Back after 2 h · 1 turn received · config updated" },
+            { "op": "assert_node", "test_id": "worker-catch-up-failed-attic", "label_contains": "The config could not be copied." },
+        ]),
+    );
+    let tree = app.dump_tree().unwrap();
+    assert_eq!(tree.matches("badge \"Out of date\"").count(), 2, "{tree}");
+    let top = app
+        .render_frame()
+        .unwrap()
+        .ui_tree
+        .find_by_test_id("worker-shed-box")
+        .unwrap()
+        .bounds
+        .y;
+    run(
+        &mut app,
+        json!([{ "op": "scroll", "test_id": "settings-scroll-workers", "dy": top - 420.0 }]),
+    );
+    shots(&mut app, "workers-catch-up");
+}
+
+#[test]
+fn hub_transfer_preselects_the_machine_with_no_project_work() {
+    for (workers, expected) in [
+        (vec![("Mac mini", false), ("raspberry-pi", false), ("shed", true)], "shed"),
+        (vec![("Mac mini", false), ("raspberry-pi", false)], "raspberry-pi"),
+        (vec![("studio", false), ("Mac mini", false)], "Mac mini"),
+        (vec![("studio", false), ("laptop", false)], "studio"),
+    ] {
+        let mut state = seeded();
+        state.workers = workers
+            .into_iter()
+            .map(|(name, no_project_work)| WorkerNodeView {
+                id: name.into(),
+                name: name.into(),
+                no_project_work,
+                ..Default::default()
+            })
+            .collect();
+        open_at(&mut state, SettingsSection::Workers);
+        let mut app = harness(state);
+        app.set_viewport(Size::new(1280.0, 2400.0));
+        run(
+            &mut app,
+            json!([{ "op": "assert_node", "test_id": "hub-transfer", "label_contains": format!("Transfer hub to {expected}") }]),
+        );
+    }
+}
+
+#[test]
 fn worker_alert_minimizes_to_left_tray_and_reopens() {
     let mut state = seeded();
     state.workers = vec![WorkerNodeView {
@@ -1096,4 +1199,140 @@ fn worker_card_controls_stay_inside_the_card_at_the_narrowest_window() {
         }
         shots(&mut app, &format!("worker-card-narrow-{update:?}"));
     }
+}
+
+#[test]
+fn a_phone_is_paired_from_the_hub_settings() {
+    let mut state = live();
+    state.this_machine = HubInfo {
+        hub: true,
+        name: "Mac Mini".into(),
+        ..Default::default()
+    };
+    state.now_ms = 1_000_000;
+    let mut app = harness(state);
+    app.state_mut()
+        .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+
+    let UiAction::Custom(pair) = clicked(&mut app, "hub-pair-phone") else {
+        panic!("the button pairs a phone");
+    };
+    assert_eq!(pair, "hub:pair-phone");
+    let command: ApiCommand = HubCommand::OpenPhoneApp {}.into();
+    app.state_mut().apply_response(
+        &command,
+        ApiResponse::Hub(HubReply::OpenPhoneApp(Box::new(PhoneApp {
+            hub_name: "Mac Mini".into(),
+            url: "https://mini.tail1.ts.net:8443/m/".into(),
+            code: "ABCD-EFGH".into(),
+            expires_at: 1_300,
+        }))),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-phone-code", "label_contains": "ABCD-EFGH" },
+            { "op": "assert_node", "test_id": "hub-phone-hint", "label_contains": "for 5 more min" }
+        ]),
+    );
+    assert!(matches!(
+        clicked(&mut app, "hub-phone-copy-link"),
+        UiAction::Native(roger_core::NativeAction::CopyText(ref text)) if text == "https://mini.tail1.ts.net:8443/m/"
+    ));
+    shots(&mut app, "hub-phone");
+}
+
+fn hub_state() -> AppState {
+    let mut state = live();
+    state.this_machine = HubInfo {
+        hub: true,
+        name: "Mac Mini".into(),
+        ..Default::default()
+    };
+    state.now_ms = 1_000_000_000;
+    state
+}
+
+#[test]
+fn a_mac_is_revoked_from_the_device_list() {
+    let mut app = harness(hub_state());
+    app.state_mut()
+        .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+    let effects = app.state_mut().take_effects();
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        BackendEffect::Api(command) if **command == ApiCommand::from(HubCommand::Devices {})
+    )));
+
+    let device = |id: &str, name: &str, scope| DeviceView {
+        id: id.into(),
+        name: name.into(),
+        scope,
+        created_at: 1,
+        last_seen_at: Some(1_000_000 - 600),
+        revoked_at: None,
+        machine_id: None,
+    };
+    app.state_mut().apply_response(
+        &ApiCommand::from(HubCommand::Devices {}),
+        ApiResponse::Hub(HubReply::Devices(Box::new(DevicesResponse {
+            devices: vec![
+                device("p1", "Leon's iPhone", DeviceScope::Mobile),
+                device("m1", "Studio", DeviceScope::Member),
+            ],
+        }))),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-device-p1", "label_contains": "Leon's iPhone" },
+            { "op": "assert_node", "test_id": "hub-device-p1", "label_contains": "Phone" },
+            { "op": "assert_node", "test_id": "hub-device-m1", "label_contains": "Mac" },
+            { "op": "assert_node", "test_id": "hub-device-m1", "label_contains": "10m ago" },
+            { "op": "assert_node", "test_id": "hub-device-revoke-p1" },
+            { "op": "assert_node", "test_id": "hub-device-revoke-m1" }
+        ]),
+    );
+    shots(&mut app, "hub-devices");
+
+    let UiAction::Custom(revoke) = clicked(&mut app, "hub-device-revoke-m1") else {
+        panic!("revoke is a custom action");
+    };
+    assert_eq!(revoke, "hub:revoke-device:m1");
+    let effect = app.state_mut().apply_action(UiAction::Custom(revoke));
+    assert!(matches!(
+        effect,
+        Some(BackendEffect::Api(command)) if *command == ApiCommand::from(HubCommand::RevokeDevice { id: "m1".into() })
+    ));
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("hub-device-p1"));
+    assert!(!tree.contains("hub-device-m1"));
+}
+
+#[test]
+fn a_mac_is_paired_from_the_hub_settings() {
+    let mut app = harness(hub_state());
+    app.state_mut()
+        .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+
+    let UiAction::Custom(pair) = clicked(&mut app, "hub-pair-mac") else {
+        panic!("the button pairs a Mac");
+    };
+    assert_eq!(pair, "hub:pair-mac");
+    app.state_mut().apply_response(
+        &ApiCommand::from(HubCommand::PairMac {}),
+        ApiResponse::Hub(HubReply::PairMac(Box::new(PairingCodeResponse {
+            code: "WXYZ-2345".into(),
+            expires_at: 1_000_000 + 300,
+            install_url: None,
+        }))),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-mac-code", "label_contains": "WXYZ-2345" },
+            { "op": "assert_node", "test_id": "hub-mac-hint", "label_contains": "for 5 more min" }
+        ]),
+    );
+    shots(&mut app, "hub-mac-pairing");
 }

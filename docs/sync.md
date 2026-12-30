@@ -5,7 +5,7 @@ Each Mac runs a full Roger with its own database, and its window only ever talks
 ## Rules
 
 - **A thread runs where it started.** Sub-threads follow their parent. Other Macs show a copy with the home Mac's name.
-- **A new thread on Auto starts on the hub when it can be reached**, so it keeps running while this Mac sleeps. The hub then picks itself or one of its workers. It starts here if the hub is away or cannot take it. Choose This Mac to keep it here. Follow-ups from a card, grouped sub-threads and tickets started in a batch still start here.
+- **A new thread on Auto starts on the hub when it can be reached**, so it keeps running while this Mac sleeps. The hub then picks itself or one of its workers. It starts here if the hub is away or cannot take it. Choose This Mac to keep it here. Choose the hub by name to run it on the hub itself; if the hub cannot take it, nothing starts. Follow-ups from a card, grouped sub-threads and tickets started in a batch still start here.
 - **Writing to a thread that lives elsewhere** (a message, an answer, a plan edit) is saved here first, then carried out at its home. If that is the hub and it can be reached, this happens at once. Otherwise it waits, and Settings shows how many changes are waiting.
 - **Work that needs the thread's files** (diff, merge, terminal) goes through to the hub live, or is refused with the name of the Mac to use.
 - **A change is carried out once.** If a Mac stops halfway, or the change waited over 30 days, a card asks instead of trying again.
@@ -39,31 +39,73 @@ roger-backend hub status
 
 Then enter its address and token in Settings, Workers, Hub.
 
+### One credential per Mac
+
+A Mac can join with a pairing code instead of the hub token. On a Mac that is already connected (or a window on the hub), press **Settings, Workers, Hub, Devices, Pair a Mac**. On the new Mac, enter the hub's address and type the code in the token field. Its backend redeems the code at the hub (`POST /m/join` with its sync machine id) and gets its own `rgd_` token, which the window keeps in the Keychain like the hub token. The hub stores it in `devices` with scope `member` and that `machine_id`; joining again from the same Mac revokes its earlier token.
+
+A member token acts like the hub token, except that it cannot change `/api/sync/hub` or move the hub (`/api/hub/transfer*`), and sync refuses it when the caller says it is another Mac. The **Devices** list shows the hub's phones and member Macs, each with **Revoke**; from a member Mac it is fetched from the hub (`/api/hub/devices*`). A revoked Mac's next sync shows "The hub did not accept the token." Macs connected with the hub token keep working and are not listed; to cut them off, run `hub init` again to replace the token.
+
 `hub serve-https` runs `tailscale serve --bg --https=443 http://<bind-ip>:<port>` (add `--print` to only show it), reads the node's `DNSName` from `tailscale status --json`, prints `https://<name>/m/` and saves `public_url` in the hub config. It refuses to run while Tailscale Funnel is on for port 443. `Roger.app` ships the phone app, so the `roger-backend` inside it serves `/m/` as is. From a checkout, build it first with `scripts/build-web.sh`. `hub serve-https` warns when it finds no web client; it checks for the program you ran, so install the hub service with that same `roger-backend`, and note that the service does not get `ROGER_WEB_DIR` from your shell. Restart the hub afterwards: the phone app's origin check and pairing links use `public_url`. `ROGER_DEVICE_ORIGINS` (comma-separated origins) allows extra origins for paired phones.
 
-Pair a phone by making a code (`POST /api/devices/pairings` with the hub token), opening `https://<name>/m/` on the phone and entering it. A code works once, for five minutes, and is burned after five wrong tries. The phone then holds a per-device cookie that can be revoked with `DELETE /api/devices/{id}`. Paired phones cannot use `/mcp/*`, the vault, project secrets, workers, sync, device management or integration-token routes, and they never see API keys in settings.
+**Settings, Workers, Hub, Pair a phone** does all of this from any Mac on the hub: it sends the hub this Mac's copy of the phone app if the hub has none of its own (kept in `phone-app` in the hub's data folder), publishes it over HTTPS (on the port it already uses, else 8443), saves `public_url` without a restart, and shows the link with a code. Agents can do the same with the `phone_app_open` tool, except Turbo threads and threads on workers. After updating the hub, press it again to refresh a copy that a Mac sent. On Linux, `tailscale serve` needs `sudo tailscale set --operator=$USER` once.
 
-## Transferring the hub to another Mac
+To pair by hand, make a code (`POST /api/devices/pairings` with the hub token), opening `https://<name>/m/` on the phone and entering it. A code works once, for five minutes, and is burned after five wrong tries. The phone then holds a per-device cookie that can be revoked with `DELETE /api/devices/{id}`. Paired phones see the hub's workers (name, status and free slots only, from `GET /api/hub/workers`) and can start a thread on one, but cannot use `/mcp/*`, the vault, project secrets, worker management, sync, device management (including `/api/hub/devices*`) or integration-token routes, and they never see API keys in settings.
 
-In Settings, Workers, Hub, press **Transfer hub to <worker>**. It moves this Roger to the Mac of that paired worker, which becomes the hub, and this Mac becomes a member. It is for a Mac that is not yet connected to a hub.
+### A hub on Linux, such as a Raspberry Pi
+
+The hub runs as a systemd user service. It keeps retrying every 5 seconds, because after a reboot its Tailscale address may not exist yet. Run these once on that machine:
+
+```bash
+sudo tailscale set --operator=$USER   # lets the hub publish itself over HTTPS
+loginctl enable-linger $USER          # starts the hub at boot, before anyone logs in
+```
+
+A service installed by an older Roger does not have the retry. Run `roger-backend hub install --config <config.json>` again to get it. `systemctl --user cat roger-hub` shows which config it uses. Never run `hub init` on a hub that already exists.
+
+Do not build the phone app there. Build it on a Mac connected to the hub, and send it:
+
+1. Update the hub and that Mac to the same commit.
+2. On the Mac, run `scripts/build-web.sh`, or use `Roger.app`, which includes it.
+3. Press **Pair a phone**. This replaces the hub's copy, and paired phones stay paired. Ignore the code if you have no phone to add.
+
+## Transferring the hub to another machine
+
+In Settings, Workers, Hub, press **Transfer hub to <worker>**. It moves this Roger to the machine of that paired worker (a Mac, or Linux with systemd such as a Raspberry Pi), which becomes the hub, and this Mac becomes a member. It is for a Mac that is not yet connected to a hub.
+
+A hub can run project threads itself. On its first start it decides from its memory: a machine with less than 15 GB, such as a Raspberry Pi, only passes work on, and a larger one runs project threads too. Change it in Settings, Workers, Hub with **Machine actions only (no project work)**. While that is on, merge gates and checks run on workers too, and Turbo threads cannot be led from the hub. A worker returns a report of what it ran, and one that was away catches up when it is back.
 
 ### Before
 
-1. Install the same Roger on both Macs. The worker on the new hub must run from `Roger.app`, or it cannot serve the phone app: `/Applications/Roger.app/Contents/MacOS/roger-backend worker install`.
-2. On that Mac sign in the same agents, turn off system sleep and log in automatically.
+1. Install the same Roger on both. On a Mac, the worker must run from `Roger.app`, or it cannot serve the phone app: `/Applications/Roger.app/Contents/MacOS/roger-backend worker install`. On Linux the hub runs without the phone app unless it is built with `scripts/build-web.sh`.
+2. On that machine sign in at least one of the agents signed in here, and turn off system sleep. On a Mac, also log in automatically.
 3. Finish every thread whose files are on **its** worker. Unfinished threads on other workers are handed to the new hub.
+
+### Requirements
+
+The same for every target:
+
+| What | Needed |
+| --- | --- |
+| Memory | 4 GB in total (a "4 GB" board passes), 1 GB available |
+| Free disk on the target | 32 GB, or twice the data size plus 2 GB if that is more |
+| Free disk on this Mac, for the backup | Twice the data size plus 1 GB |
+| Agents | At least one of this Mac's signed-in agents. The others are listed as a warning |
+
+A switched-on worker that does not answer does not block the transfer. It is named in a warning and catches up when it is back. Its threads stay waiting for it and move to the new hub. A thread running on a worker that answers does block.
+
+Each check result, from the check button or from the transfer itself, is added as one line to `hub-transfer-checks.jsonl` in this Mac's data folder: time, target, checks and warnings. Saved keys are removed from the lines, only this user can read the file, and the last 50 are kept.
 
 ### What it does
 
 | Step | What happens |
 | --- | --- |
-| Check | Version, 100 GB free, memory, agents, phone app, Keychain, GitHub access, workers. Changes nothing, and names the fix |
+| Check | Version, free disk, memory, agents, phone app, key storage, GitHub access, threads. Changes nothing, and names the fix |
 | Pause | Autopilot and the queue stop |
 | Back up | This Mac to `hub-transfer-backups/` in its data folder; the other to `roger-hub/transfer-backups/` |
 | Switch off workers here | So nothing changes after the copy, and only one Mac ever drives a worker |
 | Copy | Database, attachments, settings and keys |
 | Start the hub | Clones the projects, installs the hub service, serves HTTPS on port **8443** (443 is left alone), then gives it the workers |
-| Connect | This Mac syncs with the hub, autopilot goes on there only, and the worker service there is removed |
+| Connect | This Mac syncs with the hub, autopilot is restored there only, and the worker service there is removed |
 
 Progress shows in Settings. A failure, or Roger quitting midway, puts the old setup back. Old workers are switched on again only after the new hub confirms it has stopped; until then Settings shows that it is waiting. If this Mac cannot reach it, run `/Applications/Roger.app/Contents/MacOS/roger-backend hub uninstall` on it to stop the hub; the undo finishes once the two can talk again.
 

@@ -80,22 +80,27 @@ pub(crate) fn tag(text: impl Into<String>, ink: Color, background: Color) -> Ele
                 .px(4.0)
                 .h(12.6)
                 .align(Align::Center)
-                .shrink(0.0),
+                .shrink(0.0)
+                .min_w(0.0)
+                .max_w_full(),
         )
         .with_background(background)
         .with_radius(999.0)
-        .child(Element::text(
-            text,
-            roger_core::TextStyle {
-                font: roger_core::FontKind::Sans,
-                size: 9.0,
-                weight: FontWeight::Medium,
-                line_height: 1.4,
-                color: ink,
-                align: roger_core::TextAlign::Left,
-                wrap: false,
-            },
-        ))
+        .child(
+            Element::text(
+                text,
+                roger_core::TextStyle {
+                    font: roger_core::FontKind::Sans,
+                    size: 9.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.4,
+                    color: ink,
+                    align: roger_core::TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        )
 }
 
 struct Press<'a> {

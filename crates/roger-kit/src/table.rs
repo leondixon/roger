@@ -15,13 +15,13 @@ pub fn table(head: Vec<Element>, rows: Vec<Vec<Element>>, tokens: &ResolvedToken
             .with_background(tokens.border_subtle)
     };
     let mut grid = Element::container(Role::Region)
-        .with_style(LayoutStyle::grid(columns).w_full().clip())
+        .with_style(LayoutStyle::grid(columns).w_full().min_w(0.0).clip())
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_md);
     for (r, row) in std::iter::once(head).chain(rows).enumerate() {
         for (c, content) in row.into_iter().enumerate() {
             let mut cell = Element::column(Role::Region)
-                .with_style(LayoutStyle::column().padding(Edges::xy(8.0, 5.0)))
+                .with_style(LayoutStyle::column().min_w(0.0).padding(Edges::xy(8.0, 5.0)))
                 .child(content);
             if r == 0 {
                 let corner = |at: usize| if c == at { tokens.radius_md - 1.0 } else { 0.0 };

@@ -1,19 +1,27 @@
 use crate::http::web;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::hub::cli::load_config;
+#[cfg(target_os = "macos")]
+use crate::hub::cli::{render_hub_launchd_plist, HUB_LAUNCHD_LABEL};
 use crate::hub::cli::{
-    funnel_is_on_for_port, load_config, parse_tailscale_dns_name, publish_https,
-    render_hub_launchd_plist, run_tailscale, serve_port_state, unpublish_https, ServePort,
-    DEFAULT_HUB_PORT, HUB_LAUNCHD_LABEL, TAILSCALE_HTTPS_PORT,
+    funnel_is_on_for_port, parse_tailscale_dns_name, publish_https, run_tailscale,
+    serve_port_state, unpublish_https, ServePort, DEFAULT_HUB_PORT, TAILSCALE_HTTPS_PORT,
 };
 use crate::hub::default_machine_name;
 use crate::worker::cli::resolve_tailscale_ip;
+#[cfg(target_os = "macos")]
 use crate::worker::launchd::{
     install_launchd_plist, launchd_service_loaded, plist_path_for, remove_launchd_service_by_label,
     LAUNCHD_LABEL,
 };
+#[cfg(target_os = "linux")]
+use crate::worker::systemd::{self, SYSTEMD_HUB_UNIT, SYSTEMD_WORKER_UNIT};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::time::Instant;
 
 /// why: everything the receiving Mac changes lives under these, so a test can point them at temp folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,8 +84,25 @@ pub trait HubHost: Send + Sync {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const STOP_POLL: Duration = Duration::from_millis(200);
+
+pub(crate) fn hub_service_installed() -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        plist_path_for(HUB_LAUNCHD_LABEL).map(|p| p.is_file())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        systemd::hub_unit_path().map(|p| p.is_file())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Ok(false)
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct SystemHost;
@@ -114,7 +139,7 @@ impl HubHost for SystemHost {
                 .is_ok_and(|state| state == ServePort::Free),
             funnel_off: funnel_status
                 .is_ok_and(|status| !funnel_is_on_for_port(&status, https_port)),
-            hub_service_installed: plist_path_for(HUB_LAUNCHD_LABEL)?.is_file(),
+            hub_service_installed: hub_service_installed()?,
             warnings: power_warnings(),
         })
     }
@@ -124,26 +149,67 @@ impl HubHost for SystemHost {
     }
 
     fn start_service(&self, config_path: &Path) -> Result<(), String> {
-        let config = load_config(config_path).map_err(|e| e.message().to_string())?;
-        let exe = std::env::current_exe().map_err(|e| format!("find current executable: {e}"))?;
-        let logs_dir = config.data_dir.join("logs");
-        let plist = render_hub_launchd_plist(&exe, config_path, &logs_dir);
-        install_launchd_plist(HUB_LAUNCHD_LABEL, &plist, &logs_dir).map(|_| ())
+        #[cfg(target_os = "macos")]
+        {
+            let config = load_config(config_path).map_err(|e| e.message().to_string())?;
+            let exe =
+                std::env::current_exe().map_err(|e| format!("find current executable: {e}"))?;
+            let logs_dir = config.data_dir.join("logs");
+            let plist = render_hub_launchd_plist(&exe, config_path, &logs_dir);
+            install_launchd_plist(HUB_LAUNCHD_LABEL, &plist, &logs_dir).map(|_| ())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = load_config(config_path).map_err(|e| e.message().to_string())?;
+            let exe =
+                std::env::current_exe().map_err(|e| format!("find current executable: {e}"))?;
+            systemd::install_hub_service(&exe, config_path).map(|_| ())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = config_path;
+            Err("Hub service installation is only supported on macOS and Linux".to_string())
+        }
     }
 
     fn stop_service(&self, config_path: &Path) -> Result<(), String> {
-        remove_launchd_service_by_label(HUB_LAUNCHD_LABEL)?;
-        let address = load_config(config_path)
-            .ok()
-            .and_then(|c| Some(SocketAddr::new(c.bind_ip.parse().ok()?, c.port)));
-        let deadline = Instant::now() + STOP_TIMEOUT;
-        while launchd_service_loaded(HUB_LAUNCHD_LABEL) || address.is_some_and(port_is_open) {
-            if Instant::now() > deadline {
-                return Err("The hub is still running".to_string());
+        #[cfg(target_os = "macos")]
+        {
+            remove_launchd_service_by_label(HUB_LAUNCHD_LABEL)?;
+            let address = load_config(config_path)
+                .ok()
+                .and_then(|c| Some(SocketAddr::new(c.bind_ip.parse().ok()?, c.port)));
+            let deadline = Instant::now() + STOP_TIMEOUT;
+            while launchd_service_loaded(HUB_LAUNCHD_LABEL) || address.is_some_and(port_is_open) {
+                if Instant::now() > deadline {
+                    return Err("The hub is still running".to_string());
+                }
+                std::thread::sleep(STOP_POLL);
             }
-            std::thread::sleep(STOP_POLL);
+            Ok(())
         }
-        Ok(())
+        #[cfg(target_os = "linux")]
+        {
+            systemd::remove_systemd_unit(SYSTEMD_HUB_UNIT)?;
+            let address = load_config(config_path)
+                .ok()
+                .and_then(|c| Some(SocketAddr::new(c.bind_ip.parse().ok()?, c.port)));
+            let deadline = Instant::now() + STOP_TIMEOUT;
+            while systemd::systemd_unit_active(SYSTEMD_HUB_UNIT)
+                || address.is_some_and(port_is_open)
+            {
+                if Instant::now() > deadline {
+                    return Err("The hub is still running".to_string());
+                }
+                std::thread::sleep(STOP_POLL);
+            }
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = config_path;
+            Err("Hub service removal is only supported on macOS and Linux".to_string())
+        }
     }
 
     fn publish(&self, ip: IpAddr, port: u16, https_port: u16) -> Result<String, String> {
@@ -157,7 +223,18 @@ impl HubHost for SystemHost {
     }
 
     fn remove_worker_service(&self) -> Result<(), String> {
-        remove_launchd_service_by_label(LAUNCHD_LABEL)
+        #[cfg(target_os = "macos")]
+        {
+            remove_launchd_service_by_label(LAUNCHD_LABEL)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            systemd::remove_systemd_unit(SYSTEMD_WORKER_UNIT)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            Ok(())
+        }
     }
 
     fn forget_secret_key(&self, data_dir: &Path) -> Result<(), String> {
@@ -182,7 +259,7 @@ pub fn port_is_open(address: SocketAddr) -> bool {
 fn refuse_default_https(https_port: u16) -> Result<(), String> {
     if https_port == TAILSCALE_HTTPS_PORT {
         return Err(format!(
-            "Port {TAILSCALE_HTTPS_PORT} belongs to another app on this Mac"
+            "Port {TAILSCALE_HTTPS_PORT} is reserved and cannot be overwritten by hub transfer"
         ));
     }
     Ok(())
@@ -213,36 +290,52 @@ pub(super) fn free_bytes(path: &Path) -> Result<u64, String> {
 }
 
 fn power_warnings() -> Vec<String> {
-    if !cfg!(target_os = "macos") {
-        return Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        let mut warnings = Vec::new();
+        let sleeps = Command::new("/usr/bin/pmset")
+            .arg("-g")
+            .output()
+            .ok()
+            .is_some_and(|out| system_sleep_enabled(&String::from_utf8_lossy(&out.stdout)));
+        if sleeps {
+            warnings.push("This Mac can go to sleep, which stops the hub".to_string());
+        }
+        let auto_login = Command::new("/usr/bin/defaults")
+            .args([
+                "read",
+                "/Library/Preferences/com.apple.loginwindow",
+                "autoLoginUser",
+            ])
+            .output()
+            .ok()
+            .is_some_and(|out| out.status.success());
+        if !auto_login {
+            warnings.push(
+                "Automatic login is off, so after a restart the hub waits for someone to log in"
+                    .to_string(),
+            );
+        }
+        warnings
     }
-    let mut warnings = Vec::new();
-    let sleeps = Command::new("/usr/bin/pmset")
-        .arg("-g")
-        .output()
-        .ok()
-        .is_some_and(|out| system_sleep_enabled(&String::from_utf8_lossy(&out.stdout)));
-    if sleeps {
-        warnings.push("This Mac can go to sleep, which stops the hub".to_string());
+    #[cfg(target_os = "linux")]
+    {
+        let mut warnings = Vec::new();
+        if systemd::linger_enabled() == Some(false) {
+            warnings.push(
+                "User lingering is off, so the hub stops when you log out and won't start on reboot. Run `loginctl enable-linger $USER`."
+                    .to_string(),
+            );
+        }
+        warnings
     }
-    let auto_login = Command::new("/usr/bin/defaults")
-        .args([
-            "read",
-            "/Library/Preferences/com.apple.loginwindow",
-            "autoLoginUser",
-        ])
-        .output()
-        .ok()
-        .is_some_and(|out| out.status.success());
-    if !auto_login {
-        warnings.push(
-            "Automatic login is off, so after a restart the hub waits for someone to log in"
-                .to_string(),
-        );
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Vec::new()
     }
-    warnings
 }
 
+#[cfg(target_os = "macos")]
 fn system_sleep_enabled(pmset: &str) -> bool {
     pmset.lines().any(|line| {
         let mut words = line.split_whitespace();

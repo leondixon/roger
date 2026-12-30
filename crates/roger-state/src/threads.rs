@@ -137,7 +137,7 @@ impl AppState {
         let parent = self.task_by_id(task.parent_task_id.as_deref()?)?;
         let named = task.node_name.clone().filter(|name| !name.is_empty());
         if parent.autonomy_mode == AutonomyMode::Turbo {
-            Some(named.unwrap_or_else(|| "This Mac".to_string()))
+            Some(named.unwrap_or_else(|| self.this_machine_label()))
         } else {
             named
         }

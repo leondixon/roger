@@ -34,7 +34,7 @@ use roger_protocol::{
 };
 use crate::db::Database;
 use crate::events::ServerEvent;
-use crate::app::{AppState, AuthContext};
+use crate::app::{AppState, AuthContext, ServerState};
 use crate::mcp::server::protocol::{
     arg_bool, arg_required_str, arg_str, arg_str_raw, arg_usize, handle_mcp_http, ToolDef,
     ToolOutput,
@@ -233,6 +233,14 @@ fn worker_pair_open_tool() -> ToolDef {
             "required": ["name", "worker_url"],
             "additionalProperties": false
         }),
+    )
+}
+
+fn phone_app_open_tool() -> ToolDef {
+    ToolDef::new(
+        "phone_app_open",
+        "Serve Roger's phone app (its mobile site) from the hub over the user's private tailnet, and get its link with a one-time pairing code. Call this when the user wants Roger on their phone. It stays served after this thread ends. Give the user the link and the code in your reply: the code works once, for five minutes.",
+        json!({ "type": "object", "properties": {}, "additionalProperties": false }),
     )
 }
 
@@ -509,7 +517,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                         "items": { "type": "string" },
                         "description": "Linked source research thread IDs (or ticket IDs like R-244) whose summaries, sub-threads, and artifacts are seeded into the prompt and become readable via task_get_source."
                     },
-                    "requested_node_id": { "type": "string", "description": "Optional execution node target: 'auto', 'local', or a paired worker node id ('node_...')." }
+                    "requested_node_id": { "type": "string", "description": "Optional execution node target: 'auto', 'local', 'hub' (the always-on hub itself), or a paired worker node id ('node_...')." }
                 },
                 "required": ["title"],
                 "additionalProperties": false
@@ -772,6 +780,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
         status_get_tool(),
         worker_pair_open_tool(),
         terminal_open_tool(),
+        phone_app_open_tool(),
         vault_request_secret_tool(),
         vault_prepare_drop_tool(),
         vault_capture_drop_tool(),
@@ -959,6 +968,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
         status_get_tool(),
         worker_pair_open_tool(),
         terminal_open_tool(),
+        phone_app_open_tool(),
         vault_request_secret_tool(),
         vault_prepare_drop_tool(),
         vault_capture_drop_tool(),
@@ -973,7 +983,7 @@ pub fn tools_for_role(role: OrchestratorRole) -> Vec<ToolDef> {
 }
 
 pub async fn handle_orchestrator_mcp(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     auth_ext: Option<Extension<AuthContext>>,
     Query(query): Query<OrchestratorMcpQuery>,
     body: Bytes,
@@ -1405,6 +1415,15 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
     let requested_node_id = match pending_launcher_node {
         Some(pin) if !pin.eq_ignore_ascii_case("auto") => Some(pin),
         pending => arg_node.or(pending),
+    };
+    let requested_node_id = match requested_node_id {
+        Some(id) if spawn::is_hub_node(&id) => {
+            if !state.server.is_hub() {
+                return Err("A group of sub-threads can't be started on the hub from here. Start one thread on it with task_spawn, or pick another machine.".to_string());
+            }
+            Some("local".to_string())
+        }
+        other => other,
     };
     if requested_node_id.is_some() {
         refuse_if_excluded(state, requested_node_id.as_deref())?;
@@ -2518,7 +2537,7 @@ struct ResultVerdict {
 }
 
 async fn execute_tool(
-    state: &AppState,
+    state: &ServerState,
     auth: &AuthContext,
     role: OrchestratorRole,
     name: &str,
@@ -2540,6 +2559,7 @@ async fn execute_tool(
         "status_get" => execute_status_get(state, &args).await,
         "worker_pair_open" => state.worker_pair_cards.open_tool(state, auth, &args),
         "terminal_open" => state.terminal_cards.open_tool(state, auth, &args),
+        "phone_app_open" => Box::pin(state.phone_app.open_tool(state, auth)).await,
         "vault_request_secret" => {
             Box::pin(state.vault_cards.tool_request_secret(state, auth, &args)).await
         }
@@ -2877,7 +2897,7 @@ async fn execute_tool(
                 }
                 Err(e) => return ToolOutput::err(e),
             }
-            match send_or_queue_task_message(state.clone(), task_id, content, Vec::new()).await {
+            match send_or_queue_task_message(state.app.clone(), task_id, content, Vec::new()).await {
                 Ok((task, queued)) => ToolOutput::ok_json(&json!({
                     "task": task,
                     "started": !queued,
@@ -3287,7 +3307,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("roger-mcp-orch-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open(&dir).unwrap();
-        db.with_conn(store::init_orchestrator_tables).unwrap();
+        db.with_conn(roger_db::init_orchestrator_tables).unwrap();
         (db, dir)
     }
 
@@ -3412,13 +3432,13 @@ mod tests {
             .is_some());
     }
 
-    fn temp_state() -> (AppState, PathBuf) {
+    fn temp_state() -> (ServerState, PathBuf) {
         let dir = std::env::temp_dir().join(format!("roger-mcp-models-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open(&dir).unwrap();
-        db.with_conn(store::init_orchestrator_tables).unwrap();
+        db.with_conn(roger_db::init_orchestrator_tables).unwrap();
         let agents = crate::runtime::agent_registry::AgentRegistry::open(&dir).unwrap();
-        let state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        let state = ServerState::new_with_data_dir(db, agents, dir.clone(), 0);
         (state, dir)
     }
 

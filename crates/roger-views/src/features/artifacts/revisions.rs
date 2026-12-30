@@ -770,13 +770,22 @@ fn sections(
                 .as_deref()
                 .unwrap_or(&section.heading);
             let mut prev_head = Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(7.0).align(Align::Center))
-                .child(label(
-                    prev_heading,
-                    tokens.size_md,
-                    FontWeight::SemiBold,
-                    tokens.text_secondary,
-                ));
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(7.0)
+                        .align(Align::Center),
+                )
+                .child(
+                    label(
+                        prev_heading,
+                        tokens.size_md,
+                        FontWeight::SemiBold,
+                        tokens.text_secondary,
+                    )
+                    .ellipsis(),
+                );
             if section.status == PlanSectionStatus::Removed {
                 prev_head = prev_head.child(compare_tag("Removed", ctx));
             }
@@ -832,13 +841,22 @@ fn sections(
             )));
         } else {
             let mut curr_head = Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(7.0).align(Align::Center))
-                .child(label(
-                    section.heading.clone(),
-                    tokens.size_md,
-                    FontWeight::SemiBold,
-                    tokens.text_strong,
-                ));
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(7.0)
+                        .align(Align::Center),
+                )
+                .child(
+                    label(
+                        section.heading.clone(),
+                        tokens.size_md,
+                        FontWeight::SemiBold,
+                        tokens.text_strong,
+                    )
+                    .ellipsis(),
+                );
             match section.status {
                 PlanSectionStatus::Updated => {
                     curr_head = curr_head.child(compare_tag("Updated", ctx));

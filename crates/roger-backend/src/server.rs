@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::auth;
 use crate::coordination;
 use crate::coordination::orchestrator::bus::StartupRecoveryGuard;
@@ -28,9 +28,12 @@ pub(crate) struct ServeConfig {
     pub hub_mode: bool,
     pub hub_name: Option<String>,
     pub public_url: Option<String>,
+    pub hub_config: Option<PathBuf>,
 }
 
-pub(crate) fn build_app(state: AppState, auth_token: Arc<String>) -> Router {
+pub(crate) fn build_app(state: impl Into<ServerState>, auth_token: Arc<String>) -> Router {
+    let state = state.into();
+    state.bind_ports();
     let port = state.port;
     let session_tokens = state.session_tokens.clone();
     let sync = state.sync.clone();
@@ -64,7 +67,7 @@ async fn shutdown_signal() {
     }
 }
 
-fn spawn_compute_monitor(compute_state: AppState) -> tokio::task::JoinHandle<()> {
+fn spawn_compute_monitor(compute_state: ServerState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_linear_blocker_sweep = tokio::time::Instant::now();
         loop {
@@ -140,19 +143,19 @@ fn spawn_media_snapshot_backfill(media_db: Database) -> tokio::task::JoinHandle<
 }
 
 fn spawn_startup_recovery(
-    startup_state: AppState,
+    startup_state: ServerState,
     startup_recovery: StartupRecoveryGuard,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let _recovery = startup_recovery;
         let reconciled =
-            coordination::orchestrator::reconcile_interrupted_merges(startup_state.clone()).await;
+            coordination::orchestrator::reconcile_interrupted_merges(startup_state.app.clone()).await;
         if reconciled > 0 {
             eprintln!(
                 "[orchestrator] reconciled {reconciled} interrupted/already-merged task(s) on startup"
             );
         }
-        http::resume_after_restart(startup_state.clone()).await;
+        http::resume_after_restart(startup_state.app.clone()).await;
         if sandbox_mode::enabled() {
             if let Err(e) = sandbox_mode::seed(&startup_state).await {
                 eprintln!("[sandbox] could not create the demo data: {e}");
@@ -164,7 +167,7 @@ fn spawn_startup_recovery(
     })
 }
 
-async fn wait_for_shutdown(shutdown_state: AppState, exit_with_launcher: bool) {
+async fn wait_for_shutdown(shutdown_state: ServerState, exit_with_launcher: bool) {
     if sandbox_mode::enabled() {
         tokio::select! {
             _ = shutdown_signal() => {}
@@ -199,6 +202,7 @@ pub(crate) async fn serve(config: ServeConfig) {
         hub_mode,
         hub_name,
         public_url,
+        hub_config,
     } = config;
 
     if hub_mode && auth_token.trim().is_empty() {
@@ -221,11 +225,22 @@ pub(crate) async fn serve(config: ServeConfig) {
     let db = Database::open(&data_dir).expect("Failed to initialize SQLite database");
     let agents = AgentRegistry::open_with_override(&data_dir, sandbox_mode::agents())
         .expect("Failed to initialize AgentRegistry");
+    if hub_mode {
+        if let Err(e) = hub::project_work::pick_default(&db, hub::project_work::ram_total_gb()) {
+            eprintln!("[hub] could not pick whether this machine does project work: {e}");
+        }
+    }
     let initial_settings = db.get_settings().unwrap_or_default();
 
-    let mut state = AppState::new_with_data_dir(db, agents, data_dir, port);
+    let mut state = ServerState::new_with_data_dir(db, agents, data_dir, port);
     state.hub_identity.hub = hub_mode;
     state.devices = crate::auth::devices::DeviceService::new(public_url);
+    let site = hub_config.map(|config_path| hub::phone_app::HubSite {
+        config_path,
+        bind_ip,
+        port,
+    });
+    state.phone_app = Arc::new(hub::phone_app::PhoneAppService::new(site));
     if let Some(name) = hub_name {
         state.hub_identity.name = name;
     }
@@ -234,20 +249,22 @@ pub(crate) async fn serve(config: ServeConfig) {
     }
     hub::transfer::run::recover(&state);
     let _hub_backups = hub_mode.then(|| hub::backup::spawn_hub_backup_task(state.data_dir.clone()));
+    state.orchestrator.use_real_engines();
     state.auto_fix = coordination::auto_fix::AutoFix::from_env();
+    state.bind_ports();
     let startup_recovery = state.orchestrator.begin_startup_recovery();
     state.mcp_setups.start(&state);
     state.terminal_cards.reattach_on_startup(&state);
-    let _orchestrator_dispatcher = coordination::orchestrator::spawn_dispatcher(state.clone());
+    let _orchestrator_dispatcher = coordination::orchestrator::spawn_dispatcher(state.app.clone());
     let _limit_coordinator =
-        coordination::orchestrator::fallback::spawn_limit_coordinator(state.clone());
-    let _sleeper = coordination::orchestrator::sleep::spawn_sleeper(state.clone());
+        coordination::orchestrator::fallback::spawn_limit_coordinator(state.app.clone());
+    let _sleeper = coordination::orchestrator::sleep::spawn_sleeper(state.app.clone());
     let orchestrator = state.orchestrator.clone();
     let _keep_awake =
         runtime::keep_awake::spawn_keep_awake(move || orchestrator.active_task_count() > 0);
     if !sandbox_mode::enabled() {
         runtime::build_slots::install(&state.data_dir, &initial_settings);
-        let _sweeper = coordination::orchestrator::worktree_gc::spawn_sweeper(state.clone());
+        let _sweeper = coordination::orchestrator::worktree_gc::spawn_sweeper(state.app.clone());
     }
     let _compute_monitor = spawn_compute_monitor(state.clone());
     if let Err(e) = coordination::orchestrator::reset_interrupted_plan_replies(&state.db) {
@@ -264,7 +281,7 @@ pub(crate) async fn serve(config: ServeConfig) {
             .map(|t| t.id)
             .collect();
     state.vault.drops().sweep_orphan_drops(&active_task_ids);
-    state.workers.spawn_supervisor(state.clone());
+    state.workers.spawn_supervisor(state.app.clone());
     let startup_state = state.clone();
     let shutdown_state = state.clone();
     let app = build_app(state, auth_token);
@@ -276,7 +293,9 @@ pub(crate) async fn serve(config: ServeConfig) {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("Failed to bind TCP listener");
-    if !sandbox_mode::enabled() {
+    // why: agents kept warm on a small hub hold memory for threads that run on its workers.
+    let coordinates_only = hub_mode && initial_settings.local_no_project_work;
+    if !sandbox_mode::enabled() && !coordinates_only {
         providers::spawn_acp_prewarm(initial_settings);
     }
     spawn_media_snapshot_backfill(startup_state.db.clone());

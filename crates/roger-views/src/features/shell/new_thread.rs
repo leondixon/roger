@@ -139,6 +139,16 @@ fn row(
     action: UiAction,
 ) -> Element {
     let tokens = ctx.tokens;
+    let value_wrap = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .min_w(0.0)
+                .shrink(1.0)
+                .align(Align::Center)
+                .justify(Justify::End)
+                .clip(),
+        )
+        .child(value);
     Element::row(Role::Button)
         .with_test_id(id)
         .with_label(title)
@@ -148,18 +158,23 @@ fn row(
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .min_h(TAP + 4.0)
                 .px(14.0)
                 .gap(10.0)
                 .align(Align::Center)
-                .shrink(0.0),
+                .shrink(0.0)
+                .clip(),
         )
         .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_lg)
-        .child(label(title, 15.0, FontWeight::Medium, tokens.text_primary))
+        .child(
+            label(title, 15.0, FontWeight::Medium, tokens.text_primary)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        )
         .child(spacer())
-        .child(value)
+        .child(value_wrap)
         .children(chevron.then(|| Element::icon(IconKind::ChevronRight, tokens.text_muted, 16.0)))
 }
 
@@ -325,7 +340,7 @@ pub(crate) fn sheet(ctx: &RenderCtx<'_>) -> Element {
             .child(launcher::autonomous_group(ctx))
             .child(launcher::loop_chip(ctx))
             .child(launcher::preset_chip(ctx));
-        if !state.workers.is_empty() || state.features.settings.hub.connected {
+        if state.can_choose_machine() {
             chips = chips.child(launcher::node_chip(ctx));
         }
         body = body.child(chips);

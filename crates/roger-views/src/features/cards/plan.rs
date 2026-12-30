@@ -8,7 +8,7 @@ use super::hold::hold_buttons;
 use super::note::{
     flat_decision_note_dock, flat_note_dock_layer, flat_step_note, make_selectable,
 };
-use super::plan_document::plan_sections;
+use super::plan_document::{plan_document_scope, plan_sections};
 use super::plan_editor::{plan_edit_button, plan_editor};
 use super::plan_side_chats::{
     beside_side_chat, floating_refinement_pills, plan_side_branch_pill, plan_side_chat_button,
@@ -23,8 +23,8 @@ use roger_core::{
     Role, TextAlign, TextStyle, ThemeMode, UiAction,
 };
 use roger_kit::{
-    button_with_kbd, divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_scope,
-    spacer, ButtonVariant,
+    button_with_kbd, divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_memory,
+    spacer, split_wrapping_row, wrapping_row, ButtonVariant,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{ArtifactCommand, OrchDecision};
@@ -86,22 +86,14 @@ pub(super) fn build_plan_card(
                 ))
         };
 
-        let mut crumbs = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .align(Align::Center)
-                    .gap(4.0)
-                    .min_w(0.0)
-                    .shrink(1.0),
-            )
-            .child(plan_step_tab(
-                "plan-step-0",
-                "Plan",
-                0,
-                plan_step,
-                false,
-                ctx,
-            ));
+        let mut crumbs = wrapping_row(4.0).child(plan_step_tab(
+            "plan-step-0",
+            "Plan",
+            0,
+            plan_step,
+            false,
+            ctx,
+        ));
         for step in 1..approve_step {
             let updated_inline = questions.get(step - 1).is_some_and(|q| {
                 plan_view.is_some_and(|view| !view.chat_ids_for_question(&q.id).is_empty())
@@ -124,17 +116,11 @@ pub(super) fn build_plan_card(
             ctx,
         ));
 
-        let mut stepper = Element::row(Role::TabList)
+        let mut stepper = split_wrapping_row(8.0)
+            .with_role(Role::TabList)
             .with_label("Plan steps")
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .padding(Edges::xy(22.0, 0.0))
-                    .align(Align::Center)
-                    .gap(10.0)
-                    .shrink(0.0),
-            )
             .child(crumbs);
+        stepper.style = stepper.style.padding(Edges::xy(22.0, 0.0)).shrink(0.0);
         let mut right_items = Vec::new();
         if let Some(settled_pill) = settled_edits_pill(ctx, &decision_id) {
             right_items.push(settled_pill);
@@ -150,11 +136,7 @@ pub(super) fn build_plan_card(
             right_items.push(pill);
         }
         if !right_items.is_empty() {
-            stepper = stepper.child(spacer()).child(
-                Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).shrink(0.0))
-                    .children(right_items),
-            );
+            stepper = stepper.child(wrapping_row(6.0).children(right_items));
         }
         stepper
     });
@@ -254,29 +236,20 @@ pub(super) fn build_plan_card(
         )
     };
 
-    let mut footer = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(button_with_kbd(
-            "deck-dismiss",
-            "Dismiss plan",
-            ButtonVariant::Ghost,
-            None,
-            None,
-            Some("⌘2"),
-            UiAction::DismissDeckCard(card.id.clone()),
-            ctx.is_hovered("deck-dismiss"),
-            ctx.is_focused("deck-dismiss"),
-            tokens,
-        ));
+    let mut footer_left = wrapping_row(8.0).child(button_with_kbd(
+        "deck-dismiss",
+        "Dismiss plan",
+        ButtonVariant::Ghost,
+        None,
+        None,
+        Some("⌘2"),
+        UiAction::DismissDeckCard(card.id.clone()),
+        ctx.is_hovered("deck-dismiss"),
+        ctx.is_focused("deck-dismiss"),
+        tokens,
+    ));
     if has_stepper && plan_step > 0 {
-        footer = footer.child(button_with_kbd(
+        footer_left = footer_left.child(button_with_kbd(
             "plan-step-back",
             "Back",
             ButtonVariant::Ghost,
@@ -290,7 +263,7 @@ pub(super) fn build_plan_card(
         ));
     }
     if artifact_count > 0 {
-        footer = footer.child(button_with_kbd(
+        footer_left = footer_left.child(button_with_kbd(
             "plan-artifacts",
             format!("Artifacts ({artifact_count})"),
             ButtonVariant::Ghost,
@@ -309,12 +282,12 @@ pub(super) fn build_plan_card(
     let revise = UiAction::ReviseDecision {
         decision_id: card.decision_id.clone().unwrap_or_default(),
     };
-    footer = footer.child(spacer());
+    let mut footer_right = wrapping_row(8.0);
     if has_stepper && stage == PlanStage::Document {
         if let Some((ref return_id, return_step)) = ctx.state.features.cards.return_to_decision_step
         {
             if return_id == &decision_id && return_step > 0 && return_step < approve_step {
-                footer = footer.child(button_with_kbd(
+                footer_right = footer_right.child(button_with_kbd(
                     "plan-return-to-decision",
                     format!("Return to Decision {return_step}"),
                     ButtonVariant::Ghost,
@@ -331,10 +304,10 @@ pub(super) fn build_plan_card(
     }
     let queued_notes = decision.map_or(0, |d| ctx.state.queued_section_notes_count(d));
     if let Some(buttons) = hold_buttons(ctx, card, revise.clone()) {
-        footer = footer.children(buttons);
+        footer_right = footer_right.children(buttons);
     } else {
         if queued_notes > 0 {
-            footer = footer.child(
+            footer_right = footer_right.child(
                 button_with_kbd(
                     "plan-revise-notes",
                     format_revise_plan_label(queued_notes),
@@ -352,8 +325,12 @@ pub(super) fn build_plan_card(
                 ),
             );
         }
-        footer = footer.child(primary_cta);
+        footer_right = footer_right.child(primary_cta);
     }
+    let mut footer = split_wrapping_row(8.0)
+        .child(footer_left)
+        .child(footer_right);
+    footer.style = footer.style.padding(Edges::xy(22.0, 11.0)).shrink(0.0);
 
     let side = plan_side_chat(ctx, card);
     let mut base = base
@@ -524,14 +501,7 @@ fn build_plan_step_doc(
             .unwrap_or_else(|| card.title.clone())
     };
 
-    let title_row = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .align(Align::Center)
-                .gap(12.0)
-                .shrink(0.0),
-        )
+    let mut title_row = split_wrapping_row(12.0)
         .child(make_selectable(
             Element::text(
                 card.title.clone(),
@@ -545,14 +515,13 @@ fn build_plan_step_doc(
                     wrap: true,
                 },
             )
+            .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0))
             .with_letter_spacing_em(-0.018)
             .with_role(Role::Heading),
             format!("plan-title-{}", card.id),
         ))
-        .child(spacer())
         .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(4.0).shrink(0.0))
+            wrapping_row(6.0)
                 .children(plan_side_chat_button(ctx, card))
                 .children(plan_edit_button(ctx, card))
                 .child(
@@ -600,6 +569,7 @@ fn build_plan_step_doc(
                         )),
                 ),
         );
+    title_row.style.flex_shrink = 0.0;
 
     let issue = ctx
         .state
@@ -607,14 +577,20 @@ fn build_plan_step_doc(
         .and_then(assigned_issue_key);
 
     let ticket_top = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(7.0))
-        .child(label(ticket, 11.0, FontWeight::SemiBold, tokens.accent_text))
-        .child(label(
-            ticket_title,
-            12.0,
-            FontWeight::Medium,
-            tokens.text_primary,
-        ));
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .align(Align::Center)
+                .gap(7.0)
+                .min_w(0.0),
+        )
+        .child(
+            label(ticket, 11.0, FontWeight::SemiBold, tokens.accent_text)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        )
+        .child(
+            label(ticket_title, 12.0, FontWeight::Medium, tokens.text_primary).ellipsis(),
+        );
 
     let ticket_desc = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full())
@@ -698,10 +674,12 @@ fn build_plan_step_doc(
         );
     }
 
-    let mut body = scroll_scope(
+    let (scope, start_at) = plan_document_scope(ctx, &card.id, decision_id);
+    let mut body = scroll_memory(
         scroll_area(ctx.ui, "plan-document", tokens),
         ctx.ui,
-        card.id.as_str(),
+        scope,
+        start_at,
     )
         .with_label("Plan")
         .with_style(

@@ -5,12 +5,12 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 ## Owning Crates & Paths
 
-- `crates/roger-backend/src/coordination/mod.rs`, `work.rs` — domain exports and Linear issue-key parser (`extract_linear_keys`)
-- `crates/roger-backend/src/coordination/orchestrator/` — 51 runtime modules, `store/` (11 files), `routes/` (9 files)
-- `crates/roger-backend/src/coordination/auto_fix.rs`, `auto_fix/{prompt,report,revive}.rs` — dev-mode error-report auto-fix (`POST /api/dev/error-reports`)
-- `crates/roger-backend/src/coordination/sandbox/` — `mod.rs`, `launch.rs`, `egress.rs`, `preview.rs`, `profile.rs`, `record.rs`, `routes.rs`, `sweep.rs`, `tools.rs`, `client.js` (`/api/sandboxes/*`)
+- `crates/roger-coordination/src/{lib,state,access,ports,work}.rs` — `AppState`, `AuthContext`, the `ServerPorts` seam, domain exports and Linear issue-key parser (`extract_linear_keys`)
+- `crates/roger-coordination/src/orchestrator/` — 51 runtime modules, `store/` (11 files), `routes/` (9 files)
+- `crates/roger-coordination/src/auto_fix.rs`, `auto_fix/{prompt,report,revive}.rs` — dev-mode error-report auto-fix (`POST /api/dev/error-reports`)
+- `crates/roger-coordination/src/sandbox/` — `mod.rs`, `launch.rs`, `egress.rs`, `preview.rs`, `profile.rs`, `record.rs`, `routes.rs`, `sweep.rs`, `tools.rs`, `client.js` (`/api/sandboxes/*`)
 - `crates/roger-backend/src/sandbox_mode/` — `mod.rs`, `agent.rs`, `guard.rs`, `seed/{mod,repo,threads}.rs`, `stand_ins/{mod,linear,slack}.rs`, `shop/` (`/sandbox/linear`, `/sandbox/slack/{method}`, `/api/sandbox/reseed`)
-- `crates/roger-backend/sandbox-client/` — TypeScript client (`api.ts`, `ws.ts`, `types.ts`, `mockClient.ts`) compiled via `scripts/build-sandbox-client.sh` -> `coordination/sandbox/client.js`
+- `crates/roger-backend/sandbox-client/` — TypeScript client (`api.ts`, `ws.ts`, `types.ts`, `mockClient.ts`) compiled via `scripts/build-sandbox-client.sh` -> `crates/roger-coordination/src/sandbox/client.js`
 - `crates/roger-creator/src/` — `lib.rs`, `video/{mod,storyboard,renderer,voice}.rs`, `video/assets/{capture.mjs,capture_sites.mjs,infographic.html}`
 - **Primary State / Persistence:** 21 `orch_*` SQLite tables (`orch_tasks`, `orch_ticket_counter`, `orch_task_messages`, `orch_queued_messages`, `orch_decisions`, `orch_decision_chat_messages`, `orch_plan_replies`, `orch_plan_side_chats`, `orch_artifacts`, `orch_artifact_revisions`, `orch_artifact_annotations`, `orch_artifact_side_chats`, `orch_artifact_side_chat_messages`, `orch_standalone_chats`, `orch_standalone_chat_messages`, `orch_thread_proposals`, `orch_events`, `orch_activity_summaries`, `orch_plan_change_summaries`, `orch_routing_feedback`, `orch_task_waits`) + `slack_threads`, `artifact_media_dir/`, `worker_pair_cards.json`, `<tmp>/roger-sandboxes/`.
 
@@ -54,8 +54,9 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 - **Explainer & Sandbox Hooks:** `plan_explainer::on_event` builds a `Storyboard` (`helium-medium`), renders via `roger_creator::video::render_explainer_video` (semaphore cap `2`), and publishes a `video` artifact. `SandboxManager` spawns a child `ROGER_SANDBOX=1` backend, injects `client.js` + CSP, and pins `haiku`.
 - **Enforced Boundaries (`scripts/lint-boundaries.py`):**
   - `roger-creator` is a zero-dep leaf crate (`CRATE_ALLOWED["roger-creator"] = {}`).
-  - Backend module `coordination` may import `{models, events, ticket_prefix, db, workspace, llm, runtime, auth, integrations, mcp, worker, app}` — must NOT import `http`, `hub`, `sync`, `server`, `main`.
-  - Tracked legacy exceptions (must not grow): `coordination -> sandbox_mode` (4), `coordination -> setup` (2), `mcp -> coordination` (21), `events -> coordination` (1). `sandbox_mode` has full backend module access.
+  - `roger-coordination` may use `roger-worker`, `roger-mcp`, `roger-runtime`, `roger-integrations`, `roger-db`, `roger-workspace`, `roger-creator` and the model crates, never `roger-backend` or `roger-sync`. It asks for those through `ServerPorts` (`ports.rs`).
+  - `sandbox_mode` stays in `roger-backend` with full module access.
+- **Tests:** tests that need the whole server (MCP endpoints, sign-in, settings routes) live in `crates/roger-backend/src/orchestrator_tests/` and share fixtures with this crate.
 
 ### Links
 

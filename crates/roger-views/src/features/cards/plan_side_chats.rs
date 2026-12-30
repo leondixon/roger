@@ -1,7 +1,7 @@
 use super::deck::SideChatFit;
 use super::head::measure_head_text;
 use super::note::box_composer;
-use super::shell::{side_chat_footer_style, side_chat_tab_bar, SideChatTab};
+use super::shell::{side_chat_tab_bar, SideChatTab};
 use super::plan_replies::{edit_blocks, markdown, runnable_markdown};
 use crate::features::chats::{
     brand_logo, side_chat_effort_controls, side_chat_model_popover, thread_proposal_list,
@@ -15,10 +15,10 @@ use roger_core::{
     ScrollAxis, Shadow, SidePlanView, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis,
-    scroll_scope, spacer, ButtonVariant,
+    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, scroll_scope, spacer,
+    split_wrapping_row, wrapping_row, ButtonVariant,
 };
-use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
+use roger_layout::{Align, Dim, Element, ElementKind, Justify, LayoutStyle};
 use roger_protocol::{
     OrchDecision, OrchPlanSideChat, PatchSideChatModelBody, PlanCommand, StreamTarget,
 };
@@ -345,8 +345,8 @@ pub(crate) fn floating_refinement_pills(
                 tokens.text_primary
             },
         )
-        .ellipsis()
-        .with_style(LayoutStyle::default().max_w(180.0).min_w(0.0).shrink(1.0));
+        .with_style(LayoutStyle::default().max_w(180.0).min_w(0.0).shrink(1.0))
+        .ellipsis();
 
         let mut main_btn = Element::row(Role::Button)
             .with_test_id(&pill_id)
@@ -386,8 +386,8 @@ pub(crate) fn floating_refinement_pills(
             {
                 main_btn = main_btn.child(
                     label(activity, 10.5, FontWeight::Regular, tokens.text_muted)
-                        .ellipsis()
-                        .with_style(LayoutStyle::default().max_w(120.0).min_w(0.0).shrink(1.0)),
+                        .with_style(LayoutStyle::default().max_w(120.0).min_w(0.0).shrink(1.0))
+                        .ellipsis(),
                 );
             }
         } else if edits > 0 {
@@ -1192,21 +1192,29 @@ fn side_model_row(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, replying: bool) 
                 .px(7.0)
                 .gap(6.0)
                 .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
                 .shrink(0.0),
         )
         .children(brand_logo(display.brand, 12.0, tokens))
-        .child(label(
-            model_label,
-            11.0,
-            FontWeight::Medium,
-            if hovered {
-                tokens.text_strong
-            } else {
-                tokens.text_secondary
-            },
-        ));
+        .child(
+            label(
+                model_label,
+                11.0,
+                FontWeight::Medium,
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_secondary
+                },
+            )
+            .ellipsis(),
+        );
     if let Some(tag) = display.tag {
-        trigger = trigger.child(label(tag, 10.5, FontWeight::Regular, tokens.text_muted));
+        trigger = trigger.child(
+            label(tag, 10.5, FontWeight::Regular, tokens.text_muted)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     }
     trigger = trigger.child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0));
     if hovered {
@@ -1215,9 +1223,8 @@ fn side_model_row(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, replying: bool) 
     if disabled {
         trigger = trigger.with_disabled(true).with_effects(0.5, 0.0, 0.0);
     }
-    let mut row = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().shrink(0.0).gap(6.0))
-        .child(trigger);
+    let mut row = wrapping_row(6.0).child(trigger);
+    row.style = row.style.w_full().shrink(0.0);
     if let Some(picker) = &effort_picker {
         row = row.children(side_chat_effort_controls(
             ctx,
@@ -1284,27 +1291,47 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     };
     let merged = chat.status == "merged";
     let count = active_edit_count(chat);
-    let mut footer = Element::row(Role::Region).with_style(side_chat_footer_style());
+    let mut footer = split_wrapping_row(8.0);
+    footer.style = footer.style.padding(Edges::xy(18.0, 11.0)).shrink(0.0);
+    let mut has_left = false;
     if merged {
+        has_left = true;
         footer = footer.child(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+                .with_style(
+                    LayoutStyle::row()
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .max_w_full()
+                        .shrink(1.0),
+                )
                 .child(
                     Element::container(Role::Region)
                         .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
                         .with_background(tokens.success)
                         .with_radius(3.0),
                 )
-                .child(label(
-                    "Merged into plan",
-                    11.0,
-                    FontWeight::Medium,
-                    tokens.text_secondary,
-                )),
+                .child(
+                    label(
+                        "Merged into plan",
+                        11.0,
+                        FontWeight::Medium,
+                        tokens.text_secondary,
+                    )
+                    .ellipsis(),
+                ),
         );
     } else if chat.applied_live {
-        let mut status = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0));
+        has_left = true;
+        let mut status = Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .gap(6.0)
+                .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
+                .shrink(1.0),
+        );
         if count > 0 {
             status = status.child(
                 Element::container(Role::Region)
@@ -1313,25 +1340,35 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                     .with_radius(3.0),
             );
         }
-        status = status.child(label(
-            format!("{count} applied inline"),
-            11.0,
-            FontWeight::Medium,
-            tokens.text_secondary,
-        ));
+        status = status.child(
+            label(
+                format!("{count} applied inline"),
+                11.0,
+                FontWeight::Medium,
+                tokens.text_secondary,
+            )
+            .ellipsis(),
+        );
         footer = footer.child(status);
     } else if count > 0 {
+        has_left = true;
         let noun = if count == 1 { "edit" } else { "edits" };
-        footer = footer.child(label(
-            format!("{count} live {noun} on this tab"),
-            11.0,
-            FontWeight::Regular,
-            tokens.text_secondary,
-        ));
+        footer = footer.child(
+            label(
+                format!("{count} live {noun} on this tab"),
+                11.0,
+                FontWeight::Regular,
+                tokens.text_secondary,
+            )
+            .ellipsis(),
+        );
+    }
+    if !has_left {
+        footer.style.justify_content = Justify::End;
     }
     let busy = ctx.state.is_loading(discard.clone());
     if merged {
-        return footer.child(spacer()).child(sm_action_button(
+        return footer.child(sm_action_button(
             ctx,
             "plan-side-close-tab",
             "Close tab",
@@ -1357,8 +1394,7 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         };
         let revert_blocked = replying || ctx.state.is_loading(revert.clone());
         let done_blocked = replying || ctx.state.is_loading(settle.clone());
-        let actions = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
+        let actions = wrapping_row(6.0)
             .child(sm_action_button(
                 ctx,
                 "plan-side-revert",
@@ -1377,15 +1413,14 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                 UiAction::run(settle),
                 done_blocked,
             ));
-        return footer.child(spacer()).child(actions);
+        return footer.child(actions);
     }
     let merge = PlanCommand::MergeSideChat {
         decision_id: chat.decision_id.clone(),
         chat_id: chat.id.clone(),
     };
     let blocked = replying || active_edit_count(chat) == 0 || ctx.state.is_loading(merge.clone());
-    let actions = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
+    let actions = wrapping_row(6.0)
         .child(sm_action_button(
             ctx,
             "plan-side-discard",
@@ -1404,7 +1439,7 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             UiAction::run(merge),
             blocked,
         ));
-    footer.child(spacer()).child(actions)
+    footer.child(actions)
 }
 
 fn has_draft(chat: &OrchPlanSideChat) -> bool {
@@ -1669,39 +1704,44 @@ pub fn unmerged_bar(ctx: &RenderCtx<'_>, decision: &OrchDecision) -> Option<Elem
     let approve = UiAction::ApproveDecision {
         decision_id: decision.id.clone(),
     };
-    Some(
-        row(8.0)
-            .with_role(Role::Alert)
-            .with_label("Unmerged side-chat edits")
-            .with_background(ctx.tokens.warning.with_alpha(0.12))
-            .child(paragraph(text, 12.0, ctx.tokens.text_primary, 1.4))
-            .child(spacer())
-            .child(action_button(
-                ctx,
-                "plan-unmerged-cancel",
-                "Cancel",
-                ButtonVariant::Ghost,
-                None,
-                CardsAction::CancelUnmergedApprove.into(),
-                false,
-            ))
-            .child(action_button(
-                ctx,
-                "plan-unmerged-approve",
-                "Approve base plan",
-                ButtonVariant::Secondary,
-                None,
-                approve,
-                false,
-            ))
-            .child(action_button(
-                ctx,
-                "plan-unmerged-merge",
-                "Merge all & approve",
-                ButtonVariant::Primary,
-                None,
-                CardsAction::MergeSideChats(decision.id.clone()).into(),
-                false,
-            )),
-    )
+    let mut bar = split_wrapping_row(8.0)
+        .with_role(Role::Alert)
+        .with_label("Unmerged side-chat edits")
+        .with_background(ctx.tokens.warning.with_alpha(0.12))
+        .child(
+            paragraph(text, 12.0, ctx.tokens.text_primary, 1.4)
+                .with_style(LayoutStyle::default().min_w(0.0).max_w_full()),
+        )
+        .child(
+            wrapping_row(6.0)
+                .child(action_button(
+                    ctx,
+                    "plan-unmerged-cancel",
+                    "Cancel",
+                    ButtonVariant::Ghost,
+                    None,
+                    CardsAction::CancelUnmergedApprove.into(),
+                    false,
+                ))
+                .child(action_button(
+                    ctx,
+                    "plan-unmerged-approve",
+                    "Approve base plan",
+                    ButtonVariant::Secondary,
+                    None,
+                    approve,
+                    false,
+                ))
+                .child(action_button(
+                    ctx,
+                    "plan-unmerged-merge",
+                    "Merge all & approve",
+                    ButtonVariant::Primary,
+                    None,
+                    CardsAction::MergeSideChats(decision.id.clone()).into(),
+                    false,
+                )),
+        );
+    bar.style = bar.style.padding(Edges::xy(22.0, 8.0)).shrink(0.0);
+    Some(bar)
 }

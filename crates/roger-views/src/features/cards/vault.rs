@@ -5,7 +5,9 @@ use roger_core::{
     Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, IconKind, Role, Secrecy,
     SettingsSection, TextAlign, TextStyle, UiAction, VaultCardAction,
 };
-use roger_kit::{badge, divider, hstack, label, text_field, ButtonVariant, FieldProps, Tone};
+use roger_kit::{
+    badge, divider, label, text_field, wrapping_row, ButtonVariant, FieldProps, Tone,
+};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{VaultCard, VaultCardKind};
 use roger_state::features::cards::vault::{vault_card_project_field, vault_card_value_field};
@@ -285,13 +287,13 @@ impl Card<'_, '_> {
             input_row
         };
 
+        let mut header = wrapping_row(8.0)
+            .child(self.subtitle("Secret value"))
+            .child(badge(&self.card.key, Tone::Neutral, tokens));
+        header.style = header.style.w_full().shrink(0.0);
         Element::column(Role::Region)
             .with_style(LayoutStyle::column().w_full().gap(5.0).shrink(0.0))
-            .child(
-                row()
-                    .child(self.subtitle("Secret value"))
-                    .child(badge(&self.card.key, Tone::Neutral, tokens)),
-            )
+            .child(header)
             .child(input_row)
     }
 
@@ -345,6 +347,16 @@ impl Card<'_, '_> {
 
     fn add_to_vault_metadata(&self) -> Element {
         let tokens = self.ctx.tokens;
+        let mut header = wrapping_row(8.0)
+            .child(Element::icon(IconKind::Lock, tokens.accent_text, 13.0))
+            .child(label(
+                "Staged blind drop",
+                12.0,
+                FontWeight::SemiBold,
+                tokens.text_primary,
+            ))
+            .child(badge(&self.card.key, Tone::Accent, tokens));
+        header.style = header.style.w_full().shrink(0.0);
         let mut box_col = Element::column(Role::Region)
             .with_test_id(format!("vault-card:{}:metadata", self.card.id))
             .with_style(
@@ -357,17 +369,7 @@ impl Card<'_, '_> {
             .with_background(tokens.bg_elevated)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(tokens.radius_md)
-            .child(
-                row()
-                    .child(Element::icon(IconKind::Lock, tokens.accent_text, 13.0))
-                    .child(label(
-                        "Staged blind drop",
-                        12.0,
-                        FontWeight::SemiBold,
-                        tokens.text_primary,
-                    ))
-                    .child(badge(&self.card.key, Tone::Accent, tokens)),
-            );
+            .child(header);
 
         let mut meta_parts = Vec::new();
         if let Some(len) = self.card.byte_len {
@@ -457,6 +459,7 @@ impl Card<'_, '_> {
                     .align(Align::Center)
                     .px(12.0)
                     .py(10.0)
+                    .min_w(0.0)
                     .shrink(0.0),
             )
             .with_radius(tokens.radius_md)
@@ -470,10 +473,7 @@ impl Card<'_, '_> {
             ))
             .with_background(bg)
             .child(mark)
-            .child(
-                hstack(6.0)
-                    .child(label(title, 12.5, FontWeight::Medium, tokens.text_primary)),
-            );
+            .child(label(title, 12.5, FontWeight::Medium, tokens.text_primary).ellipsis());
         if live {
             option.with_action(self.action(VaultCardAction::ToggleGrantToProject))
         } else {

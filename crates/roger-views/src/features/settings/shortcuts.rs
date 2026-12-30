@@ -1,11 +1,11 @@
-use super::widgets::{column, fill, row, View};
+use super::widgets::{column, fill, row, wrapping_row, View};
 use super::Section;
 use roger_core::{
     Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, RecordTarget, Role,
     SettingsAction, TextAlign, TextStyle,
 };
-use roger_kit::{divider, label, spacer, ButtonVariant, MenuItem};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_kit::{divider, label, spacer, split_wrapping_row, ButtonVariant, MenuItem};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_state::features::settings::command_name;
 use roger_state::logic::integrations::shortcuts::{
     format_accelerator, ShortcutAction, ShortcutBinding, ShortcutCommand, BUILTIN_SHORTCUTS,
@@ -50,6 +50,8 @@ fn recorder_button(
                 .padding(Edges::xy(9.0, 0.0))
                 .gap(6.0)
                 .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
                 .shrink(0.0),
         )
         .with_background(tokens.bg_elevated)
@@ -59,7 +61,7 @@ fn recorder_button(
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .capture_keys()
-        .child(label(prompt, 12.0, FontWeight::Medium, tokens.text_strong))
+        .child(label(prompt, 12.0, FontWeight::Medium, tokens.text_strong).ellipsis())
         .child(view.kbd("Esc", true));
     if let Some(suffix) = suffix {
         rec = rec.child(label(suffix, 12.0, FontWeight::Regular, tokens.text_muted));
@@ -213,12 +215,15 @@ fn custom(view: &View<'_>) -> Element {
             )
         };
         let add_row = |name: &str, control: Element| {
-            row(12.0)
+            split_wrapping_row(12.0)
                 .with_style(
                     LayoutStyle::row()
                         .w_full()
                         .gap(12.0)
                         .align(Align::Center)
+                        .justify(Justify::SpaceBetween)
+                        .wrapping()
+                        .min_w(0.0)
                         .shrink(0.0),
                 )
                 .child(label(
@@ -227,7 +232,6 @@ fn custom(view: &View<'_>) -> Element {
                     FontWeight::Medium,
                     tokens.text_secondary,
                 ))
-                .child(spacer())
                 .child(control)
         };
         card = card.child(
@@ -353,22 +357,17 @@ fn binding(view: &View<'_>, shortcut: &ShortcutBinding) -> Element {
         trigger
     };
 
-    let mut row_el = row(10.0)
-        .with_test_id(format!("shortcut-{id}"))
+    let left = row(10.0)
         .with_style(
             LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(8.0, 6.0))
                 .gap(10.0)
                 .align(Align::Center)
-                .shrink(0.0),
+                .min_w(0.0)
+                .max_w_full(),
         )
-        .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(tokens.radius_md)
         .child(Element::icon(IconKind::Command, tokens.text_muted, 13.0))
-        .child(view.select(&select, "Action for shortcut", action, commands))
-        .child(spacer())
+        .child(view.select(&select, "Action for shortcut", action, commands));
+    let right = wrapping_row(8.0)
         .child(keys_el)
         .child(view.switch(
             &format!("shortcut-enabled-{id}"),
@@ -382,6 +381,24 @@ fn binding(view: &View<'_>, shortcut: &ShortcutBinding) -> Element {
             IconKind::Trash2,
             SettingsAction::RemoveShortcut(id.clone()),
         ));
+    let mut row_el = split_wrapping_row(10.0)
+        .with_test_id(format!("shortcut-{id}"))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(8.0, 6.0))
+                .gap(10.0)
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .wrapping()
+                .min_w(0.0)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_md)
+        .child(left)
+        .child(right);
     if !shortcut.enabled {
         row_el = row_el.with_effects(0.55, 0.0, 0.0);
     }
@@ -401,34 +418,41 @@ fn builtin(view: &View<'_>) -> Element {
                     .padding(Edges::xy(8.0, 5.0))
                     .gap(12.0)
                     .align(Align::Center)
+                    .min_w(0.0)
                     .shrink(0.0),
             )
             .child(
                 fill(1.0)
-                    .child(Element::text(
-                        item.label,
-                        TextStyle {
-                            font: FontKind::Sans,
-                            size: 13.0,
-                            weight: FontWeight::Medium,
-                            line_height: 1.45,
-                            color: tokens.text_primary,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
-                    ))
-                    .child(Element::text(
-                        item.description,
-                        TextStyle {
-                            font: FontKind::Sans,
-                            size: 11.5,
-                            weight: FontWeight::Regular,
-                            line_height: 1.45,
-                            color: tokens.text_muted,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
-                    )),
+                    .child(
+                        Element::text(
+                            item.label,
+                            TextStyle {
+                                font: FontKind::Sans,
+                                size: 13.0,
+                                weight: FontWeight::Medium,
+                                line_height: 1.45,
+                                color: tokens.text_primary,
+                                align: TextAlign::Left,
+                                wrap: false,
+                            },
+                        )
+                        .ellipsis(),
+                    )
+                    .child(
+                        Element::text(
+                            item.description,
+                            TextStyle {
+                                font: FontKind::Sans,
+                                size: 11.5,
+                                weight: FontWeight::Regular,
+                                line_height: 1.45,
+                                color: tokens.text_muted,
+                                align: TextAlign::Left,
+                                wrap: true,
+                            },
+                        )
+                        .with_style(LayoutStyle::default().min_w(0.0).max_w_full()),
+                    ),
             )
             .child(view.kbd(&shown(item.keys), false));
         list = list.child(if i < last {

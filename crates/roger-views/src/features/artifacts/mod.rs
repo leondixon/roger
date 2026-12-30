@@ -27,7 +27,7 @@ use roger_core::{
     UiAction,
 };
 use roger_kit::{
-    label, rich::MarkdownView, virtual_list, virtual_list_around, ButtonVariant, Tone,
+    label, rich::MarkdownView, virtual_list, virtual_list_around, wrapping_row, ButtonVariant, Tone,
 };
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
 use roger_protocol::{ArtifactCommand, OrchArtifact, OrchTask};
@@ -320,14 +320,7 @@ fn rail_item(
         .any(|version| Some(version.id.as_str()) == selected);
     let id = format!("artifact-rail-{}", artifact.id);
     let hovered = ctx.is_hovered(&id);
-    let mut meta = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::new(0.0, 0.0, 0.0, 19.0))
-                .gap(5.0)
-                .align(Align::Center),
-        )
+    let mut meta = wrapping_row(5.0)
         .child(xs_badge(
             artifact_kind_label(&artifact.kind),
             artifact_badge_tone(ctx, artifact),
@@ -335,6 +328,7 @@ fn rail_item(
             false,
             tokens,
         ));
+    meta.style = meta.style.w_full().padding(Edges::new(0.0, 0.0, 0.0, 19.0));
     if index == 0 {
         meta = meta.child(xs_badge("Latest", Tone::Muted, true, false, tokens));
     }
@@ -389,7 +383,13 @@ fn rail_item(
         tokens.text_muted
     };
     let top = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(7.0).align(Align::Center))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .gap(7.0)
+                .align(Align::Center),
+        )
         .child(Element::icon(kind_icon(ctx, artifact), icon_color, 12.0))
         .child(
             label(
@@ -515,12 +515,14 @@ fn version_tabs(
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(32.0)
+                .min_h(32.0)
                 .shrink(0.0)
                 .px(12.0)
+                .py(4.0)
                 .gap(4.0)
                 .align(Align::Center)
-                .clip(),
+                .wrapping()
+                .min_w(0.0),
         )
         .arrow_navigation(true);
     for (index, version) in group.versions.iter().enumerate() {

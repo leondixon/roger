@@ -1,17 +1,18 @@
+use roger_backend_models::worker_types::AgentProblemKind;
+use super::check_log;
 use super::host::free_bytes;
 use super::source::{self, CopySpec};
 use super::wire::{
     BackupReply, CheckAsk, CheckReply, StartAsk, StartReply, CHUNK_BYTES, SHA256_HEADER,
 };
 use super::HUB_HTTPS_PORT;
-use crate::app::AppState;
+use crate::app::ServerState;
 use crate::events::ServerEvent;
-use crate::hub::cli::HUB_LAUNCHD_LABEL;
 use crate::mcp::secrets::write_private;
 use crate::runtime::providers;
 use crate::sync;
 use crate::sync::wire::SyncState;
-use crate::worker::launchd::plist_path_for;
+use futures_util::future::join_all;
 use roger_protocol::{
     SyncHubConfig, TransferCheck, TransferProblem, TransferReport, TransferState, TransferStatus,
     TransferStep, TransferStepName, TransferStepState,
@@ -23,7 +24,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -33,9 +34,11 @@ mod tests;
 
 const RECORD_FILE: &str = "hub-transfer.json";
 const TOKEN_KEY: &str = "hub-transfer/token";
-const NEEDED_FREE_BYTES: u64 = 100_000_000_000;
-const NEEDED_TOTAL_RAM_BYTES: u64 = 16_000_000_000;
-const NEEDED_AVAILABLE_RAM_BYTES: u64 = 4_000_000_000;
+const NEEDED_FREE_BYTES: u64 = 32_000_000_000;
+/// why: a "4 GB" board reports less than 4 GB of usable memory.
+const NEEDED_TOTAL_RAM_BYTES: u64 = 3_700_000_000;
+const NEEDED_AVAILABLE_RAM_BYTES: u64 = 1_000_000_000;
+const TARGET_SPARE_BYTES: u64 = 2_000_000_000;
 const SPARE_BYTES: u64 = 1_000_000_000;
 const QUICK_REQUEST: Duration = Duration::from_secs(120);
 /// why: cloning every project and copying a large database both take this long on a slow link.
@@ -82,6 +85,7 @@ impl Default for Surroundings {
 #[derive(Default)]
 pub struct TransferService {
     busy: AtomicBool,
+    check_log: Mutex<()>,
     surroundings: Surroundings,
 }
 
@@ -90,6 +94,7 @@ impl TransferService {
     pub fn new(surroundings: Surroundings) -> Self {
         Self {
             busy: AtomicBool::new(false),
+            check_log: Mutex::default(),
             surroundings,
         }
     }
@@ -119,19 +124,19 @@ struct Mini {
     client: reqwest::Client,
 }
 
-fn record_path(state: &AppState) -> PathBuf {
+fn record_path(state: &ServerState) -> PathBuf {
     state.data_dir.join(RECORD_FILE)
 }
 
-fn outgoing_dir(state: &AppState, id: &str) -> PathBuf {
+fn outgoing_dir(state: &ServerState, id: &str) -> PathBuf {
     state.data_dir.join("hub-transfer-outgoing").join(id)
 }
 
-pub fn backup_dir(state: &AppState, id: &str) -> PathBuf {
+pub fn backup_dir(state: &ServerState, id: &str) -> PathBuf {
     state.data_dir.join("hub-transfer-backups").join(id)
 }
 
-fn load(state: &AppState) -> Result<Option<Record>, String> {
+fn load(state: &ServerState) -> Result<Option<Record>, String> {
     let path = record_path(state);
     match fs::read(&path) {
         Ok(json) => serde_json::from_slice(&json)
@@ -142,7 +147,7 @@ fn load(state: &AppState) -> Result<Option<Record>, String> {
     }
 }
 
-fn save(state: &AppState, record: &Record) -> Result<(), String> {
+fn save(state: &ServerState, record: &Record) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?;
     write_private(&record_path(state), &json)?;
     state
@@ -151,11 +156,11 @@ fn save(state: &AppState, record: &Record) -> Result<(), String> {
     Ok(())
 }
 
-pub fn status(state: &AppState) -> Result<Option<TransferStatus>, String> {
+pub fn status(state: &ServerState) -> Result<Option<TransferStatus>, String> {
     Ok(load(state)?.map(|record| record.status))
 }
 
-pub fn connection(state: &AppState) -> Result<Option<SyncHubConfig>, String> {
+pub fn connection(state: &ServerState) -> Result<Option<SyncHubConfig>, String> {
     let Some(record) = load(state)?.filter(|r| r.status.state == TransferState::Done) else {
         return Ok(None);
     };
@@ -166,7 +171,7 @@ pub fn connection(state: &AppState) -> Result<Option<SyncHubConfig>, String> {
         .map(|(address, token)| SyncHubConfig { address, token }))
 }
 
-pub fn forget_connection(state: &AppState) -> Result<(), String> {
+pub fn forget_connection(state: &ServerState) -> Result<(), String> {
     state.mcp.secrets().remove(TOKEN_KEY)
 }
 
@@ -177,7 +182,7 @@ fn under_way(state: TransferState) -> bool {
     )
 }
 
-fn worker(state: &AppState, node_id: &str) -> Result<Mini, String> {
+fn worker(state: &ServerState, node_id: &str) -> Result<Mini, String> {
     let node = state
         .db
         .get_worker_node(node_id)?
@@ -299,6 +304,10 @@ fn gigabytes(bytes: u64) -> u64 {
     bytes / 1_000_000_000
 }
 
+fn exact_gigabytes(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / 1e9)
+}
+
 fn listed(items: &[String]) -> String {
     items.join(", ")
 }
@@ -312,7 +321,7 @@ fn checked(name: &str, ok: bool, detail: String, fix: &str) -> TransferCheck {
     }
 }
 
-async fn signed_in_here(state: &AppState) -> Result<Vec<String>, String> {
+async fn signed_in_here(state: &ServerState) -> Result<Vec<String>, String> {
     if let Some(agents) = &state.hub_transfer.surroundings.signed_in_agents {
         return Ok(agents.clone());
     }
@@ -328,14 +337,67 @@ async fn signed_in_here(state: &AppState) -> Result<Vec<String>, String> {
     .collect())
 }
 
-fn hub_installed_here(state: &AppState) -> Result<bool, String> {
+fn hub_installed_here(state: &ServerState) -> Result<bool, String> {
     match state.hub_transfer.surroundings.hub_installed_here {
         Some(installed) => Ok(installed),
-        None => Ok(plist_path_for(HUB_LAUNCHD_LABEL)?.is_file()),
+        None => super::host::hub_service_installed(),
     }
 }
 
-pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, String> {
+struct Unanswering {
+    ids: Vec<String>,
+    switched_on_names: Vec<String>,
+}
+
+async fn unanswering_workers(state: &ServerState, target: &str) -> Result<Unanswering, String> {
+    let mut nodes = state.db.list_worker_nodes()?;
+    nodes.retain(|node| node.id != target);
+    let answers = join_all(nodes.iter().map(|node| async {
+        match worker(state, &node.id) {
+            Ok(other) => state
+                .workers
+                .probe_node(&other.url, &other.token)
+                .await
+                .is_ok(),
+            Err(_) => false,
+        }
+    }))
+    .await;
+    let silent: Vec<_> = nodes
+        .into_iter()
+        .zip(answers)
+        .filter(|(_, answered)| !answered)
+        .map(|(node, _)| node)
+        .collect();
+    Ok(Unanswering {
+        ids: silent.iter().map(|node| node.id.clone()).collect(),
+        switched_on_names: silent
+            .into_iter()
+            .filter(|node| node.enabled)
+            .map(|node| node.name)
+            .collect(),
+    })
+}
+
+pub async fn check(state: &ServerState, node_id: &str) -> Result<TransferReport, String> {
+    let mut report = inspect(state, node_id).await?;
+    let saved = state.mcp.secrets().export_prefix("").and_then(|secrets| {
+        let _one_at_a_time = state
+            .hub_transfer
+            .check_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        check_log::append(&state.data_dir, &report, secrets.values())
+    });
+    if let Err(e) = saved {
+        report
+            .warnings
+            .push(format!("These check results were not saved: {e}"));
+    }
+    Ok(report)
+}
+
+async fn inspect(state: &ServerState, node_id: &str) -> Result<TransferReport, String> {
     let mini = worker(state, node_id)?;
     let name = mini.name.clone();
     let mut report = TransferReport {
@@ -344,20 +406,26 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
         ..Default::default()
     };
     let checks = &mut report.checks;
+    let warnings = &mut report.warnings;
 
+    let (this_machine_title, this_machine_lower) = if cfg!(target_os = "macos") {
+        ("This Mac", "this Mac")
+    } else {
+        ("This machine", "this machine")
+    };
     let alone = !state.hub_identity.hub && !sync::is_connected(state);
     let installed = hub_installed_here(state)?;
     checks.push(checked(
-        "This Mac",
+        this_machine_title,
         alone && !installed,
         if !alone {
-            "This Mac already uses or is a hub".to_string()
+            format!("{this_machine_title} already uses or is a hub")
         } else if installed {
-            "A hub service is installed on this Mac".to_string()
+            format!("A hub service is installed on {this_machine_lower}")
         } else {
             "Only this Roger holds your threads".to_string()
         },
-        "Disconnect in Settings, or run `roger-backend hub uninstall` on this Mac.",
+        &format!("Disconnect in Settings, or run `roger-backend hub uninstall` on {this_machine_lower}."),
     ));
 
     let probe = match state.workers.probe_node(&mini.url, &mini.token).await {
@@ -404,11 +472,19 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
         }
     };
 
+    let is_linux = probe.os.eq_ignore_ascii_case("linux");
+    warnings.extend(reply.warnings);
+
+    let size = source::data_size(state)?;
+    let min_free = NEEDED_FREE_BYTES.max(size.saturating_mul(2).saturating_add(TARGET_SPARE_BYTES));
     checks.push(checked(
         "Disk space",
-        reply.free_bytes >= NEEDED_FREE_BYTES,
+        reply.free_bytes >= min_free,
         format!("{name} has {} GB free", gigabytes(reply.free_bytes)),
-        &format!("Free up space on {name}; 100 GB is needed."),
+        &format!(
+            "Free up space on {name}; at least {} GB is needed.",
+            gigabytes(min_free)
+        ),
     ));
     checks.push(checked(
         "Memory",
@@ -416,72 +492,126 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
             && reply.available_ram_bytes >= NEEDED_AVAILABLE_RAM_BYTES,
         format!(
             "{name} has {} GB, {} GB available",
-            gigabytes(reply.total_ram_bytes),
-            gigabytes(reply.available_ram_bytes)
+            exact_gigabytes(reply.total_ram_bytes),
+            exact_gigabytes(reply.available_ram_bytes)
         ),
-        &format!("Close apps on {name}; 16 GB with 4 GB available is needed."),
+        &format!("Close apps on {name}; 4 GB with 1 GB available is needed."),
     ));
-    let size = source::data_size(state)?;
     let room = free_bytes(&state.data_dir)?;
     checks.push(checked(
         "Room for the backup",
         room >= size.saturating_mul(2).saturating_add(SPARE_BYTES),
-        format!("This Mac has {} GB free", gigabytes(room)),
-        "Free up space on this Mac.",
+        format!("{this_machine_title} has {} GB free", gigabytes(room)),
+        &format!("Free up space on {this_machine_lower}."),
     ));
-    let missing: Vec<String> = signed_in_here(state)
-        .await?
-        .into_iter()
-        .filter(|id| {
-            !probe
-                .capabilities
-                .agents
-                .iter()
-                .any(|agent| &agent.id == id && agent.logged_in)
+    let here = signed_in_here(state).await?;
+    let missing: Vec<(&String, String, String)> = here
+        .iter()
+        .filter_map(|id| {
+            let agent = probe.capabilities.agents.iter().find(|a| &a.id == id);
+            if agent.is_some_and(|a| a.logged_in) {
+                return None;
+            }
+            let (reason, fix) = match agent.and_then(|a| a.problem.as_ref()) {
+                Some(problem) => {
+                    let mut reason = format!("{id} {}", problem.kind.reason());
+                    if problem.kind == AgentProblemKind::FailedToRun {
+                        reason = format!("{reason} ({})", problem.detail);
+                    }
+                    (reason, problem.kind.fix(id, &name))
+                }
+                None => (
+                    format!("{id} is unavailable"),
+                    format!("Update the worker on {name} in Settings, Workers to see why."),
+                ),
+            };
+            Some((id, reason, fix))
         })
         .collect();
+    let any_shared = here.is_empty() || missing.len() < here.len();
+    let reasons = missing
+        .iter()
+        .map(|(_, reason, _)| reason.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let mut fixes: Vec<&str> = missing.iter().map(|(_, _, fix)| fix.as_str()).collect();
+    fixes.dedup();
+    let fixes = fixes.join(" ");
+    let fix = if missing.len() > 1 {
+        format!("Get at least one agent working. {fixes}")
+    } else {
+        fixes
+    };
+    if any_shared && !missing.is_empty() {
+        warnings.push(format!("On {name}: {reasons}"));
+    }
     checks.push(checked(
         "Agents signed in",
-        missing.is_empty(),
+        any_shared,
         if missing.is_empty() {
-            format!("{name} has the same agents as this Mac")
+            format!("{name} has the same agents as {this_machine_lower}")
+        } else if any_shared {
+            format!("{name} has some of the agents of {this_machine_lower}")
         } else {
-            format!("Not signed in on {name}: {}", listed(&missing))
+            format!("On {name}: {reasons}")
         },
-        &format!("Sign in those agents on {name}."),
+        &fix,
     ));
-    let phone_problem = if !reply.web_client {
-        Some("Its Roger has no phone app")
-    } else if reply.tailscale_name.is_none() {
-        Some("Tailscale gives it no name")
-    } else if !reply.https_port_free {
-        Some("HTTPS port 8443 is already in use")
-    } else if !reply.funnel_off {
-        Some("Tailscale Funnel is on for port 8443")
+    if is_linux && !reply.web_client {
+        checks.push(checked(
+            "Phone app",
+            true,
+            "Not built on this Linux machine (hub will run without /m/)".to_string(),
+            "",
+        ));
+        warnings.push(format!(
+            "{name} has no built phone app (web/ folder). The hub will work for desktop clients and workers; build it with `scripts/build-web.sh` if you want /m/."
+        ));
     } else {
-        None
-    };
-    let phone_fix = if reply.web_client {
-        format!("Fix this in Tailscale on {name}, then check again.")
+        let phone_problem = if !reply.web_client {
+            Some("Its Roger has no phone app")
+        } else if reply.tailscale_name.is_none() {
+            Some("Tailscale gives it no name")
+        } else if !reply.https_port_free {
+            Some("HTTPS port 8443 is already in use")
+        } else if !reply.funnel_off {
+            Some("Tailscale Funnel is on for port 8443")
+        } else {
+            None
+        };
+        let phone_fix = if reply.web_client {
+            format!("Fix this in Tailscale on {name}, then check again.")
+        } else if is_linux {
+            format!("Build the phone app on {name} with `scripts/build-web.sh`.")
+        } else {
+            format!(
+                "On {name}, run `/Applications/Roger.app/Contents/MacOS/roger-backend worker install`."
+            )
+        };
+        checks.push(checked(
+            "Phone app",
+            phone_problem.is_none(),
+            phone_problem
+                .unwrap_or("Can be served over HTTPS on port 8443")
+                .to_string(),
+            &phone_fix,
+        ));
+    }
+    if is_linux {
+        checks.push(checked(
+            "Secret storage",
+            reply.keychain_ok,
+            format!("Saved keys are encrypted with {name}'s local key file"),
+            &format!("Ensure ~/.config/roger/mcp_secrets.key is readable and writable on {name}."),
+        ));
     } else {
-        format!(
-            "On {name}, run `/Applications/Roger.app/Contents/MacOS/roger-backend worker install`."
-        )
-    };
-    checks.push(checked(
-        "Phone app",
-        phone_problem.is_none(),
-        phone_problem
-            .unwrap_or("Can be served over HTTPS on port 8443")
-            .to_string(),
-        &phone_fix,
-    ));
-    checks.push(checked(
-        "Keychain",
-        reply.keychain_ok,
-        format!("Saved keys are locked with {name}'s Keychain"),
-        &format!("Log in on {name} and unlock its Keychain."),
-    ));
+        checks.push(checked(
+            "Keychain",
+            reply.keychain_ok,
+            format!("Saved keys are locked with {name}'s Keychain"),
+            &format!("Log in on {name} and unlock its Keychain."),
+        ));
+    }
     checks.push(checked(
         "Projects",
         reply.unreadable_repos.is_empty(),
@@ -493,36 +623,18 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
         "Add a GitHub token for them in Settings.",
     ));
 
-    let mut unreachable = Vec::new();
-    for node in state.db.list_worker_nodes()? {
-        if node.enabled && node.id != node_id {
-            let other = worker(state, &node.id)?;
-            if state
-                .workers
-                .probe_node(&other.url, &other.token)
-                .await
-                .is_err()
-            {
-                unreachable.push(node.name);
-            }
-        }
+    let silent = unanswering_workers(state, node_id).await?;
+    for worker_name in &silent.switched_on_names {
+        warnings.push(format!(
+            "{worker_name} did not answer and will catch up when it is back."
+        ));
     }
-    checks.push(checked(
-        "Workers",
-        unreachable.is_empty(),
-        if unreachable.is_empty() {
-            "All switched-on workers answer".to_string()
-        } else {
-            format!("No answer from {}", listed(&unreachable))
-        },
-        "Wake them, or switch them off in Settings.",
-    ));
-    let busy = source::busy_worker_threads(state).await?;
+    let busy = source::busy_worker_threads(state, &silent.ids).await?;
     checks.push(checked(
         "No thread working",
         busy.is_empty(),
         if busy.is_empty() {
-            "No worker has a turn running".to_string()
+            "No worker that answers has a turn running".to_string()
         } else {
             format!("Still working: {}", listed(&busy))
         },
@@ -550,10 +662,9 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
         &format!("Run `roger-backend hub uninstall` on {name}."),
     ));
 
-    report.warnings = reply.warnings;
     let handed = source::handover_threads(state, node_id)?.len();
     if handed > 0 {
-        report.warnings.push(format!(
+        warnings.push(format!(
             "{handed} unfinished worker thread(s) move to {name}."
         ));
     }
@@ -561,7 +672,7 @@ pub async fn check(state: &AppState, node_id: &str) -> Result<TransferReport, St
 }
 
 /// why: must be called from inside the runtime, as the run goes on after the reply.
-pub fn start(state: &AppState, node_id: &str) -> Result<TransferStatus, String> {
+pub fn start(state: &ServerState, node_id: &str) -> Result<TransferStatus, String> {
     let target = worker(state, node_id)?.name;
     if state.hub_transfer.busy.swap(true, Ordering::SeqCst) {
         return Err("A transfer is already running.".to_string());
@@ -583,7 +694,7 @@ pub fn start(state: &AppState, node_id: &str) -> Result<TransferStatus, String> 
     Ok(status)
 }
 
-fn begin(state: &AppState, node_id: &str, target: String) -> Result<Record, String> {
+fn begin(state: &ServerState, node_id: &str, target: String) -> Result<Record, String> {
     if load(state)?.is_some_and(|record| under_way(record.status.state)) {
         return Err("A transfer is still being undone.".to_string());
     }
@@ -623,7 +734,7 @@ enum Stopped {
     Crashed,
 }
 
-fn trip(state: &AppState, step: TransferStepName, moment: Moment) -> Result<(), Stopped> {
+fn trip(state: &ServerState, step: TransferStepName, moment: Moment) -> Result<(), Stopped> {
     let fault = state
         .hub_transfer
         .surroundings
@@ -645,7 +756,7 @@ fn problem(step: TransferStepName, what: String) -> Stopped {
     })
 }
 
-async fn run(state: &AppState, mut record: Record) {
+async fn run(state: &ServerState, mut record: Record) {
     match forward(state, &mut record).await {
         Ok(()) => {}
         Err(Stopped::Crashed) => {}
@@ -665,7 +776,7 @@ async fn run(state: &AppState, mut record: Record) {
     }
 }
 
-async fn forward(state: &AppState, record: &mut Record) -> Result<(), Stopped> {
+async fn forward(state: &ServerState, record: &mut Record) -> Result<(), Stopped> {
     for name in TransferStepName::ALL {
         set_step(record, name, TransferStepState::Running);
         save(state, record).map_err(|e| problem(name, e))?;
@@ -681,7 +792,7 @@ async fn forward(state: &AppState, record: &mut Record) -> Result<(), Stopped> {
 }
 
 async fn step(
-    state: &AppState,
+    state: &ServerState,
     record: &mut Record,
     name: TransferStepName,
 ) -> Result<(), Stopped> {
@@ -698,7 +809,7 @@ async fn step(
     done.map_err(|e| problem(name, e))
 }
 
-async fn check_step(state: &AppState, record: &mut Record) -> Result<(), Stopped> {
+async fn check_step(state: &ServerState, record: &mut Record) -> Result<(), Stopped> {
     let failed = |e| problem(TransferStepName::Check, e);
     let report = check(state, &record.status.node_id).await.map_err(failed)?;
     record.status.warnings = report.warnings.clone();
@@ -712,7 +823,7 @@ async fn check_step(state: &AppState, record: &mut Record) -> Result<(), Stopped
     }
 }
 
-async fn pause_step(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn pause_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let settings = state.db.get_settings()?;
     record.autopilot = settings.ticket_manager_autopilot;
     record.queue_paused = settings.compute_queue_paused;
@@ -721,7 +832,7 @@ async fn pause_step(state: &AppState, record: &mut Record) -> Result<(), String>
     source::pause(state)
 }
 
-async fn backup_step(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn backup_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let id = record.status.id.clone();
     let mini = worker(state, &record.status.node_id)?;
     let dest = backup_dir(state, &id);
@@ -733,8 +844,9 @@ async fn backup_step(state: &AppState, record: &mut Record) -> Result<(), String
     mini.ask::<BackupReply>(request).await.map(|_| ())
 }
 
-async fn switch_off_step(state: &AppState, record: &mut Record) -> Result<(), String> {
-    let busy = source::busy_worker_threads(state).await?;
+async fn switch_off_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
+    let silent = unanswering_workers(state, &record.status.node_id).await?;
+    let busy = source::busy_worker_threads(state, &silent.ids).await?;
     if !busy.is_empty() {
         return Err(format!("A thread started working: {}", listed(&busy)));
     }
@@ -749,7 +861,7 @@ async fn switch_off_step(state: &AppState, record: &mut Record) -> Result<(), St
     source::switch_workers_off(state, &record.workers_on).await
 }
 
-async fn copy_step(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn copy_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let id = record.status.id.clone();
     let node_id = record.status.node_id.clone();
     let mini = worker(state, &node_id)?;
@@ -804,7 +916,7 @@ async fn patch_hub(
         .map(|_| ())
 }
 
-fn new_hub(state: &AppState, record: &Record) -> Result<SyncHubConfig, String> {
+fn new_hub(state: &ServerState, record: &Record) -> Result<SyncHubConfig, String> {
     let token = state.mcp.secrets().get(TOKEN_KEY)?;
     record
         .hub_address
@@ -814,7 +926,7 @@ fn new_hub(state: &AppState, record: &Record) -> Result<SyncHubConfig, String> {
         .ok_or_else(|| "The new hub's address was lost.".to_string())
 }
 
-async fn start_step(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn start_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let id = record.status.id.clone();
     let mini = worker(state, &record.status.node_id)?;
     record.start_requested = true;
@@ -854,7 +966,7 @@ async fn start_step(state: &AppState, record: &mut Record) -> Result<(), String>
     Ok(())
 }
 
-async fn connect_step(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn connect_step(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let mini = worker(state, &record.status.node_id)?;
     let hub = new_hub(state, record)?;
     source::hand_over(state, &record.handed, &record.hub_machine)?;
@@ -891,14 +1003,14 @@ async fn connect_step(state: &AppState, record: &mut Record) -> Result<(), Strin
 }
 
 /// why: once the Mini is told to remove its worker there is no way back, so nothing here fails the run.
-async fn finish(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn finish(state: &ServerState, record: &mut Record) -> Result<(), String> {
     record.committed = true;
     save(state, record)?;
     settle(state, record).await;
     Ok(())
 }
 
-async fn settle(state: &AppState, record: &mut Record) {
+async fn settle(state: &ServerState, record: &mut Record) {
     let id = record.status.id.clone();
     let node_id = record.status.node_id.clone();
     let target = record.status.target.clone();
@@ -939,7 +1051,7 @@ async fn settle(state: &AppState, record: &mut Record) {
 }
 
 /// why: the new hub must be confirmed stopped before anything here drives a worker again.
-async fn undo_once(state: &AppState, record: &mut Record) -> Result<(), String> {
+async fn undo_once(state: &ServerState, record: &mut Record) -> Result<(), String> {
     let id = record.status.id.clone();
     if record.connected {
         sync::leave_hub(state).await;
@@ -970,7 +1082,7 @@ async fn undo_once(state: &AppState, record: &mut Record) -> Result<(), String> 
     Ok(())
 }
 
-async fn undo(state: &AppState, record: &mut Record) {
+async fn undo(state: &ServerState, record: &mut Record) {
     record.status.state = TransferState::RollingBack;
     loop {
         if let Err(e) = save(state, record) {
@@ -998,7 +1110,7 @@ async fn undo(state: &AppState, record: &mut Record) {
 }
 
 /// why: a transfer cut short by a restart is rolled back, unless it was already past the point of return.
-pub fn recover(state: &AppState) {
+pub fn recover(state: &ServerState) {
     let record = match load(state) {
         Ok(Some(record)) if under_way(record.status.state) => record,
         Ok(_) => return,

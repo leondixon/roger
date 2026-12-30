@@ -262,25 +262,28 @@ fn row(ctx: &RenderCtx<'_>, thread: &SlackThread, card_open: bool) -> Element {
         .child(row_text(&name, 12.0, weight, tokens.text_primary).ellipsis())
         .child(row_text(&thread.subject, 11.0, FontWeight::Regular, tokens.text_secondary).ellipsis());
     if thread.work_key.is_some() || card_open {
-        let mut meta_row = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).clip());
+        let mut meta_row = Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .gap(4.0)
+                .align(Align::Center)
+                .clip(),
+        );
         if let Some(key) = thread.work_key.as_deref() {
-            meta_row = meta_row.child(row_text(key, 11.0, FontWeight::Regular, tokens.accent_text));
+            meta_row =
+                meta_row.child(row_text(key, 11.0, FontWeight::Regular, tokens.accent_text).ellipsis());
             if card_open {
-                meta_row = meta_row.child(row_text(
-                    "· Card open",
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                ));
+                meta_row = meta_row.child(
+                    row_text("· Card open", 11.0, FontWeight::Regular, tokens.text_muted)
+                        .with_style(LayoutStyle::default().shrink(0.0)),
+                );
             }
         } else if card_open {
-            meta_row = meta_row.child(row_text(
-                "Card open",
-                11.0,
-                FontWeight::Regular,
-                tokens.text_muted,
-            ));
+            meta_row = meta_row.child(
+                row_text("Card open", 11.0, FontWeight::Regular, tokens.text_muted)
+                    .with_style(LayoutStyle::default().shrink(0.0)),
+            );
         }
         text = text.child(meta_row);
     }
@@ -529,19 +532,20 @@ fn message(
         .with_style(LayoutStyle::column().w_full().gap(3.0).shrink(0.0))
         .child(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-                .child(label(
-                    author,
-                    11.5,
-                    FontWeight::SemiBold,
-                    tokens.text_primary,
-                ))
-                .child(label(
-                    time.clone(),
-                    10.0,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                ))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .align(Align::Center),
+                )
+                .child(
+                    label(author, 11.5, FontWeight::SemiBold, tokens.text_primary).ellipsis(),
+                )
+                .child(
+                    label(time.clone(), 10.0, FontWeight::Regular, tokens.text_muted)
+                        .with_style(LayoutStyle::default().shrink(0.0)),
+                )
                 .child(spacer())
                 .child(tick),
         );
@@ -706,31 +710,35 @@ fn footer(ctx: &RenderCtx<'_>, thread: &SlackThread, name: &str) -> Element {
             tokens,
         )
         .with_disabled(!enabled);
-        add.style = add.style.w_full();
+        add.style = add.style.w_full().max_w_full().min_w(0.0);
         if let Some(reason) = offer.reason {
             add = add.with_tooltip(reason);
         }
         foot = foot.child(add);
         if let Some(reason) = offer.reason {
-            foot = foot.child(label(reason, 10.5, FontWeight::Regular, tokens.text_muted));
+            foot = foot.child(paragraph(reason, 10.5, tokens.text_muted, 1.35));
         }
     } else if let Some(added) = slack.added.get(id) {
         foot = foot.child(
             Element::row(Role::Region)
                 .with_label(added.clone())
-                .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .align(Align::Center),
+                )
                 .child(
                     Element::container(Role::Region)
                         .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
                         .with_background(tokens.success)
                         .with_radius(3.0),
                 )
-                .child(label(
-                    added.clone(),
-                    10.5,
-                    FontWeight::Regular,
-                    tokens.text_secondary,
-                )),
+                .child(
+                    paragraph(added.clone(), 10.5, tokens.text_secondary, 1.35)
+                        .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+                ),
         );
     }
     if let Some(error) = slack.send_errors.get(id) {
@@ -791,12 +799,25 @@ fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) ->
         );
     }
     let mut head_meta = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).clip())
-        .child(label(kind, 10.0, FontWeight::Regular, tokens.text_muted));
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .gap(4.0)
+                .align(Align::Center)
+                .clip(),
+        )
+        .child(
+            label(kind, 10.0, FontWeight::Regular, tokens.text_muted)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     if let Some(key) = thread.work_key.as_deref() {
         head_meta = head_meta
-            .child(label("·", 10.0, FontWeight::Regular, tokens.text_muted))
-            .child(label(key, 10.0, FontWeight::Regular, tokens.accent_text));
+            .child(
+                label("·", 10.0, FontWeight::Regular, tokens.text_muted)
+                    .with_style(LayoutStyle::default().shrink(0.0)),
+            )
+            .child(label(key, 10.0, FontWeight::Regular, tokens.accent_text).ellipsis());
     }
     let mut head = header(false)
         .child(icon_button(

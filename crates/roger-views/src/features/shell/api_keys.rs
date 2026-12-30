@@ -264,9 +264,10 @@ fn card(ctx: &RenderCtx<'_>) -> Element {
         "Add API key"
     };
     let busy = ctx.state.is_saving_api_key();
+    let width = WIDTH.min((ctx.viewport.width - 32.0).max(240.0));
     let mut style = LayoutStyle::column()
-        .w(WIDTH)
-        .max_w(WIDTH)
+        .w(width)
+        .max_w_full()
         .min_h(0.0)
         .clip();
     style.max_height = Dim::Percent(100.0);

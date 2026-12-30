@@ -7,7 +7,8 @@ use roger_core::{
 };
 use roger_kit::code::CodeBlock;
 use roger_kit::{
-    badge, divider, hstack, label, scroll_area, text_field, ButtonVariant, FieldProps, Tone,
+    badge, divider, hstack, label, scroll_area, text_field, wrapping_row, ButtonVariant,
+    FieldProps, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
@@ -456,15 +457,23 @@ impl<'a, 'b> Card<'a, 'b> {
                     .child(
                         hstack(8.0)
                             .with_style(
-                                LayoutStyle::row().gap(8.0).align(Align::Center).shrink(0.0),
+                                LayoutStyle::row()
+                                    .w_full()
+                                    .gap(8.0)
+                                    .align(Align::Center)
+                                    .min_w(0.0)
+                                    .shrink(0.0),
                             )
                             .child(Element::icon(IconKind::Terminal, tokens.accent_text, 15.0))
-                            .child(label(
-                                format!("Ready to connect to {machine}"),
-                                13.0,
-                                FontWeight::SemiBold,
-                                tokens.text_strong,
-                            )),
+                            .child(
+                                label(
+                                    format!("Ready to connect to {machine}"),
+                                    13.0,
+                                    FontWeight::SemiBold,
+                                    tokens.text_strong,
+                                )
+                                .ellipsis(),
+                            ),
                     )
                     .child(prose(
                         body_text,
@@ -583,7 +592,8 @@ impl<'a, 'b> Card<'a, 'b> {
             ));
         }
         if !self.card.passed_keys.is_empty() {
-            let mut pills = row();
+            let mut pills = wrapping_row(6.0);
+            pills.style = pills.style.w_full().shrink(0.0);
             for key in &self.card.passed_keys {
                 pills = pills.child(badge(format!("Passed: {key}"), Tone::Success, tokens));
             }
@@ -594,15 +604,9 @@ impl<'a, 'b> Card<'a, 'b> {
 
     fn shared_keys_row(&self) -> Element {
         let tokens = self.ctx.tokens;
-        let mut pills = Element::row(Role::Region)
-            .with_test_id(format!("terminal-card-shared-keys:{}", self.card.id))
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .align(Align::Center)
-                    .gap(6.0)
-                    .shrink(0.0),
-            );
+        let mut pills =
+            wrapping_row(6.0).with_test_id(format!("terminal-card-shared-keys:{}", self.card.id));
+        pills.style = pills.style.w_full().shrink(0.0);
         for key in &self.card.handed_over_keys {
             pills = pills.child(badge(format!("Shared: {key}"), Tone::Success, tokens));
         }
@@ -777,7 +781,7 @@ impl<'a, 'b> Card<'a, 'b> {
                 wrap: false,
             },
         )
-        .with_style(LayoutStyle::default().shrink(0.0))]
+        .ellipsis()]
     }
 
     fn share_button(&self) -> Element {

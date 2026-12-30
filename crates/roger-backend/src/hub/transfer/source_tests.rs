@@ -19,7 +19,7 @@ const MINI: &str = "node_mini";
 const OTHER: &str = "node_other";
 
 struct Mac {
-    state: AppState,
+    state: ServerState,
     dir: PathBuf,
     port: u16,
 }
@@ -33,7 +33,7 @@ impl Mac {
         fs::create_dir_all(&dir).unwrap();
         let db = Database::open(&dir).unwrap();
         let agents = AgentRegistry::open(&dir).unwrap();
-        let mut state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        let mut state = ServerState::new_with_data_dir(db, agents, dir.clone(), 0);
         state.hub_identity.hub = hub;
         state.hub_identity.name = name.to_string();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -452,7 +452,10 @@ async fn only_unfinished_threads_count_and_pausing_can_be_undone() {
         unfinished_threads_on(&book.state, OTHER).unwrap(),
         ["On a worker"]
     );
-    assert!(busy_worker_threads(&book.state).await.unwrap().is_empty());
+    assert!(busy_worker_threads(&book.state, &[])
+        .await
+        .unwrap()
+        .is_empty());
     book.update(
         remote,
         UpdateOrchTaskParams {
@@ -461,9 +464,13 @@ async fn only_unfinished_threads_count_and_pausing_can_be_undone() {
         },
     );
     assert_eq!(
-        busy_worker_threads(&book.state).await.unwrap(),
+        busy_worker_threads(&book.state, &[]).await.unwrap(),
         ["On a worker"]
     );
+    assert!(busy_worker_threads(&book.state, &[OTHER.to_string()])
+        .await
+        .unwrap()
+        .is_empty());
 
     pause(&book.state).unwrap();
     let paused = book.state.db.get_settings().unwrap();
@@ -510,7 +517,7 @@ async fn a_switched_off_worker_has_no_connection_left_until_switched_on() {
     until("hung up", || async { open.load(Ordering::SeqCst) == 0 }).await;
     mac.state
         .workers
-        .ensure_connection(mac.state.clone(), OTHER.to_string())
+        .ensure_connection(mac.state.app.clone(), OTHER.to_string())
         .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(open.load(Ordering::SeqCst), 0);
@@ -518,4 +525,26 @@ async fn a_switched_off_worker_has_no_connection_left_until_switched_on() {
     switch_workers_on(&mac.state, &ids).await.unwrap();
     until("connected again", connected).await;
     switch_workers_off(&mac.state, &ids).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hub_takes_no_project_work_and_keeps_tables_the_copy_does_not_know() {
+    let (book, threads) = source().await;
+    book.run_sql(
+        "CREATE TABLE unknown_to_the_copy(id TEXT PRIMARY KEY, node_id TEXT);
+         INSERT INTO unknown_to_the_copy VALUES('turn', 'node_other');",
+    );
+    let out = temp("hub-pass-through");
+    safe_copy(&book.state, &out, &spec(&book, std::slice::from_ref(&threads.remote))).unwrap();
+
+    let copy = Connection::open(out.join("clankers.db")).unwrap();
+    let one = |sql: &str| -> String { copy.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let settings: AppSettings =
+        serde_json::from_str(&one("SELECT value_json FROM settings WHERE key='app'")).unwrap();
+    assert!(settings.local_no_project_work);
+    assert_eq!(
+        one("SELECT id || ':' || node_id FROM unknown_to_the_copy"),
+        "turn:node_other"
+    );
+    assert!(!book.state.db.get_settings().unwrap().local_no_project_work);
 }

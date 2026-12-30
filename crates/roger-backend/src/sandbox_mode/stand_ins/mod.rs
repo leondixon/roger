@@ -53,14 +53,3 @@ impl StandIns {
 pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
     StandIns::seeded().router()
 }
-
-/// Where `ExternalIntegrations` sends its calls when this process is a sandbox.
-pub fn integration_urls() -> Option<(String, String)> {
-    if !super::enabled() {
-        return None;
-    }
-    // With no port the URL is unusable, which beats falling back to the real services.
-    let port = std::env::var("ROGER_PORT").unwrap_or_default();
-    let base = format!("http://127.0.0.1:{port}/sandbox");
-    Some((format!("{base}/linear"), format!("{base}/slack")))
-}
