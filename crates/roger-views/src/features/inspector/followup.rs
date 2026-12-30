@@ -122,7 +122,7 @@ fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     el
 }
 
-fn xs_button(
+pub(crate) fn xs_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,
     text: &str,
@@ -294,7 +294,7 @@ fn queued_header(task: &OrchTask) -> &'static str {
     }
 }
 
-fn queued_tray(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+pub(crate) fn queued_tray(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
     let messages = &task.queued_messages;
     let header = queued_header(task);

@@ -162,7 +162,6 @@ pub(super) fn sandbox_command(
         .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
         .env("ROGER_DISABLE_PREWARM", "1")
-        .env("ROGER_ACTIVITY_SUMMARY_DISABLE_BACKGROUND", "1")
         .current_dir(root);
     command
 }

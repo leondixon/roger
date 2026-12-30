@@ -911,7 +911,6 @@ pub enum SetupStep {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum InspectorTab {
     #[default]
-    Activity,
     Diff,
     Impact,
     ReviewGuide,
@@ -922,7 +921,6 @@ pub enum InspectorTab {
 impl InspectorTab {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Activity => "Activity",
             Self::Diff => "Diff",
             Self::Impact => "Impact",
             Self::ReviewGuide => "Review guide",
@@ -1420,7 +1418,6 @@ pub enum UiAction {
     },
     CloseInspector,
     SelectInspectorTab(InspectorTab),
-    ToggleInspectorDialogue,
     ToggleDecisionDiscuss,
     AskDiscussPrompt(String),
     TogglePerfPopover,

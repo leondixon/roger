@@ -776,7 +776,6 @@ pub(super) async fn delete_thread(state: &AppState, task: &OrchTask) -> Result<b
     state.test_runner.stop_task_run(state, id, None).await;
     state.orchestrator.stop_active_task(id).await;
     state.orchestrator.clear_queued_merge_state(id).await;
-    state.orchestrator.cleanup_task_summary_state(id).await;
     state
         .acp_manager
         .terminate_chat_processes(id, leftovers)

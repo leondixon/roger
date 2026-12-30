@@ -401,12 +401,16 @@ mod tests {
         for id in [
             "active-deck-card",
             "deck-dismiss",
-            "review-activity",
+            "review-title",
             "task-merge-otask_fruit_1",
         ] {
             let node = review_frame.ui_tree.find_by_test_id(id).unwrap();
             assert_in_viewport(node.bounds, viewport, id);
         }
+        assert!(review_frame
+            .ui_tree
+            .find_by_test_id("card-steps-toggle-otask_fruit_1")
+            .is_some());
         assert_eq!(
             review_frame.action_for_test_id("task-merge-otask_fruit_1"),
             Some(&UiAction::MergeTask("otask_fruit_1".to_string()))
@@ -788,10 +792,9 @@ mod tests {
 
         state.apply_action(UiAction::OpenInspector {
             task_id: "otask_pfs_5".to_string(),
-            tab: roger_core::InspectorTab::Activity,
+            tab: roger_core::InspectorTab::Diff,
         });
         for tab in [
-            roger_core::InspectorTab::Activity,
             roger_core::InspectorTab::Diff,
             roger_core::InspectorTab::Impact,
             roger_core::InspectorTab::ReviewGuide,
@@ -935,7 +938,7 @@ mod tests {
         // Inspector on repo-less task hides git-only tabs and offers Action in repo
         state.apply_action(UiAction::OpenInspector {
             task_id: "otask_research".to_string(),
-            tab: roger_core::InspectorTab::Activity,
+            tab: roger_core::InspectorTab::Diff,
         });
         let insp_research = render_view(
             &state,
@@ -968,7 +971,7 @@ mod tests {
         // Inspector on handed-off task shows clickable From <ref> chip and git tabs
         state.apply_action(UiAction::OpenInspector {
             task_id: "otask_followup".to_string(),
-            tab: roger_core::InspectorTab::Activity,
+            tab: roger_core::InspectorTab::Diff,
         });
         let insp_followup = render_view(
             &state,
@@ -1643,7 +1646,7 @@ mod tests {
         let task_id = state.tasks[0].id.clone();
         state.apply_action(UiAction::OpenInspector {
             task_id,
-            tab: roger_core::InspectorTab::Activity,
+            tab: roger_core::InspectorTab::Diff,
         });
 
         let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);

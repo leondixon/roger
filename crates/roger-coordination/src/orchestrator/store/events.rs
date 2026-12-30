@@ -1,6 +1,6 @@
 use super::now_rfc3339;
 use super::super::plan_change_summary::ChangeSummary;
-use super::super::types::{OrchActivitySummary, OrchEventRecord};
+use super::super::types::OrchEventRecord;
 use crate::db::Database;
 use rusqlite::{params, OptionalExtension, Row};
 use serde_json::Value;
@@ -134,80 +134,6 @@ pub fn list_task_events(
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string());
         rows
-    })
-}
-
-
-pub fn has_cached_activity_summary(
-    db: &Database,
-    task_id: &str,
-    fingerprint: &str,
-) -> Result<bool, String> {
-    db.with_conn(|conn| {
-        let found: Option<i64> = conn
-            .query_row(
-                "SELECT 1 FROM orch_activity_summaries
-                 WHERE task_id = ?1 AND fingerprint = ?2
-                 LIMIT 1",
-                params![task_id, fingerprint],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        Ok(found.is_some())
-    })
-}
-
-
-pub fn get_cached_activity_summary(
-    db: &Database,
-    task_id: &str,
-    fingerprint: &str,
-) -> Result<Option<OrchActivitySummary>, String> {
-    db.with_conn(|conn| {
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT summary_json FROM orch_activity_summaries
-                 WHERE task_id = ?1 AND fingerprint = ?2",
-                params![task_id, fingerprint],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        match raw {
-            Some(json_str) => match serde_json::from_str::<OrchActivitySummary>(&json_str) {
-                Ok(mut summary) => {
-                    summary.cached = true;
-                    Ok(Some(summary))
-                }
-                Err(_) => Ok(None),
-            },
-            None => Ok(None),
-        }
-    })
-}
-
-
-pub fn upsert_cached_activity_summary(
-    db: &Database,
-    summary: &OrchActivitySummary,
-) -> Result<(), String> {
-    let mut to_store = summary.clone();
-    to_store.cached = false;
-    let json_str = serde_json::to_string(&to_store).map_err(|e| e.to_string())?;
-    let now = now_rfc3339();
-    db.with_conn(|conn| {
-        conn.execute(
-            "INSERT INTO orch_activity_summaries (task_id, fingerprint, summary_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(task_id) DO UPDATE SET
-                fingerprint = excluded.fingerprint,
-                summary_json = excluded.summary_json,
-                updated_at = excluded.updated_at",
-            params![summary.task_id, summary.fingerprint, json_str, now],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
     })
 }
 

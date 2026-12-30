@@ -905,7 +905,7 @@ fn artifact_viewer_hides_bottom_followup_bar_and_supports_zoom_controls() {
         "zooming a diagram should post a zoom message to its web surface"
     );
 
-    click(&mut app, "inspector-tab-activity");
+    click(&mut app, "inspector-tab-diff");
     run(
         &mut app,
         json!([{ "op": "assert_node", "test_id": "inspector-input" }]),

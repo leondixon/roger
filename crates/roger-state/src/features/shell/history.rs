@@ -32,7 +32,6 @@ impl AppState {
         }
         let task_id = self.inspector_task_id.clone()?;
         let target = match self.inspector_tab {
-            InspectorTab::Activity => ModalTarget::Activity { task_id },
             InspectorTab::Diff => ModalTarget::Diff { task_id },
             InspectorTab::Impact => ModalTarget::Impact { task_id },
             InspectorTab::ReviewGuide => ModalTarget::Guide { task_id },
@@ -50,7 +49,7 @@ impl AppState {
                         },
                         false,
                     ),
-                    None => (ModalTarget::Activity { task_id }, true),
+                    None => (ModalTarget::Thread { task_id }, true),
                 });
             }
         };
@@ -108,7 +107,7 @@ impl AppState {
                 ModalTarget::Diff { task_id }
                 | ModalTarget::Guide { task_id }
                 | ModalTarget::Impact { task_id }
-                | ModalTarget::Activity { task_id }
+                | ModalTarget::Thread { task_id }
                 | ModalTarget::Run { task_id } => self.task_by_id(task_id).is_some(),
                 ModalTarget::File(file) => {
                     file.task_id
@@ -168,11 +167,11 @@ impl AppState {
                 self.features.artifacts.open = Some(artifact_id);
                 (task_id, InspectorTab::Artifacts)
             }
-            ModalTarget::Activity { task_id } if artifacts_list_open => {
+            ModalTarget::Thread { task_id } if artifacts_list_open => {
                 self.features.artifacts.open = None;
                 (task_id, InspectorTab::Artifacts)
             }
-            ModalTarget::Activity { task_id } => (task_id, InspectorTab::Activity),
+            ModalTarget::Thread { task_id } => return self.open_thread_card(task_id),
             ModalTarget::Run { task_id } => (task_id, InspectorTab::Run),
             ModalTarget::Diff { task_id } => (task_id, InspectorTab::Diff),
             ModalTarget::Impact { task_id } => (task_id, InspectorTab::Impact),

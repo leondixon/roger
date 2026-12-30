@@ -282,7 +282,7 @@ fn clicking_a_thread_status_link_opens_its_card_instead_of_inspector() {
         &mut app,
         json!([
             { "op": "assert_node", "test_id": "failed-card" },
-            { "op": "assert_node", "test_id": "failed-open-activity" }
+            { "op": "assert_node", "test_id": "failed-retry" }
         ]),
     );
     assert_eq!(app.state().canvas_mode, CanvasMode::Cards);

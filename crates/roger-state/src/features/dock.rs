@@ -6,6 +6,7 @@ use crate::logic::integrations::provider_usage::{
 };
 use crate::logic::threads::assignments::{secondary_ticket_id, thread_label, TicketPrefixes};
 use crate::logic::threads::crew::{resolve_crew_identities, CrewIdentities};
+use crate::logic::threads::live_status::{describe_live_status, LiveStatus};
 use crate::logic::threads::routing_feedback::{
     can_switch_thread_model, default_switch_active_thread, infer_task_routing_tier,
     pick_default_expected_tier,
@@ -216,7 +217,7 @@ impl AppState {
         }
     }
 
-    fn send_from_paused_card(&mut self, task_id: &str) -> Option<BackendEffect> {
+    fn send_from_card(&mut self, task_id: &str) -> Option<BackendEffect> {
         let field = composer_field(task_id);
         let text = self.field_text(&field).trim().to_string();
         let sent = |state: &Self| state.task_notes.get(task_id).map_or(0, Vec::len);
@@ -241,7 +242,7 @@ impl AppState {
             }
             DockAction::Open(task_id) => return self.open_from_dock(task_id),
             DockAction::ClosePaused => self.paused_card_task_id = None,
-            DockAction::SendPaused(task_id) => return self.send_from_paused_card(&task_id),
+            DockAction::SendFromCard(task_id) => return self.send_from_card(&task_id),
             DockAction::Attach(task_id) => return self.attach_thread(&task_id),
             DockAction::OpenMenu(task_id) => {
                 self.features.dock.menu_task = Some(task_id);
@@ -535,6 +536,7 @@ impl AppState {
         }
         let task = self.task_by_id(&task_id)?;
         let blocked = is_thread_blocked(task);
+        self.features.inspector.steps_open = None;
         self.inspector_switcher_open = false;
         self.slack_panel_open = false;
         self.linear_pane_open = false;
@@ -1024,6 +1026,10 @@ impl AppState {
             .filter(|text| !text.is_empty())
     }
 
+    pub fn live_status(&self, task: &OrchTask) -> Option<LiveStatus> {
+        describe_live_status(task, self.live_activity_of(task))
+    }
+
     pub fn blocked_row_detail(&self, task: &OrchTask) -> String {
         let waiting = format_waiting_label(task);
         if task.status.is_live() {
@@ -1092,7 +1098,7 @@ impl AppState {
         } else if !task.latest_summary.is_empty() {
             task.latest_summary.clone()
         } else {
-            "Click to view activity".to_string()
+            "Click to open card".to_string()
         };
         format!("{name} — {detail} · Shift+Click to attach")
     }

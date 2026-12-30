@@ -244,9 +244,9 @@ fn file_lines_can_be_selected_and_copied() {
 fn choosing_a_tab_leaves_the_file() {
     let mut app = harness(live());
     open(&mut app, Some("t1"), "notes.txt", None);
-    click(&mut app, "inspector-tab-activity");
+    click(&mut app, "inspector-tab-diff");
     assert!(app.state().features.inspector.open_file.is_none());
-    assert_eq!(app.state().inspector_tab, InspectorTab::Activity);
+    assert_eq!(app.state().inspector_tab, InspectorTab::Diff);
     run(
         &mut app,
         json!([{ "op": "assert_absent", "test_id": "file-view" }]),

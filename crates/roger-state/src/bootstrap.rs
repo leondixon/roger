@@ -293,8 +293,11 @@ impl AppState {
         self.features.artifacts.documents.clear_json_cache();
         self.features.artifacts.test_results.clear_cache();
         self.features.artifacts.contents.clear();
-        self.task_messages.clear();
-        self.model_changes.clear();
+        let steps_open = self.features.inspector.steps_open.clone();
+        self.task_messages
+            .retain(|id, _| steps_open.as_ref() == Some(id));
+        self.model_changes
+            .retain(|id, _| steps_open.as_ref() == Some(id));
         let keep_card = self.selected_deck_card().map(|c| c.task_id);
         self.task_diffs
             .retain(|id, _| keep_card.as_deref() == Some(id.as_str()));

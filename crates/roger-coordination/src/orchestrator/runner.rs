@@ -1,4 +1,3 @@
-use super::activity_summary::{self, SummaryRefreshPriority};
 use super::build_teams;
 use super::bus::{FinishTaskOutcome, SUPERSEDE_RELEASE_TIMEOUT};
 use super::checkout_queue::{
@@ -30,7 +29,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(250);
-const SUMMARY_MILESTONE_HINT_INTERVAL: Duration = Duration::from_secs(1);
 const DELTA_PREVIEW_CHARS: usize = 240;
 
 #[derive(Debug, Clone, Serialize)]
@@ -1822,34 +1820,6 @@ fn spawn_turn_pipeline(
         let mut stream_err: Option<String> = None;
         let mut last_activity = String::from("Starting…");
         let mut last_progress_emit = Instant::now() - PROGRESS_THROTTLE;
-        let mut last_summary_hint = Instant::now() - SUMMARY_MILESTONE_HINT_INTERVAL;
-
-        let maybe_hint_milestone = |last_hint: &mut Instant,
-                                    accumulated: &str,
-                                    thoughts: &[String],
-                                    tool_calls: &[ToolCallRecord],
-                                    force_check: bool| {
-            if !force_check && last_hint.elapsed() < SUMMARY_MILESTONE_HINT_INTERVAL {
-                return;
-            }
-            let has_progress = tool_calls.len() >= 2
-                || thoughts.len() >= 2
-                || accumulated.trim().chars().count() >= 180
-                || tool_calls.iter().any(|tc| {
-                    matches!(
-                        tc.status.trim().to_ascii_lowercase().as_str(),
-                        "completed" | "done" | "failed" | "error"
-                    )
-                });
-            if has_progress {
-                *last_hint = Instant::now();
-                activity_summary::schedule_background_refresh(
-                    &state,
-                    &task.id,
-                    SummaryRefreshPriority::Milestone,
-                );
-            }
-        };
 
         while let Some(ev) = acp_rx.recv().await {
             match ev {
@@ -1875,13 +1845,6 @@ fn spawn_turn_pipeline(
                                 tool_call: None,
                                 delta_preview: Some(tail_preview(&accumulated, DELTA_PREVIEW_CHARS)),
                             },
-                        );
-                        maybe_hint_milestone(
-                            &mut last_summary_hint,
-                            &accumulated,
-                            &thoughts,
-                            &tool_calls,
-                            false,
                         );
                     }
                 }
@@ -1916,13 +1879,6 @@ fn spawn_turn_pipeline(
                                 },
                             },
                         );
-                        maybe_hint_milestone(
-                            &mut last_summary_hint,
-                            &accumulated,
-                            &thoughts,
-                            &tool_calls,
-                            false,
-                        );
                     }
                 }
                 AcpStreamEvent::ToolCall(tc) => {
@@ -1930,10 +1886,6 @@ fn spawn_turn_pipeline(
                         &tc.kind,
                         &tc.title,
                         tc.input.as_ref(),
-                    );
-                    let tool_settled = matches!(
-                        tc.status.trim().to_ascii_lowercase().as_str(),
-                        "completed" | "done" | "failed" | "error"
                     );
                     last_activity = act.clone();
                     upsert_tool_call(&mut tool_calls, tc.clone());
@@ -1973,13 +1925,6 @@ fn spawn_turn_pipeline(
                                 Some(tail_preview(&accumulated, DELTA_PREVIEW_CHARS))
                             },
                         },
-                    );
-                    maybe_hint_milestone(
-                        &mut last_summary_hint,
-                        &accumulated,
-                        &thoughts,
-                        &tool_calls,
-                        tool_settled,
                     );
                 }
                 AcpStreamEvent::Error(err) => {
@@ -2395,14 +2340,6 @@ fn spawn_turn_pipeline(
                         .publish_event(&state, OrchEvent::TaskUpdated { task: updated });
                 }
             }
-            // Even when the worker already called `task_complete` or `task_request_decision`
-            // mid-turn, clearing `live_transcript` and persisting the final assistant message
-            // changes the resting fingerprint — refresh immediately so the final cache is warm.
-            activity_summary::schedule_background_refresh(
-                &state,
-                &task.id,
-                SummaryRefreshPriority::Immediate,
-            );
             let should_run_loop_hook = latest_task.has_active_loop()
                 && !latest_task.is_blocked()
                 && !latest_task.is_waiting_on_subthreads()

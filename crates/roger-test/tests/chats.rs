@@ -939,7 +939,7 @@ fn open_viewer() -> Harness {
         &mut harness,
         UiAction::OpenInspector {
             task_id: "task-7".into(),
-            tab: InspectorTab::Activity,
+            tab: InspectorTab::Diff,
         },
     );
     frame(&mut harness);
@@ -947,19 +947,23 @@ fn open_viewer() -> Harness {
 }
 
 #[test]
-fn text_picked_in_the_full_screen_viewer_is_quoted_to_the_thread_or_the_launcher() {
-    let mut harness = open_viewer();
-    click(&mut harness, "inspector-raw-toggle");
+fn text_picked_in_a_cards_steps_is_quoted_to_the_thread_or_the_launcher() {
+    let mut harness = with_a_plan();
+    harness.state_mut().decisions.clear();
+    harness.state_mut().tasks[0].status = OrchTaskStatus::Running;
+    dispatch(&mut harness, UiAction::OpenThreadCard("task-7".into()));
+    frame(&mut harness);
+    click(&mut harness, "card-steps-toggle-task-7");
     pick_words(&mut harness, "The flush is in place");
-    shoot(&mut harness, "selection-inspector");
+    shoot(&mut harness, "selection-steps");
     click(&mut harness, "selection-quote");
     frame(&mut harness);
-    assert!(harness.state().inspector_input_text.contains('“'));
+    let field = roger_state::features::composer::composer_field("task-7");
+    assert!(harness.state().field_text(&field).contains('“'));
 
     pick_words(&mut harness, "The flush is in place");
     click(&mut harness, "selection-to-launcher");
     frame(&mut harness);
-    assert!(harness.state().inspector_task_id.is_none());
     assert!(harness.state().composer_text.contains('“'));
 }
 
@@ -1240,7 +1244,7 @@ fn navigating_between_review_cards_clears_selection_and_keeps_callout_chip_bound
             title: "Second review card".into(),
             status: OrchTaskStatus::Completed,
             changed_code: true,
-            latest_summary: "### Capabilities Added\n- **Shared Packages / Roger State** (Core Source)\n- **Shared Packages / Roger App** (Core Source)\n\n> [!TIP]\n> **Why / Mental model:** `TaskActivitySummaryUpdated` refreshes cached summaries.".into(),
+            latest_summary: "### Capabilities Added\n- **Shared Packages / Roger State** (Core Source)\n- **Shared Packages / Roger App** (Core Source)\n\n> [!TIP]\n> **Why / Mental model:** `TaskProgress` refreshes the live status.".into(),
             ..Default::default()
         },
     ];
@@ -1269,7 +1273,7 @@ fn navigating_between_review_cards_clears_selection_and_keeps_callout_chip_bound
         .expect("settle wait");
 
     let second_bullet = node_bounds_containing(&mut harness, "Shared Packages / Roger App");
-    let tip_body = node_bounds_containing(&mut harness, "TaskActivitySummaryUpdated");
+    let tip_body = node_bounds_containing(&mut harness, "TaskProgress");
     assert!(second_bullet.bottom() < tip_body.y);
 
     drag_between(
@@ -1288,7 +1292,7 @@ fn navigating_between_review_cards_clears_selection_and_keeps_callout_chip_bound
         bullet_sel.text
     );
     assert!(
-        !bullet_sel.text.contains("TaskActivity"),
+        !bullet_sel.text.contains("TaskProgress"),
         "bullet drag must not snap into tip callout: {:?}",
         bullet_sel.text
     );
@@ -1312,7 +1316,7 @@ fn navigating_between_review_cards_clears_selection_and_keeps_callout_chip_bound
         .clone();
     assert!(
         tip_sel.text.contains("Why / Mental model:")
-            && tip_sel.text.contains("TaskActivity"),
+            && tip_sel.text.contains("TaskProgress"),
         "got {:?}",
         tip_sel.text
     );

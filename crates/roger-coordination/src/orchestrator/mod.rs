@@ -1,4 +1,3 @@
-pub mod activity_summary;
 pub mod artifact_side_chat;
 pub(crate) mod artifacts;
 pub mod autonomy;
@@ -72,6 +71,7 @@ pub use bus::{
     OrchestratorCoordinator,
 };
 pub use merging::reconcile_interrupted_merges;
+pub use crate::runtime::oneshot::run_fast_summarizer;
 pub use routes::orchestrator_router;
 pub use task_lifecycle::reconcile_interrupted_tasks;
 pub use task_lifecycle::reconcile_stale_runtime_tasks;

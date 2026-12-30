@@ -2,6 +2,9 @@ mod checks;
 mod decide;
 mod run;
 
+use super::controls::{thread_controls, Notice};
+use super::live::status_line;
+use super::steps::steps;
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
 use crate::features::cards::{flat_composer, measure_head_text, model_flag, wrap_head_items, HeadItem};
 use crate::features::composer::Composer;
@@ -194,6 +197,13 @@ pub fn build_review_card(
         .child(card.copy(has_check_pills));
     body = body.children(checks_strip);
     body = body.children(card.work(other_artifacts));
+    body = body
+        .children(thread_controls(ctx, task, |notice| match notice {
+            Notice::Ready => task.merge_blocker.is_none(),
+            Notice::Resumed => true,
+            _ => false,
+        }))
+        .child(steps(ctx, task));
     body = body.children(card.suggestions());
     body = body.children(card.warning());
     body = body.children(card.target_repo());
@@ -580,6 +590,14 @@ impl<'a, 'c> Card<'a, 'c> {
             .with_role(Role::Heading)
             .with_test_id("review-title"),
         );
+        let reports = self
+            .ctx
+            .state
+            .live_status(self.task)
+            .is_some_and(|status| status.text != "Working…");
+        if reports {
+            copy = copy.children(status_line(self.ctx, self.task));
+        }
         copy = copy.children(self.domains());
         if self.outcome_pending {
             return copy.child(

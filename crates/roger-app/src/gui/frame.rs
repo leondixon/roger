@@ -65,40 +65,25 @@ impl RogerAppHandler {
 
     pub(super) fn task_visible_on_screen(&self, task_id: &str) -> bool {
         if self.state.inspector_open() {
-            return self.state.inspector_task_id.as_deref() == Some(task_id)
-                && self.state.inspector_tab == roger_core::InspectorTab::Activity;
+            return false;
         }
         if self.state.canvas_mode == CanvasMode::Orbit25 || !self.state.threads_dock_expanded {
             return true;
         }
         let row_id = format!("task-row-{task_id}");
-        self.has_visible_hit_id(&row_id)
+        self.has_visible_hit_id(&row_id) || self.shows_card_of(task_id)
+    }
+
+    fn shows_card_of(&self, task_id: &str) -> bool {
+        self.state.canvas_mode == CanvasMode::Cards
+            && self
+                .state
+                .selected_deck_card()
+                .is_some_and(|card| card.task_ids().any(|id| id == task_id))
     }
 
     fn has_live_pulse(&self) -> bool {
         if self.state.inspector_open() {
-            if self.state.inspector_tab != roger_core::InspectorTab::Activity {
-                return false;
-            }
-            if let Some(id) = self.state.inspector_task_id.as_deref() {
-                if self
-                    .state
-                    .task_by_id(id)
-                    .is_some_and(|t| t.status.is_live() || t.merge_queued || t.merge_in_progress)
-                {
-                    return true;
-                }
-                if self
-                    .state
-                    .features
-                    .inspector
-                    .summaries
-                    .get(id)
-                    .is_some_and(|s| s.steps.iter().any(|step| step.status == "in_progress"))
-                {
-                    return true;
-                }
-            }
             return false;
         }
         if self.state.is_roger_replying() {
@@ -117,7 +102,8 @@ impl RogerAppHandler {
         }
         self.state.tasks.iter().any(|t| {
             (t.status.is_live() || t.merge_queued || t.merge_in_progress)
-                && self.has_visible_hit_id(&format!("task-row-{}", t.id))
+                && (self.has_visible_hit_id(&format!("task-row-{}", t.id))
+                    || self.shows_card_of(&t.id))
         })
     }
 
@@ -863,10 +849,7 @@ mod tests {
             auto_resumed_at: Some("2026-12-27T19:45:00Z".into()),
             ..Default::default()
         }];
-        state.apply_action(roger_core::UiAction::OpenInspector {
-            task_id: "otask_1".into(),
-            tab: roger_core::InspectorTab::Activity,
-        });
+        state.apply_action(roger_core::UiAction::OpenThreadCard("otask_1".into()));
 
         let tokens = roger_tokens::TokenStore::embedded()
             .resolve(roger_core::ThemeMode::Dark, roger_core::AccentName::Indigo);
@@ -888,7 +871,7 @@ mod tests {
         let resumed_frame = render(&state);
         let resumed_banner = resumed_frame
             .ui_tree
-            .find_by_test_id("inspector-merge")
+            .find_by_test_id("card-merge")
             .unwrap();
         assert_eq!(resumed_banner.label, "Resumed after restart");
         assert_eq!(resumed_banner.role, Role::Status);
@@ -897,21 +880,12 @@ mod tests {
             Vec::<InlineAlert>::new()
         );
 
-        state.tasks[0].status = roger_protocol::OrchTaskStatus::Paused;
-        let paused_frame = render(&state);
-        let paused_banner = paused_frame
-            .ui_tree
-            .find_by_test_id("inspector-merge")
-            .unwrap();
-        assert_eq!(paused_banner.label, "Thread paused");
-        assert_eq!(paused_banner.role, Role::Status);
-        assert_eq!(
-            inline_errors(&paused_frame.ui_tree, state.inspector_task_id.as_deref()),
-            Vec::<InlineAlert>::new()
-        );
-
         state.tasks[0].status = roger_protocol::OrchTaskStatus::Failed;
         state.tasks[0].error = Some("Worker crashed unexpectedly".into());
+        state.apply_action(roger_core::UiAction::OpenInspector {
+            task_id: "otask_1".into(),
+            tab: roger_core::InspectorTab::Diff,
+        });
         let failed_frame = render(&state);
         let failure_banner = failed_frame
             .ui_tree
@@ -1214,7 +1188,7 @@ mod tests {
         state.tasks[0].error = Some("Claude Code is signed out. Open setup to fix it.".into());
         state.apply_action(roger_core::UiAction::OpenInspector {
             task_id: "otask_1".into(),
-            tab: roger_core::InspectorTab::Activity,
+            tab: roger_core::InspectorTab::Diff,
         });
         let inspector_frame = render(&state);
         let inspector_banner = inspector_frame
@@ -1304,7 +1278,7 @@ mod tests {
 
         state.apply_action(roger_core::UiAction::OpenInspector {
             task_id: "otask_broken".into(),
-            tab: roger_core::InspectorTab::Activity,
+            tab: roger_core::InspectorTab::Diff,
         });
         let inspector_frame = render(&state);
         let link = inspector_frame

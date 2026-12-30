@@ -1,4 +1,4 @@
-use super::activity_summary;
+use crate::runtime::oneshot;
 use super::plan_change_summary::{pick_runner, Runner};
 use crate::state::AppState;
 use crate::models::{AppSettings, TierModelChoice};
@@ -239,7 +239,7 @@ async fn run_define_model(
         Runner::Claude(bin) => {
             let mut args = vec!["--strict-mcp-config".to_string()];
             args.extend(claude_model_args(&choice.model));
-            let text = activity_summary::run_claude_oneshot(
+            let text = oneshot::run_claude_oneshot(
                 &bin,
                 working_dir,
                 SYSTEM_PROMPT,
@@ -251,7 +251,7 @@ async fn run_define_model(
             Ok((text, choice.model.clone()))
         }
         Runner::Antigravity => {
-            let text = activity_summary::run_antigravity_oneshot(
+            let text = oneshot::run_antigravity_oneshot(
                 working_dir,
                 SYSTEM_PROMPT,
                 user_prompt,
@@ -264,7 +264,7 @@ async fn run_define_model(
         }
         Runner::FastSummarizer => tokio::time::timeout(
             timeout,
-            activity_summary::run_fast_summarizer(
+            oneshot::run_fast_summarizer(
                 working_dir,
                 SYSTEM_PROMPT,
                 user_prompt,
