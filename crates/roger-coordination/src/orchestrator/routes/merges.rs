@@ -286,6 +286,7 @@ async fn merge_now(
                 strategy,
                 wip_commit_message,
                 auto_push_to_origin,
+                tested: None,
             },
         )
         .await;

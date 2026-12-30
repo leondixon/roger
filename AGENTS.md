@@ -27,4 +27,11 @@ scripts/lint-boundaries.py
 - **No new code comments.** `scripts/lint-comments.py` fails on Rust comments (doc comments included) added since `main`; only `// SAFETY:`, license headers, and `why:` pass. Apply the same rule to other languages.
 - After changing `crates/roger-backend/sandbox-client`, run `scripts/build-sandbox-client.sh` (needs `bun`) and commit the rebuilt `client.js`.
 
+## Pushing to main
+
+Run `scripts/install-hooks.sh` once per clone (`scripts/dev.sh` does it too). The pre-push hook then tests the crates a push to `main` affects and blocks the push if they fail.
+
+- **Agents must never use `git push --no-verify`**, set `ROGER_GATE_BIN`, or write files under `.git/roger/gate`. Fix the failure or ask the user.
+- There is no CI, so the clippy and lint checks above only run when you run them.
+
 [README.md](README.md) describes the crates and how they fit together. For agent-readable domain boundaries, sub-domain wiring, and event flows, see [docs/domain.md](docs/domain.md), [docs/event.md](docs/event.md), and `docs/domains/<domain>/domain.md`, which links down to `<sub-domain>/domain.md`. After editing them, run `scripts/domain-map.py --check`; `scripts/domain-map.py --out <file>` builds the drill-down map to publish as a `design` artifact.

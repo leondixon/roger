@@ -15,6 +15,11 @@ crates = ["roger-workspace"]
 match = ["scripts/build-linux-backend.sh"]
 crates = ["roger-app"]
 
+# why: the push tests run these scripts.
+[[paths]]
+match = [".githooks/**", "scripts/install-hooks.sh"]
+crates = ["roger-workspace"]
+
 [[paths]]
 match = ["tokens/**"]
 crates = ["roger-tokens"]
