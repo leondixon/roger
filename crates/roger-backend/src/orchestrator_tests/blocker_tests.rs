@@ -48,7 +48,7 @@ impl Fixture {
             .and_then(|b| b.outcome)
     }
 
-    fn prompts(&self, id: &str) -> Vec<String> {
+    pub(super) fn prompts(&self, id: &str) -> Vec<String> {
         store::list_task_messages(&self.state.db, id)
             .unwrap()
             .into_iter()

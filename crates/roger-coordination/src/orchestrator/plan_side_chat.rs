@@ -3547,6 +3547,7 @@ mod tests {
             remote_branch_sha: None,
             node_name: None,
             vault_secret_keys: Vec::new(),
+            machine_run: None,
         };
         let decision = OrchDecision {
             id: "odec_sc".into(),

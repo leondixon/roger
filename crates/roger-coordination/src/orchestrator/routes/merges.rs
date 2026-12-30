@@ -1,6 +1,7 @@
 use super::{blocker_err_resp, err_resp};
 use super::super::blockers;
 use super::super::bus::has_remaining_pending_gates;
+use super::super::machine_runs;
 use super::super::media_snapshot;
 use super::super::merge_gate;
 use super::super::merging::{
@@ -1443,6 +1444,18 @@ pub(super) async fn api_accept_task(
     // Detached so a client disconnect cannot interrupt worktree removal or leave the card open.
     // The merge claim keeps merges and new turns off the worktree meanwhile.
     let handle = tokio::spawn(async move {
+        match machine_runs::is_run(&state.db, &id) {
+            Ok(true) => {
+                return match machine_runs::close(&state, &id).await {
+                    Ok(task) => {
+                        Json(json!({ "task": task, "cleaned_worktree": false })).into_response()
+                    }
+                    Err((status, msg)) => err_resp(status, msg),
+                };
+            }
+            Ok(false) => {}
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        }
         if !state.orchestrator.try_claim_active_merge(&id).await {
             return err_resp(StatusCode::CONFLICT, "Thread is merging");
         }

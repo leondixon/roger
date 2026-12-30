@@ -20,6 +20,7 @@ use super::thread::build_thread_card;
 use super::unblocked::unblocked_strip;
 use super::vault::build_vault_card;
 use super::worker_pair::build_worker_pair_card;
+use super::machine_run::build_machine_run_card;
 use super::workspace_repo::build_workspace_repo_card;
 use crate::features::status_chips::status_chip;
 use crate::main_view::RenderCtx;
@@ -718,6 +719,7 @@ fn build_deck_card(
     let mut shown = match card.kind {
         DeckCardKind::Chat => crate::features::chats::standalone_card(ctx, base),
         DeckCardKind::Results => build_results_card(ctx, base, card, active_idx, total),
+        DeckCardKind::MachineRun => build_machine_run_card(ctx, base, card, active_idx, total),
         DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::McpSetup => build_mcp_setup_card(ctx, base, card, active_idx, total),
         DeckCardKind::WorkerPair => build_worker_pair_card(ctx, base, card, active_idx, total),
@@ -1118,6 +1120,7 @@ pub(super) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::McpSetup
         | DeckCardKind::WorkerPair
         | DeckCardKind::WorkspaceRepo
+        | DeckCardKind::MachineRun
         | DeckCardKind::Terminal
         | DeckCardKind::VaultSecret => tokens.accent_text,
     }

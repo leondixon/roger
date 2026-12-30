@@ -502,6 +502,9 @@ pub async fn reconcile_interrupted_tasks(state: &AppState, skip_task_ids: &HashS
     let mut reconciled = 0usize;
 
     for task in tasks {
+        if task.machine_run.is_some() {
+            continue;
+        }
         if state.orchestrator.is_task_active(&task.id).await
             || state.orchestrator.is_merge_active(&task.id).await
         {

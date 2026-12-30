@@ -104,6 +104,7 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
         DeckCardKind::McpSetup
         | DeckCardKind::WorkerPair
         | DeckCardKind::WorkspaceRepo
+        | DeckCardKind::MachineRun
         | DeckCardKind::Terminal
         | DeckCardKind::VaultSecret
         | DeckCardKind::Permission

@@ -1434,7 +1434,8 @@ fn a_new_thread_can_be_pinned_to_the_hub_from_another_mac() {
         json!([
             { "op": "click", "test_id": "launcher-node" },
             { "op": "assert_node", "test_id": "launcher-node-local", "label_contains": "This Mac" },
-            { "op": "assert_node", "test_id": "launcher-node-hub", "label_contains": "mini-hub (hub)" }
+            { "op": "assert_node", "test_id": "launcher-node-hub", "label_contains": "mini-hub (hub)" },
+            { "op": "assert_node", "test_id": "launcher-node-every", "label_contains": "Every machine" }
         ]),
     );
     shots(&mut app, "hub-picker");
@@ -1446,6 +1447,15 @@ fn a_new_thread_can_be_pinned_to_the_hub_from_another_mac() {
         ]),
     );
     assert_eq!(app.state().features.composer.node_id.as_deref(), Some("hub"));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "click", "test_id": "launcher-node-every" },
+            { "op": "assert_node", "test_id": "launcher-node", "label_contains": "Every machine" }
+        ]),
+    );
+    assert_eq!(app.state().features.composer.node_id.as_deref(), Some("every"));
 }
 
 #[test]

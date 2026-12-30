@@ -1,6 +1,7 @@
 use super::blockers;
 use super::build_teams;
 use super::bus::{has_remaining_pending_gates, SUPERSEDE_RELEASE_TIMEOUT};
+use super::machine_runs;
 use super::media_snapshot;
 use super::routes::{
     cancel_task_impl, discard_unstarted_task, resolve_task_primary_repo_dir, stop_task_impl,
@@ -140,6 +141,9 @@ fn check_can_add_with_limit(
     }
     if parent.status == OrchTaskStatus::Cancelled {
         return Err(format!("“{}” is cancelled", parent.title));
+    }
+    if parent.machine_run.is_some() {
+        return Err(machine_runs::TURN_REFUSAL.to_string());
     }
     if count == 0 {
         return Err("At least one sub-thread is required".to_string());
@@ -561,7 +565,7 @@ pub async fn group_threads(
         .ok_or_else(|| format!("Task '{}' not found", parent.id))
 }
 
-fn wait_for(db: &Database, parent_id: &str, subthread_id: &str) -> Result<(), String> {
+pub(super) fn wait_for(db: &Database, parent_id: &str, subthread_id: &str) -> Result<(), String> {
     let finished = || -> Result<bool, String> {
         Ok(store::get_task(db, subthread_id)?.is_none_or(|t| is_finished(t.status)))
     };
@@ -742,6 +746,9 @@ pub async fn check(state: &AppState, parent_id: &str) -> Result<(), String> {
     let Some(parent) = store::get_task(&state.db, parent_id)? else {
         return Ok(());
     };
+    if parent.machine_run.is_some() {
+        return machine_runs::refresh(state, parent_id).await;
+    }
     if parent.is_blocked()
         || !matches!(
             parent.status,
@@ -785,7 +792,9 @@ pub fn on_event(state: &AppState, event: &OrchEvent) {
     match event {
         OrchEvent::TaskUpdated { task } => {
             if let Some(parent_id) = task.parent_task_id.as_deref() {
-                if is_finished(task.status) {
+                if is_finished(task.status)
+                    || machine_runs::needs_reopening(&state.db, task).unwrap_or(false)
+                {
                     check_soon(state, parent_id);
                 }
             } else if task.status == OrchTaskStatus::Paused && !task.waits_held {
@@ -799,6 +808,7 @@ pub fn on_event(state: &AppState, event: &OrchEvent) {
 
 /// why: Catches releases that no event triggered, such as after a restart.
 pub async fn sweep(state: &AppState) {
+    machine_runs::sweep(state).await;
     let waiting = match waits::open_waits(&state.db, Finished) {
         Ok(waiting) => waiting,
         Err(e) => {
@@ -910,6 +920,9 @@ fn present_prompt(db: &Database, subs: &[OrchTask]) -> Result<String, String> {
 }
 
 pub fn context_block(db: &Database, task: &OrchTask) -> Result<Option<String>, String> {
+    if let Some(block) = machine_runs::context_block(db, task)? {
+        return Ok(Some(block));
+    }
     if let Some(parent_id) = task.parent_task_id.as_deref() {
         let title = store::get_task(db, parent_id)?.map(|t| t.title).unwrap_or_default();
         if build_teams::is_writer(task) {
@@ -984,6 +997,9 @@ fn refuse_if_blocked(state: &AppState, parent_id: &str) -> Result<(), ApiError> 
 }
 
 pub async fn show_results(state: &AppState, parent_id: &str) -> Result<OrchTask, ApiError> {
+    if machine_runs::is_run(&state.db, parent_id).map_err(internal)? {
+        return Err(conflict("The results of this run are already on its card"));
+    }
     if !is_waiting(&state.db, parent_id).map_err(internal)? {
         return Err(conflict("This thread is not waiting for sub-threads"));
     }
@@ -1395,7 +1411,7 @@ async fn dismiss(state: &AppState, decision: &OrchDecision) -> Result<(), String
     Ok(())
 }
 
-async fn dismiss_questions(state: &AppState, task_id: &str) -> Result<(), String> {
+pub(super) async fn dismiss_questions(state: &AppState, task_id: &str) -> Result<(), String> {
     for decision in store::list_decisions(&state.db, Some(task_id))? {
         if decision.status == "pending" {
             dismiss(state, &decision).await?;
@@ -1458,6 +1474,9 @@ pub async fn stop_with_subthreads(
     state: &AppState,
     id: &str,
 ) -> Result<Option<(OrchTask, bool)>, String> {
+    if machine_runs::is_run(&state.db, id)? {
+        return machine_runs::stop(state, id).await.map(Some);
+    }
     let waiting = is_waiting(&state.db, id)?;
     waits::set_held(&state.db, id, Finished, true)?;
     let Some((task, mut stopped)) = stop_task_impl(state, id).await? else {
@@ -1531,6 +1550,9 @@ pub fn hold_parent_of(state: &AppState, sub: &OrchTask) -> Result<(), String> {
     let Some(parent_id) = sub.parent_task_id.as_deref() else {
         return Ok(());
     };
+    if machine_runs::is_run(&state.db, parent_id)? {
+        return Ok(());
+    }
     waits::set_held(&state.db, parent_id, Finished, true)?;
     publish_current(state, parent_id).map(|_| ())
 }
@@ -1554,6 +1576,9 @@ pub async fn cancel_with_subthreads(
 }
 
 pub async fn on_subthread_deleted(state: &AppState, parent_id: &str) -> Result<(), String> {
+    if machine_runs::is_run(&state.db, parent_id)? {
+        return machine_runs::refresh(state, parent_id).await;
+    }
     if open_subthreads(&state.db, parent_id)?.is_empty()
         && store::pending_results(&state.db, parent_id)?.is_some()
     {
