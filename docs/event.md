@@ -76,7 +76,7 @@ Defined in `crates/roger-coordination/src/orchestrator/types.rs` and `crates/rog
 | `approval_requested` | P, S | `orchestrator/bus.rs` (from `ServerEvent`) | `activity_summary` | `{ task_id, task_title, approval }` |
 | `approval_resolved` | P | `orchestrator/bus.rs` (from `ServerEvent`) | `orch_events` | `{ task_id, approval }` |
 | `task_activity_summary_updated` | E | `activity_summary.rs` | UI WS | `{ summary: OrchActivitySummary }` |
-| `task_merge_completed` | P | `merging.rs`, `routes/merges.rs` | `orch_events` | `{ task_id, title, merge: OrchTaskMergeResult }` |
+| `task_merge_completed` | P | `merging.rs`, `routes/merges.rs` | `orch_events` | `{ task_id, title, merge: OrchTaskMergeResult }` (sent after the worktree removal attempt; `merge.worktree_kept?` says why it stayed) |
 | `task_merge_blocked` | P | `merging.rs`, `settle.rs`, `routes/merges.rs` | `orch_events` | `{ task_id, title, error, blocker? }` |
 | `plan_reply_updated` / `plan_reply_progress` | E | `plan_replies.rs` | UI WS | `{ reply }` / `{ task_id, decision_id, reply_id, activity?, preview }` |
 | `plan_side_chat_updated` / `plan_side_chat_progress` | E | `plan_side_chat.rs` | UI WS | `{ side_chat }` / `{ task_id, decision_id, chat_id, activity?, preview }` |

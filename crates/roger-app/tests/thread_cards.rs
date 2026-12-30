@@ -1671,3 +1671,37 @@ fn a_repo_card_that_arrives_during_a_side_chat_is_reachable_from_its_tab() {
         ]),
     );
 }
+
+#[test]
+fn a_kept_worktree_is_a_quiet_line_until_it_goes() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        merged_at: Some("2026-12-30T10:00:00Z".into()),
+        acknowledged_at: Some("2026-12-30T10:00:00Z".into()),
+        worktree_path: Some("/worktrees/orchard/till".into()),
+        latest_summary: "The till opens faster.".into(),
+        ..thread("kept", "Faster till", OrchTaskStatus::Completed)
+    }];
+    state.apply_orch_event(
+        serde_json::from_value(json!({
+            "type": "task_merge_completed",
+            "task_id": "kept",
+            "title": "Faster till",
+            "merge": { "merged": true, "base_branch": "main", "worktree_kept": "a process is running in it" }
+        }))
+        .unwrap(),
+    );
+    state.thread_card_task_id = Some("kept".into());
+    state.clamp_deck_selection();
+    let mut app = harness(state);
+    shots(&mut app, "worktree-kept");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "thread-worktree-kept", "label_contains": "Worktree kept after the merge: a process is running in it. Roger will try again." }]),
+    );
+    app.state_mut().tasks[0].worktree_path = None;
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "thread-worktree-kept" }]),
+    );
+}

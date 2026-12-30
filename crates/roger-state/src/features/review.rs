@@ -116,6 +116,7 @@ pub struct ReviewState {
     diff_read: HashMap<String, String>,
     merge_checked: HashMap<String, String>,
     merges_seen: u64,
+    kept_worktrees: std::collections::HashMap<String, Option<String>>,
     #[serde(skip)]
     merge_toasts_at: HashMap<(String, bool), i64>,
 }
@@ -1161,6 +1162,32 @@ impl AppState {
         self.set_toast(notice.message, variant, false);
     }
 
+    pub fn kept_worktree_note(&self, task: &OrchTask) -> Option<String> {
+        task.merged_at.as_deref().filter(|at| !at.is_empty())?;
+        let on_disk = task.worktree_path.as_deref().is_some_and(|p| !p.is_empty());
+        if !on_disk && task.node_id.is_none() {
+            return None;
+        }
+        let reason = match self.features.review.kept_worktrees.get(&task.id) {
+            Some(reported) => reported.clone(),
+            None => self
+                .features
+                .shell
+                .recent_events
+                .iter()
+                .filter(|e| {
+                    e.event_type == "task_merge_completed"
+                        && e.task_id.as_deref() == Some(task.id.as_str())
+                })
+                .max_by(|a, b| a.created_at.cmp(&b.created_at))
+                .and_then(|e| e.payload.pointer("/merge/worktree_kept")?.as_str())
+                .map(str::to_owned),
+        }?;
+        Some(format!(
+            "Worktree kept after the merge: {reason}. Roger will try again."
+        ))
+    }
+
     pub(crate) fn review_merge_reported(
         &mut self,
         task_id: &str,
@@ -1168,6 +1195,10 @@ impl AppState {
         merge: OrchTaskMergeResult,
     ) {
         self.features.review.merges_seen += 1;
+        self.features
+            .review
+            .kept_worktrees
+            .insert(task_id.to_owned(), merge.worktree_kept.clone());
         if title.is_empty() || !self.claim_merge_toast(task_id, false) {
             return;
         }

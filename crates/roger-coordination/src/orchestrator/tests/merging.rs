@@ -1,4 +1,4 @@
-use super::fixtures::spawn_test_server;
+use super::fixtures::{git_sync, init_temp_git_repo, post_json, spawn_test_server};
 use super::super::store::{self, CreateOrchDecisionParams, CreateOrchTaskParams};
 use super::super::types::*;
 use crate::state::AppState;
@@ -1322,3 +1322,114 @@ async fn merge_syncs_and_pushes_to_origin_handles_divergence_and_retry() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+
+#[tokio::test]
+async fn a_merge_keeps_a_worktree_in_use_says_why_and_the_sweep_finishes_the_job() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let repo = tmp.join("repo-kept");
+    init_temp_git_repo(&repo);
+    let origin = tmp.join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    git_sync(&origin, &["init", "--bare", "-b", "main"]);
+    git_sync(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git_sync(&repo, &["push", "-q", "-u", "origin", "main"]);
+    let hook = origin.join("hooks/pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let project = state
+        .db
+        .create_project(
+            serde_json::from_value(json!({ "name": "kept", "path": repo.to_string_lossy() }))
+                .unwrap(),
+        )
+        .unwrap();
+    let mut threads = Vec::new();
+    for name in ["free", "busy"] {
+        let wt = crate::workspace::git_diff::create_git_worktree(
+            &repo,
+            &state.db.worktrees_dir,
+            "kept",
+            Some("main"),
+            Some(name),
+        )
+        .await
+        .unwrap();
+        std::fs::write(wt.path.join(format!("{name}.txt")), name).unwrap();
+        let task = store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: name.to_string(),
+                goal: "Merge".to_string(),
+                project_id: Some(project.id.clone()),
+                branch: Some(wt.branch.clone()),
+                base_branch: Some("main".to_string()),
+                worktree_path: Some(wt.path.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store::update_task(
+            &state.db,
+            &task.id,
+            store::UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::ReadyToShip),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        threads.push((task.id, wt.path));
+    }
+    let merge = |id: &str| post_json(format!("{base}/api/orchestrator/tasks/{id}/merge"), json!({}));
+    let (free, free_dir) = &threads[0];
+    let (busy, busy_dir) = &threads[1];
+
+    let (status, body) = merge(free).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["merge"]["push_error"].is_string(), "{body}");
+    assert_eq!(body["merge"]["cleaned_worktree"], true, "{body}");
+    assert!(body["merge"]["worktree_kept"].is_null());
+    assert!(!free_dir.exists());
+
+    let mut sleeper = tokio::process::Command::new("sleep")
+        .arg("600")
+        .current_dir(busy_dir)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let (status, body) = merge(busy).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["merge"]["merged"], true);
+    assert_eq!(body["merge"]["cleaned_worktree"], false);
+    assert_eq!(body["merge"]["worktree_kept"], "a process is running in it");
+    assert_eq!(body["task"]["status"], "completed");
+    assert!(body["task"]["merged_at"].is_string());
+    assert!(repo.join("busy.txt").is_file());
+    std::fs::write(busy_dir.join("late.txt"), "late").unwrap();
+
+    std::fs::remove_file(&hook).unwrap();
+    let (status, body) = merge(busy).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["merge"]["strategy_used"], "retry_push", "{body}");
+    assert_eq!(body["merge"]["pushed_to_origin"], true, "{body}");
+    let (_, body) = merge(busy).await;
+    assert_eq!(body["merge"]["noop"], true, "{body}");
+    assert!(!repo.join("late.txt").exists());
+
+    sleeper.kill().await.unwrap();
+    let now = std::time::SystemTime::now();
+    let report = super::super::worktree_gc::sweep(&state, now).await.unwrap();
+    assert!(report.removed.is_empty());
+    assert!(busy_dir.join("late.txt").is_file());
+    std::fs::remove_file(busy_dir.join("late.txt")).unwrap();
+    let report = super::super::worktree_gc::sweep(&state, now).await.unwrap();
+    assert_eq!(report.removed.len(), 1);
+    assert!(!busy_dir.exists());
+    assert_eq!(
+        store::get_task(&state.db, busy).unwrap().unwrap().worktree_path,
+        None
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

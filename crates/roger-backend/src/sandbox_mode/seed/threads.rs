@@ -171,6 +171,13 @@ impl Seeder<'_> {
         .await
         .map_err(|e| format!("could not merge the seeded thread: {e:?}"))?;
         git(self.repo_dir, &["push", "-q", "origin", "main"]).await?;
+        git_diff::remove_git_worktree(
+            self.repo_dir,
+            &self.state.db.worktrees_dir,
+            &worktree,
+            Some(&branch),
+        )
+        .await?;
         self.update(
             &id,
             UpdateOrchTaskParams {
