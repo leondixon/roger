@@ -360,6 +360,27 @@ fn a_thread_stopped_by_missing_node_offers_the_install_where_it_ran() {
 }
 
 #[test]
+fn a_signed_out_worker_offers_the_sign_in_there() {
+    let task = OrchTask {
+        node_id: Some("mini".into()),
+        error: Some("Claude Code is signed out. Open setup to fix it.".into()),
+        ..stopped()
+    };
+    let mut app = app(task, worker());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "failed-install", "label_contains": "Sign in to Claude Code" },
+            { "op": "assert_absent", "test_id": "failed-open-setup" }
+        ]),
+    );
+    let RunCommand::InstallMachineTool { machine, body, .. } = press_install(&mut app, "failed-install") else {
+        panic!("the button should sign in");
+    };
+    assert!(machine == "mini" && body.sign_in_only);
+}
+
+#[test]
 fn worker_settings_list_missing_tools_and_install_them_in_the_terminal_section() {
     let mut app = app(held(), worker());
     app.state_mut()

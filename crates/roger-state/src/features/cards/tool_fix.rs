@@ -235,6 +235,10 @@ impl AppState {
             return None;
         }
         let fix = tool_fix_for_error(task.error.as_deref()?)?;
+        // why: Setup signs in on this machine but cannot reach a worker.
+        if fix.sign_in_only && task.node_id.is_none() {
+            return None;
+        }
         let then = AfterInstall::RetryThread {
             task_id: task.id.clone(),
         };
