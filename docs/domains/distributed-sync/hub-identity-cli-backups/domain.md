@@ -18,6 +18,10 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 The first `hub serve` on a machine picks `settings.local_no_project_work`: on below 15 GB of memory, off otherwise. The settings row `hub_project_work` then says `decided`, so later starts keep the user's choice. A hub transfer writes `undecided`, so the new machine picks again. With project work off the hub keeps no agents warm, sends project threads, checks and merge gates to workers, and refuses to lead Turbo threads.
 
+## Worker Roster
+
+`GET /api/hub/workers` returns `HubWorkersResponse { hub_name, reachable, as_of, workers: [HubWorkerView] }`, built by `WorkerNodeManager::roster()`. Each worker carries only `id, name, status, enabled, no_project_work, active_slots, max_slots, providers, last_seen_at`, so paired phones may read it while `/api/workers*` stays forbidden to them. `hub:workers_updated` carries the same shape to every socket, phones included. A window with no local workers lists these in the new-thread picker and pins the thread by the hub's node id.
+
 ## Events
 
-No events of its own.
+`hub:workers_updated` (`HubWorkersResponse`), sent with every `workers:updated`.

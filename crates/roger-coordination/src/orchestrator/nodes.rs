@@ -2628,6 +2628,48 @@ impl WorkerNodeManager {
         if let Ok(views) = self.list_views(state) {
             state.events.publish(ServerEvent::WorkersUpdated(views));
         }
+        if let Ok(roster) = self.roster(state) {
+            state.events.publish(ServerEvent::HubWorkersUpdated(roster));
+        }
+    }
+
+    pub fn roster(&self, state: &AppState) -> Result<roger_protocol::HubWorkersResponse, String> {
+        let workers = state
+            .db
+            .list_worker_nodes()?
+            .into_iter()
+            .map(|rec| roger_protocol::HubWorkerView {
+                status: match rec.status {
+                    WorkerNodeStatus::Online => roger_protocol::WorkerNodeStatus::Online,
+                    WorkerNodeStatus::Degraded => roger_protocol::WorkerNodeStatus::Degraded,
+                    WorkerNodeStatus::Draining => roger_protocol::WorkerNodeStatus::Draining,
+                    WorkerNodeStatus::Offline => roger_protocol::WorkerNodeStatus::Offline,
+                },
+                max_slots: effective_max_slots(&rec),
+                active_slots: u32::try_from(rec.telemetry.active_slots).unwrap_or(u32::MAX),
+                providers: rec
+                    .capabilities
+                    .agents
+                    .iter()
+                    .filter(|agent| agent.available)
+                    .map(|agent| agent.id.clone())
+                    .collect(),
+                id: rec.id,
+                name: rec.name,
+                enabled: rec.enabled,
+                no_project_work: rec.no_project_work,
+                last_seen_at: rec.last_seen_at,
+            })
+            .collect();
+        Ok(roger_protocol::HubWorkersResponse {
+            hub_name: state
+                .server
+                .machine_name()
+                .ok_or("Roger is still starting")?,
+            reachable: true,
+            as_of: Some(chrono::Utc::now().to_rfc3339()),
+            workers,
+        })
     }
 
     pub(crate) fn classify_capabilities_mismatch(

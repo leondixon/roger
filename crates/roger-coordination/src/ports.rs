@@ -30,6 +30,7 @@ pub trait ServerPorts: Send + Sync {
     fn is_hub(&self) -> bool;
     /// why: `None` means this Roger syncs with no hub.
     fn hub_name(&self) -> Option<String>;
+    fn machine_name(&self) -> String;
 }
 
 #[derive(Clone, Default)]
@@ -85,5 +86,9 @@ impl ServerLink {
 
     pub fn hub_name(&self) -> Option<String> {
         self.ports()?.hub_name()
+    }
+
+    pub fn machine_name(&self) -> Option<String> {
+        Some(self.ports()?.machine_name())
     }
 }

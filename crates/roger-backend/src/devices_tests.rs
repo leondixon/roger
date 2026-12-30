@@ -732,3 +732,114 @@ async fn m_without_a_built_client_is_404() {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     assert_eq!(resp.text().await.unwrap(), "Roger web client not built");
 }
+
+#[tokio::test]
+async fn a_paired_phone_sees_the_hub_workers_without_their_secrets() {
+    use roger_backend_models::worker_types::{
+        WorkerAgentCapability, WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus,
+        WorkerTelemetry,
+    };
+    use tokio_tungstenite::tungstenite::Message;
+
+    let hub = start().await;
+    let (_, cookie) = hub.pair().await;
+    hub.state
+        .db
+        .insert_worker_node(&WorkerNodeRecord {
+            id: "node_studio".into(),
+            name: "Studio".into(),
+            tailscale_url: "http://100.64.0.9:47822".into(),
+            token_secret_key: "worker_node_token_node_studio".into(),
+            enabled: true,
+            no_project_work: false,
+            auto_sync_configs: true,
+            routing_priority: 100,
+            max_slots_override: Some(4),
+            status: WorkerNodeStatus::Online,
+            capabilities: WorkerCapabilities {
+                agents: vec![WorkerAgentCapability {
+                    id: "claude".into(),
+                    available: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            telemetry: WorkerTelemetry {
+                active_slots: 1,
+                cpu_pct: 42.0,
+                ..Default::default()
+            },
+            synced_config_hash: None,
+            synced_config_at: None,
+            last_seen_at: Some("2026-12-30T10:00:00Z".into()),
+            last_error: Some("secret-ish detail".into()),
+            created_at: "2026-12-30T09:00:00Z".into(),
+            updated_at: "2026-12-30T09:00:00Z".into(),
+        })
+        .unwrap();
+
+    let resp = hub.device_get("/api/hub/workers", &cookie).send().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["reachable"], json!(true));
+    assert_eq!(body["hub_name"], json!(hub.state.hub_identity.name));
+    let worker = body["workers"][0].as_object().unwrap();
+    let mut keys: Vec<&str> = worker.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "active_slots",
+            "enabled",
+            "id",
+            "last_seen_at",
+            "max_slots",
+            "name",
+            "no_project_work",
+            "providers",
+            "status"
+        ]
+    );
+    assert_eq!(worker["id"], json!("node_studio"));
+    assert_eq!(worker["status"], json!("online"));
+    assert_eq!(worker["active_slots"], json!(1));
+    assert_eq!(worker["max_slots"], json!(4));
+    assert_eq!(worker["providers"], json!(["claude"]));
+    assert!(!body.to_string().contains("100.64.0.9"));
+
+    let workers = hub.device_get("/api/workers", &cookie).send().await.unwrap();
+    assert_eq!(workers.status(), StatusCode::FORBIDDEN);
+
+    let mut socket = hub.ws(&cookie, Some(&hub.origin())).await.unwrap();
+    hub.state
+        .db
+        .update_worker_node_runtime(
+            "node_studio",
+            WorkerNodeStatus::Offline,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    hub.state.workers.publish_views(&hub.state);
+
+    let roster = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let Some(Ok(Message::Text(text))) = socket.next().await else {
+                continue;
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            assert_ne!(frame["type"], json!("workers:updated"));
+            if frame["type"] == json!("hub:workers_updated") {
+                break frame["payload"].clone();
+            }
+        }
+    })
+    .await
+    .expect("hub:workers_updated never reached the device socket");
+    assert_eq!(roster["workers"][0]["status"], json!("offline"));
+    assert!(!roster.to_string().contains("100.64.0.9"));
+}

@@ -28,6 +28,9 @@ impl AppState {
         if loaded(HubCommand::Info {}.into()) {
             self.this_machine = bundle.this_machine;
         }
+        if loaded(HubCommand::Workers {}.into()) {
+            self.features.settings.hub.workers = bundle.hub_workers.workers;
+        }
         if loaded(SettingsCommand::ListAgents {}.into()) {
             self.receive_agents(bundle.agents);
         }

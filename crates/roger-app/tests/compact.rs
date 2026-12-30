@@ -142,3 +142,60 @@ fn regular_layout_has_no_tab_bar() {
         ]),
     );
 }
+
+#[test]
+fn compact_picker_offers_the_hub_workers_to_a_phone() {
+    let mut app = app(390.0, 844.0);
+    app.state_mut().this_machine = HubInfo {
+        hub: true,
+        name: "pi".into(),
+        ..Default::default()
+    };
+    app.state_mut()
+        .apply_server_event(ServerEvent::HubWorkersUpdated(HubWorkersResponse {
+            hub_name: "pi".into(),
+            reachable: true,
+            as_of: None,
+            workers: vec![
+                HubWorkerView {
+                    id: "node_studio".into(),
+                    name: "Studio".into(),
+                    status: WorkerNodeStatus::Online,
+                    enabled: true,
+                    active_slots: 1,
+                    max_slots: 4,
+                    ..Default::default()
+                },
+                HubWorkerView {
+                    id: "node_omarchy".into(),
+                    name: "omarchy".into(),
+                    status: WorkerNodeStatus::Offline,
+                    enabled: true,
+                    max_slots: 2,
+                    ..Default::default()
+                },
+            ],
+        }));
+    assert!(app.state().workers.is_empty());
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "compact-new-thread" },
+            { "op": "click", "test_id": "new-thread-more-options" },
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "assert_node", "test_id": "launcher-node-auto" },
+            { "op": "assert_node", "test_id": "launcher-node-node_studio", "label_contains": "Studio" },
+            { "op": "assert_node", "test_id": "launcher-node-node_omarchy", "label_contains": "omarchy" },
+            { "op": "click", "test_id": "launcher-node-node_studio" }
+        ]),
+    );
+    assert_eq!(
+        app.state().features.composer.node_id.as_deref(),
+        Some("node_studio")
+    );
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "launcher-node", "label_contains": "Studio" }]),
+    );
+}

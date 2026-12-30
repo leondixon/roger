@@ -72,4 +72,8 @@ impl ServerPorts for HubPorts {
     fn hub_name(&self) -> Option<String> {
         self.0.sync.hub_name()
     }
+
+    fn machine_name(&self) -> String {
+        self.0.hub_identity.name.clone()
+    }
 }
