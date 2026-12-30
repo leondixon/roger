@@ -414,7 +414,7 @@ mod tests {
         });
         state.take_effects();
         state.apply_hub_event(HubEvent::TransferSaveFailed {
-            message: "Couldn't access Keychain".into(),
+            message: "Roger couldn't save the hub token.".into(),
         });
         assert!(!state.prefs.hub.connected);
         assert_eq!(act(&mut state, ACTION_TRANSFER_SAVE), Some(finish()));

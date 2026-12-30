@@ -2531,7 +2531,7 @@ impl WorkerNodeManager {
             settings.antigravity_cli_path.clear();
         }
         let git_credentials = if include_git_credentials {
-            crate::worker::github_tokens::collect_worker_git_credentials(&state.data_dir)
+            crate::worker::github_tokens::collect_worker_git_credentials(&state.data_dir)?
         } else {
             std::collections::BTreeMap::new()
         };

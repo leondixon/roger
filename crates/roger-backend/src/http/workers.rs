@@ -210,7 +210,8 @@ async fn forward_worker_put<T: serde::Serialize>(
     }
     let token = match state.mcp.secrets().get(&node.token_secret_key) {
         Ok(Some(t)) if !t.trim().is_empty() => t,
-        _ => {
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Ok(_) => {
             return err_resp(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Missing pairing token for worker '{}'", node.name),
