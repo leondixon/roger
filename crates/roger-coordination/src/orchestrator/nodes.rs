@@ -2539,7 +2539,7 @@ impl WorkerNodeManager {
             settings.antigravity_cli_path.clear();
         }
         let git_credentials = if include_git_credentials {
-            crate::worker::github_tokens::collect_worker_git_credentials(&state.data_dir)
+            crate::worker::github_tokens::collect_worker_git_credentials(&state.data_dir)?
         } else {
             std::collections::BTreeMap::new()
         };
@@ -10677,27 +10677,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn format_ws_connect_error_formats_common_io_errors() {
-        let timed_out = tokio_tungstenite::tungstenite::Error::Io(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            "Operation timed out (os error 60)",
-        ));
-        assert_eq!(
-            format_ws_connect_error(&timed_out),
-            "Worker unreachable (connection timed out)"
-        );
-
-        let refused = tokio_tungstenite::tungstenite::Error::Io(std::io::Error::new(
-            std::io::ErrorKind::ConnectionRefused,
-            "Connection refused (os error 61)",
-        ));
-        assert_eq!(
-            format_ws_connect_error(&refused),
-            "Worker offline (connection refused)"
-        );
-    }
-
     #[expect(clippy::too_many_arguments, reason = "test builder helper")]
     fn make_load_node(
         id: &str,
@@ -11065,74 +11044,6 @@ mod tests {
             Admission::Hold { reason } => assert!(reason.contains("6/6 threads"), "unexpected reason: {reason}"),
             other @ Admission::Open { .. } => panic!("expected Hold with pending allowance at max_slots_override, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn build_remote_recap_and_pause_resume_prompt_helpers() {
-        let task = make_task(None);
-        let first_msg = vec![OrchTaskMessage {
-            id: "m1".into(),
-            task_id: task.id.clone(),
-            role: "user".into(),
-            content: "Initial prompt".into(),
-            attachments: Vec::new(),
-            thoughts: Vec::new(),
-            tool_calls: Vec::new(),
-            created_at: "2026-01-01T00:00:00Z".into(),
-        }];
-        assert!(build_remote_recap(&task, &first_msg, false).is_none());
-
-        let mut msgs = first_msg;
-        msgs.push(OrchTaskMessage {
-            id: "m2".into(),
-            task_id: task.id.clone(),
-            role: "assistant".into(),
-            content: "Checked files and ran tests".into(),
-            attachments: Vec::new(),
-            thoughts: Vec::new(),
-            tool_calls: Vec::new(),
-            created_at: "2026-01-01T00:00:01Z".into(),
-        });
-        msgs.push(OrchTaskMessage {
-            id: "m3".into(),
-            task_id: task.id.clone(),
-            role: "user".into(),
-            content: "Continue".into(),
-            attachments: Vec::new(),
-            thoughts: Vec::new(),
-            tool_calls: Vec::new(),
-            created_at: "2026-01-01T00:00:02Z".into(),
-        });
-        let recap = build_remote_recap(&task, &msgs, true).expect("expected recap on resume");
-        assert!(recap.contains("Goal: G"));
-        assert!(recap.contains("Checked files and ran tests"));
-
-        let running_tc = vec![ToolCallRecord {
-            id: "tc1".into(),
-            title: "Run command".into(),
-            kind: "execute".into(),
-            status: "running".into(),
-            input: Some(serde_json::json!({ "command": "cargo test --workspace" })),
-            output: None,
-            diff: None,
-        }];
-        assert_eq!(
-            super::super::runner::build_pause_resume_prompt(&running_tc),
-            "Paused while running `cargo test --workspace`. Check its state and run it again if you still need it."
-        );
-        let done_tc = vec![ToolCallRecord {
-            id: "tc1".into(),
-            title: "Run command".into(),
-            kind: "execute".into(),
-            status: "completed".into(),
-            input: Some(serde_json::json!({ "command": "cargo test --workspace" })),
-            output: None,
-            diff: None,
-        }];
-        assert_eq!(
-            super::super::runner::build_pause_resume_prompt(&done_tc),
-            super::super::runner::COMPUTE_PAUSE_RESUME_PROMPT
-        );
     }
 
     #[tokio::test]

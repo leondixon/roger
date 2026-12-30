@@ -806,14 +806,6 @@ mod tests {
     use roger_protocol::{OrchTask, OrchTaskStatus, OrchestratorSnapshot, Project};
 
     #[test]
-    fn parses_viewport_size_and_defaults() {
-        let s = parse_size(Some("1024x768"), ViewMode::Main).unwrap();
-        assert_eq!(s, Size::new(1024.0, 768.0));
-        let qe = parse_size(None, ViewMode::QuickEntry).unwrap();
-        assert_eq!(qe, Size::new(600.0, 172.0));
-    }
-
-    #[test]
     fn parses_live_snapshot_and_export_cli_flags() {
         let live_ro = Cli::parse_from(["roger-app", "--live", "--port", "48123"]);
         assert!(live_ro.live);

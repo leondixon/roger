@@ -616,6 +616,17 @@ async fn commit_keeps_the_hub_and_removes_the_worker_after_replying() {
     ))));
 }
 
+fn holds_key_file(folder: &Path) -> bool {
+    fs::read_dir(folder).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            holds_key_file(&path)
+        } else {
+            path.extension().is_some_and(|extension| extension == "key")
+        }
+    })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn check_reports_the_machine_and_leaves_nothing_behind() {
     let mini = mini().await;
@@ -643,9 +654,10 @@ async fn check_reports_the_machine_and_leaves_nothing_behind() {
         .unwrap();
 
     assert_eq!(reply.machine_name, "Test Mini");
-    assert!(reply.keychain_ok);
+    assert!(reply.secret_store_ok);
     assert_eq!(reply.unreadable_repos, ["acme/gone"]);
     assert!(!mini.layout().root.exists());
+    assert!(!holds_key_file(&mini.base));
 }
 
 #[tokio::test(flavor = "multi_thread")]

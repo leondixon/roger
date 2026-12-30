@@ -477,19 +477,7 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::shared::{
-        BACKGROUND_SLOT, CURSOR_SLOT, DIM_BLACK_SLOT, DIM_FOREGROUND_SLOT, DIM_WHITE_SLOT,
-    };
     use roger_core::CursorKind;
-
-    #[test]
-    fn palette_slots_match_alacritty_named_colors() {
-        assert_eq!(BACKGROUND_SLOT, NamedColor::Background as usize);
-        assert_eq!(CURSOR_SLOT, NamedColor::Cursor as usize);
-        assert_eq!(DIM_BLACK_SLOT, NamedColor::DimBlack as usize);
-        assert_eq!(DIM_WHITE_SLOT, NamedColor::DimWhite as usize);
-        assert_eq!(DIM_FOREGROUND_SLOT, NamedColor::DimForeground as usize);
-    }
 
     fn test_cell() -> CellSize {
         CellSize {

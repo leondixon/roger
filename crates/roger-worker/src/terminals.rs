@@ -1183,9 +1183,13 @@ mod tests {
         }
         assert!(child_gone, "descendant process {child_pid} survived delete");
 
-        for idx in 1..MAX_WORKER_TERMINALS {
-            let _ = state.terminals.delete_session(&format!("cap-{idx}")).await;
-        }
+        let remaining: Vec<String> = (1..MAX_WORKER_TERMINALS)
+            .map(|idx| format!("cap-{idx}"))
+            .collect();
+        futures_util::future::join_all(
+            remaining.iter().map(|id| state.terminals.delete_session(id)),
+        )
+        .await;
         handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }

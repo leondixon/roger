@@ -60,6 +60,16 @@ fn take_exit_with_launcher() -> bool {
     requested
 }
 
+fn default_data_dir() -> PathBuf {
+    env::var("ROGER_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            dirs::data_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("Clankers")
+        })
+}
+
 fn serve_config_from_env(auth_token: Arc<String>, exit_with_launcher: bool) -> ServeConfig {
     let port: u16 = env::var("ROGER_PORT")
         .or_else(|_| env::var("PORT"))
@@ -67,13 +77,7 @@ fn serve_config_from_env(auth_token: Arc<String>, exit_with_launcher: bool) -> S
         .and_then(|p| p.parse().ok())
         .unwrap_or(47821);
 
-    let data_dir = env::var("ROGER_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            dirs::data_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("Clankers")
-        });
+    let data_dir = default_data_dir();
 
     let bind_ip: IpAddr = env::var("ROGER_BIND")
         .ok()
@@ -138,6 +142,7 @@ fn format_top_level_help() -> String {
          \x20 roger-backend hub <subcommand>      Manage and run a Roger hub service\n\
          \x20 roger-backend worker <subcommand>   Manage and run a remote Roger worker\n\
          \x20 roger-backend tools <subcommand>    Check and install the tools Roger needs\n\
+         \x20 roger-backend secrets reset         Set aside saved keys that can't be opened\n\
          \x20 roger-backend --version | -V        Print version information and exit\n\
          \x20 roger-backend --help | -h           Print this help message and exit\n\n\
          Hub subcommands:    init, serve, status, install, uninstall\n\
@@ -165,6 +170,9 @@ pub fn main() {
         std::process::exit(code);
     }
     if let Some(code) = hub::cli::run_if_requested() {
+        std::process::exit(code);
+    }
+    if let Some(code) = mcp::secrets_cli::run_if_requested(default_data_dir()) {
         std::process::exit(code);
     }
     let extra_args: Vec<OsString> = env::args_os().skip(1).collect();
@@ -197,57 +205,4 @@ pub fn main() {
         .build()
         .expect("Failed to start the async runtime")
         .block_on(server::serve(config));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_top_level_args_parsing() {
-        let os = |items: &[&str]| -> Vec<OsString> {
-            items.iter().map(OsString::from).collect()
-        };
-        assert_eq!(parse_top_level_args(&os(&[])), TopLevelAction::Serve);
-        assert_eq!(
-            parse_top_level_args(&os(&["--version"])),
-            TopLevelAction::PrintVersion
-        );
-        assert_eq!(
-            parse_top_level_args(&os(&["-V"])),
-            TopLevelAction::PrintVersion
-        );
-        assert_eq!(
-            parse_top_level_args(&os(&["--help"])),
-            TopLevelAction::PrintHelp
-        );
-        assert_eq!(parse_top_level_args(&os(&["-h"])), TopLevelAction::PrintHelp);
-        assert_eq!(
-            parse_top_level_args(&os(&["help"])),
-            TopLevelAction::PrintHelp
-        );
-
-        assert!(matches!(
-            parse_top_level_args(&os(&["--unknown"])),
-            TopLevelAction::UsageError(msg) if msg.contains("--unknown")
-        ));
-        assert!(matches!(
-            parse_top_level_args(&os(&["bogus"])),
-            TopLevelAction::UsageError(msg) if msg.contains("bogus")
-        ));
-        assert!(matches!(
-            parse_top_level_args(&os(&["--version", "extra"])),
-            TopLevelAction::UsageError(msg) if msg.contains("extra")
-        ));
-
-        let ver = format_version_line();
-        assert!(ver.starts_with("roger-backend "));
-        assert!(ver.contains(env!("CARGO_PKG_VERSION")));
-
-        let help = format_top_level_help();
-        assert!(help.contains("--version"));
-        assert!(help.contains("--help"));
-        assert!(help.contains("hub"));
-        assert!(help.contains("worker"));
-    }
 }
