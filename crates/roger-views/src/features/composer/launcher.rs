@@ -1065,19 +1065,8 @@ fn node_name(ctx: &RenderCtx<'_>) -> String {
     node_label(ctx, chosen.filter(|_| known))
 }
 
-fn active_preset_label(ctx: &RenderCtx<'_>) -> String {
-    let Some(settings) = ctx.state.settings.as_ref() else {
-        return "Custom".to_string();
-    };
-    let choices = saved_tier_choices(settings);
-    let presets = ctx.state.model_presets();
-    let selected = ctx.state.features.settings.draft.selected_preset.as_deref();
-    find_matching_preset(&choices, &presets, selected)
-        .map_or_else(|| "Custom".to_string(), |preset| preset.name.clone())
-}
-
 pub(crate) fn preset_chip(ctx: &RenderCtx<'_>) -> Element {
-    let name = active_preset_label(ctx);
+    let name = ctx.state.active_preset_label();
     chip(
         ctx,
         Chip {

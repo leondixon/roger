@@ -33,6 +33,7 @@ api_commands! { TaskCommand, TaskReply;
     write ShowResults { task_id: String } Post route!("/api/orchestrator/tasks/{}/show-results", task_id) => OrchTask, "show the results";
     write GenerateExplainer { task_id: String } Post route!("/api/orchestrator/tasks/{}/explainer/generate", task_id) => ExplainerRequestResponse, "make the explainer video";
     write SubmitRoutingFeedback { task_id: String, body: CreateOrchRoutingFeedbackRequest } Post route!("/api/orchestrator/tasks/{}/routing-feedback", task_id), json_body(body) => CreateOrchRoutingFeedbackResponse, "save the model feedback";
+    write SwitchModel { task_id: String, body: SwitchTaskModelBody } Post route!("/api/orchestrator/tasks/{}/model", task_id), json_body(body) => SwitchTaskModelResponse, "switch this thread's model";
     read ListRoutingFeedback {} Get "/api/orchestrator/routing-feedback" => RoutingFeedbackListResponse, "load the model feedback";
     write DeleteRoutingFeedback { id: String } Delete route!("/api/orchestrator/routing-feedback/{}", id) => Ack, "delete the model feedback";
     write ClearRoutingFeedback {} Delete "/api/orchestrator/routing-feedback" => Ack, "clear the model feedback";

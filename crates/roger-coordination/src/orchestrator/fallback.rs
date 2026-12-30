@@ -106,6 +106,33 @@ pub fn save_setup_engines(db: &Database, engines: &[SetupEngine]) -> Result<bool
     save_ready_engines(db, ready)
 }
 
+pub async fn engine_is_ready(state: &AppState, agent_id: &str) -> bool {
+    let builtin = LimitProvider::from_agent(agent_id).is_some();
+    let Some(snapshot) = read_snapshot(&state.db).filter(|_| builtin) else {
+        return true;
+    };
+    let listed = |engines: &[FallbackEngine]| engines.iter().any(|e| e.id == agent_id);
+    let recent = provider_limits::parse_time(&snapshot.saved_at)
+        .is_some_and(|saved| Utc::now() - saved < Duration::seconds(MIN_RECHECK_SECS));
+    if listed(&snapshot.engines) || recent || !state.orchestrator.uses_real_engines() {
+        return listed(&snapshot.engines);
+    }
+    let settings = state.db.get_settings().unwrap_or_default();
+    let engines = crate::runtime::setup::check_engines(&settings, &state.agents, false).await;
+    if let Err(e) = save_setup_engines(&state.db, &engines) {
+        eprintln!("[provider-limits] cannot save ready engines: {e}");
+    }
+    listed(&ready_engines(&state.db))
+}
+
+pub fn mark_signed_out(db: &Database, agent_id: &str) -> Result<(), String> {
+    let Some(snapshot) = read_snapshot(db) else {
+        return Ok(());
+    };
+    let engines = snapshot.engines.into_iter().filter(|e| e.id != agent_id).collect();
+    save_ready_engines(db, engines).map(|_| ())
+}
+
 /// why: probes only when the snapshot is missing or old, because a check spawns every engine.
 pub async fn refresh_ready_engines(state: &AppState) {
     let fresh = read_snapshot(&state.db)

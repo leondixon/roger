@@ -262,13 +262,17 @@ impl AppState {
         {
             let keep_inspector = self.inspector_task_id.clone();
             let keep_selected = self.selected_task_id.clone();
-            self.task_messages.retain(|id, _| {
+            let keeps = |id: &String| {
                 keep_inspector.as_deref() == Some(id.as_str())
                     || keep_selected.as_deref() == Some(id.as_str())
-            });
+            };
+            self.task_messages.retain(|id, _| keeps(id));
+            self.model_changes.retain(|id, _| keeps(id));
         }
         self.task_messages
             .insert(detail.task.id.clone(), detail.messages);
+        self.model_changes
+            .insert(detail.task.id.clone(), detail.model_changes);
         self.receive_task(detail.task);
         for decision in detail.decisions {
             self.receive_decision(decision);
@@ -289,6 +293,7 @@ impl AppState {
         self.features.artifacts.test_results.clear_cache();
         self.features.artifacts.contents.clear();
         self.task_messages.clear();
+        self.model_changes.clear();
         let keep_card = self.selected_deck_card().map(|c| c.task_id);
         self.task_diffs
             .retain(|id, _| keep_card.as_deref() == Some(id.as_str()));
