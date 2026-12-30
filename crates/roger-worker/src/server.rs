@@ -181,7 +181,7 @@ pub struct WorkerServerState {
 
 const AGENT_PROBLEM_DETAIL_CHARS: usize = 300;
 
-fn agent_capability(id: &str, check: crate::models::IntegrationCheck) -> WorkerAgentCapability {
+fn agent_capability(id: &str, check: roger_backend_models::models::IntegrationCheck) -> WorkerAgentCapability {
     WorkerAgentCapability {
         id: id.to_string(),
         available: check.available,
