@@ -9,8 +9,8 @@ Builds the Roger PWA into target/web (served by the backend at /m/).
 --target-dir sets cargo's target folder (default: $CARGO_TARGET_DIR, else target).
 
 Pipeline: cargo build -p roger-web --target wasm32-unknown-unknown --profile web (the
-size-tuned profile in the root Cargo.toml; --debug uses dev),
-then wasm-bindgen --target web (version must match Cargo.lock), then wasm-opt -Oz
+profile in the root Cargo.toml, optimised for speed; --debug uses dev),
+then wasm-bindgen --target web (version must match Cargo.lock), then wasm-opt -O3
 when it is on PATH, then .gz (and .br when brotli is on PATH) copies that the
 backend serves to browsers that accept them. The crates/roger-web/www shell is copied next to the glue and
 the build id (git short sha + content hash of the wasm) is written into sw.js so a
@@ -42,7 +42,10 @@ done
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$root"
 
-cargo build -p roger-web --target wasm32-unknown-unknown --profile "$profile" --target-dir "$target_dir"
+# why: set here, not in Cargo.toml, which is part of the backend's version stamp.
+speed=()
+[ "$profile" = web ] && speed=(--config 'profile.web.opt-level=3')
+cargo build -p roger-web --target wasm32-unknown-unknown --profile "$profile" --target-dir "$target_dir" ${speed[@]+"${speed[@]}"}
 
 dir="$profile"; [ "$profile" = dev ] && dir=debug
 wasm_in="$target_dir/wasm32-unknown-unknown/$dir/roger_web.wasm"
@@ -58,7 +61,7 @@ mkdir -p "$out"
 wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$out" --out-name roger_web "$wasm_in"
 
 if [ "$profile" = web ] && command -v wasm-opt >/dev/null 2>&1; then
-  wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
+  wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
     --enable-mutable-globals --enable-reference-types -o "$out/roger_web_bg.wasm.opt" "$out/roger_web_bg.wasm"
   mv "$out/roger_web_bg.wasm.opt" "$out/roger_web_bg.wasm"
 fi
