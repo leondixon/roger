@@ -250,7 +250,7 @@ async fn installing_nextest_on_the_worker_merges_the_held_thread() {
         assert!(!seen.lock().unwrap().contains(PASSWORD));
         assert!(!seen.lock().unwrap().contains(&STANDARD.encode(PASSWORD)));
         assert_eq!(files_with(&bench.f.tmp, PASSWORD.as_bytes()), Vec::<String>::new());
-        let messages = super::store::list_messages(&bench.f.state.db, &held.id).unwrap();
+        let messages = super::store::list_task_messages(&bench.f.state.db, &held.id).unwrap();
         assert!(messages.iter().all(|m| !m.content.contains("terminal")), "{messages:?}");
     })
     .await;
