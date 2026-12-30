@@ -4,7 +4,7 @@ use super::wire::{
     START_ROUTE,
 };
 use crate::coordination::orchestrator::spawn::SpawnTaskOutcome;
-use roger_protocol::PhoneApp;
+use roger_protocol::{JoinHubRequest, JoinHubResponse, PhoneApp};
 use roger_sync::Change;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -53,31 +53,86 @@ impl fmt::Debug for Link {
     }
 }
 
+fn hub_origin(address: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(address.trim())
+        .map_err(|_| "The hub address is not valid.".to_string())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("The hub address is not valid.".to_string());
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+fn hub_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        // why: a redirect or a system proxy would hand the token to someone else.
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(4))
+        .build()
+        .map_err(|e| format!("start the hub connection: {e}"))
+}
+
+#[derive(Debug)]
+pub enum JoinError {
+    Address(String),
+    Unreachable,
+    CodeRefused,
+    Other(String),
+}
+
+impl JoinError {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Address(text) | Self::Other(text) => text,
+            Self::Unreachable => "The hub can't be reached.",
+            Self::CodeRefused => "The hub did not accept the code. Ask for a new one.",
+        }
+    }
+}
+
+pub async fn join(address: &str, ask: &JoinHubRequest) -> Result<JoinHubResponse, JoinError> {
+    let origin = hub_origin(address).map_err(JoinError::Address)?;
+    let client = hub_client().map_err(JoinError::Other)?;
+    let response = client
+        .post(format!("{origin}/m/join"))
+        .timeout(ANSWER)
+        .json(ask)
+        .send()
+        .await
+        .map_err(|_| JoinError::Unreachable)?;
+    let status = response.status().as_u16();
+    if response.status().is_success() {
+        return response.json().await.map_err(|_| {
+            JoinError::Other("The hub runs a different version of Roger.".to_string())
+        });
+    }
+    let said = response
+        .json::<Value>()
+        .await
+        .ok()
+        .and_then(|body| body["error"].as_str().map(str::to_string));
+    Err(match status {
+        400 | 429 => JoinError::CodeRefused,
+        404 | 405 => JoinError::Other("Update Roger on the hub.".to_string()),
+        502..=504 => JoinError::Unreachable,
+        _ => JoinError::Other(said.unwrap_or_else(|| format!("The hub answered {status}."))),
+    })
+}
+
 impl Link {
     pub fn new(address: &str, token: &str) -> Result<Self, String> {
-        let url = reqwest::Url::parse(address.trim())
-            .map_err(|_| "The hub address is not valid.".to_string())?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return Err("The hub address is not valid.".to_string());
-        }
+        let address = hub_origin(address)?;
         if token.trim().is_empty() {
             return Err("The hub token is missing.".to_string());
         }
-        let client = reqwest::Client::builder()
-            // why: a redirect or a system proxy would hand the token to someone else.
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(4))
-            .build()
-            .map_err(|e| format!("start the hub connection: {e}"))?;
         Ok(Self {
-            address: url.origin().ascii_serialization(),
+            address,
             token: token.trim().to_string(),
-            client,
+            client: hub_client()?,
         })
     }
 

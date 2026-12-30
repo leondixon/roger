@@ -11,6 +11,7 @@ pub const DEVICE_FORBIDDEN: &str = "Forbidden: paired devices cannot access";
 pub enum DeviceScope {
     #[default]
     Mobile,
+    Member,
     #[serde(other)]
     Unknown,
 }
@@ -25,6 +26,8 @@ pub struct DeviceView {
     pub last_seen_at: Option<i64>,
     #[serde(default)]
     pub revoked_at: Option<i64>,
+    #[serde(default)]
+    pub machine_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -48,4 +51,52 @@ pub struct PairDeviceRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairDeviceResponse {
     pub device_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinHubRequest {
+    pub code: String,
+    pub device_name: String,
+    pub machine_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinHubResponse {
+    pub device_id: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for JoinHubResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinHubResponse")
+            .field("device_id", &self.device_id)
+            .field("token", &"[redacted]")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinSyncHubRequest {
+    pub address: String,
+    pub code: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinSyncHubResponse {
+    pub token: String,
+    pub status: crate::SyncStatus,
+}
+
+impl std::fmt::Debug for JoinSyncHubResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinSyncHubResponse")
+            .field("token", &"[redacted]")
+            .field("status", &self.status)
+            .finish()
+    }
+}
+
+pub fn looks_like_pairing_code(raw: &str) -> bool {
+    let kept: Vec<char> = raw.trim().chars().filter(|c| *c != '-' && *c != ' ').collect();
+    kept.len() == 8 && kept.iter().all(|c| c.is_ascii_alphanumeric())
 }
