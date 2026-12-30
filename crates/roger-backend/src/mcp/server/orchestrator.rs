@@ -252,11 +252,12 @@ fn terminal_open_tool() -> ToolDef {
             "type": "object",
             "properties": {
                 "machine": { "type": "string", "description": "Optional target machine: 'local', a paired worker name, or a worker node id. Defaults to where this thread runs." },
+                "title": { "type": "string", "maxLength": 60, "description": "Short name for the terminal that says what it is for, e.g. 'Sign in to Vercel'. Never a generic name like 'Shell'." },
                 "reason": { "type": "string", "description": "Short one-line reason shown to the user on the card." },
                 "command": { "type": "string", "description": "Optional single-line command to run once the user starts the terminal. Prefer non-browser flags like `--no-launch-browser` and never include secrets." },
                 "keys": { "type": "array", "items": { "type": "string" }, "description": "Optional environment variable names the command will produce, e.g. ['BW_SESSION'] with command `bw login --raw > \"$ROGER_KEY_FILE_BW_SESSION\"`. If the command fails, nothing is passed. Set for this thread until Roger restarts." }
             },
-            "required": ["reason"],
+            "required": ["title", "reason"],
             "additionalProperties": false
         }),
     )

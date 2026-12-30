@@ -1,5 +1,6 @@
 use super::widgets::{column, fill, row, tone_fg, tone_soft_bg, wrapping_row, BtnSize, Field, View};
 use super::{run, Section};
+use crate::features::cards::{tool_buttons, tool_note};
 use crate::features::shell::{dialog_modal, DialogSpec};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -2257,6 +2258,28 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             )
             .with_test_id(format!("worker-terminal-unsupported-{id}")),
         );
+    }
+    let missing = view.state.worker_tool_offers(worker);
+    if !missing.is_empty() {
+        let mut list = column(8.0)
+            .with_test_id(format!("worker-missing-tools-{id}"))
+            .with_label(format!("Missing tools on {}", worker.name));
+        for offer in &missing {
+            let prefix = format!("worker-{id}-{}", offer.tool.slug());
+            let mut line = split_wrapping_row(8.0)
+                .child(paragraph(
+                    format!("{} is not installed", offer.tool.name()),
+                    12.0,
+                    tokens.text_primary,
+                    1.4,
+                ))
+                .child(
+                    wrapping_row(6.0).children(tool_buttons(view.ctx, &prefix, offer, None)),
+                );
+            line.style = line.style.w_full().shrink(0.0);
+            list = list.child(line).children(tool_note(view.ctx, &prefix, offer));
+        }
+        card = card.child(list);
     }
     if view.confirming(&key) && !view.state.hub_transfer_locked() {
         card = card.child(view.confirm_bar(

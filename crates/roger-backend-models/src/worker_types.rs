@@ -67,6 +67,10 @@ pub struct WorkerCapabilities {
     #[serde(default)]
     pub supports_block_run: bool,
     #[serde(default)]
+    pub supports_tool_install: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_tools: Vec<roger_protocol::ToolId>,
+    #[serde(default)]
     pub worker_version: Option<String>,
     #[serde(default)]
     pub hostname: Option<String>,

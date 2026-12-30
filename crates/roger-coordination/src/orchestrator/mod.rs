@@ -56,6 +56,7 @@ pub mod thread_catch_up;
 pub mod thread_proposals;
 pub mod ticket_graph;
 pub mod ticket_manager;
+mod tool_install;
 pub mod turbo;
 pub mod types;
 pub mod update_hold;
@@ -75,6 +76,7 @@ pub use routes::orchestrator_router;
 pub use task_lifecycle::reconcile_interrupted_tasks;
 pub use task_lifecycle::reconcile_stale_runtime_tasks;
 pub use store::{reset_interrupted_plan_replies, reset_interrupted_plan_side_chats};
+pub use tool_install::router as tool_install_router;
 pub use types::OrchEvent;
 pub use update_hold::{UpdateHold, HUB_UPDATE_WAIT_REASON};
 
@@ -88,6 +90,8 @@ mod lifecycle_fixture;
 mod merge_gate_tests;
 #[cfg(test)]
 mod pair_card_tests;
+#[cfg(test)]
+mod tool_install_tests;
 
 #[cfg(test)]
 mod tests;

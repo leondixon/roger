@@ -590,6 +590,7 @@ impl AppState {
         self.leave_terminal_tab(id);
         let cards = &mut self.features.settings.terminal_cards;
         cards.retain(|card| card.id != id);
+        self.forget_action_terminal(id);
         self.forget_terminal_card_draft(id);
         if let Some(terminal_id) = old_terminal {
             self.forget_terminal(&terminal_id);

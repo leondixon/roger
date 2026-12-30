@@ -63,6 +63,7 @@ pub struct InitSummary {
     pub config_path: PathBuf,
     pub machine_id: String,
     pub config: HubConfigFile,
+    pub skip_tools: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,6 +237,7 @@ pub fn init_hub(args: &[String]) -> Result<Option<InitSummary>, HubCliError> {
     let mut config_path_arg: Option<PathBuf> = None;
     let mut token_file_arg: Option<PathBuf> = None;
     let mut allow_non_tailscale = false;
+    let mut skip_tools = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -251,7 +253,8 @@ pub fn init_hub(args: &[String]) -> Result<Option<InitSummary>, HubCliError> {
                        --config-dir <dir>     Folder for config.json and token file\n\
                        --config <file>        Explicit path for config.json\n\
                        --token-file <file>    Explicit path for the 0600 token file\n\
-                       --allow-non-tailscale  Allow binding to a non-Tailscale IP for local testing"
+                       --allow-non-tailscale  Allow binding to a non-Tailscale IP for local testing\n\
+                       --skip-tools           Don't check and install the tools Roger needs"
                 );
                 return Ok(None);
             }
@@ -300,6 +303,7 @@ pub fn init_hub(args: &[String]) -> Result<Option<InitSummary>, HubCliError> {
                 ));
             }
             "--allow-non-tailscale" => allow_non_tailscale = true,
+            "--skip-tools" => skip_tools = true,
             other => {
                 return Err(HubCliError::Usage(format!(
                     "Unknown option '{other}' for hub init"
@@ -365,6 +369,7 @@ pub fn init_hub(args: &[String]) -> Result<Option<InitSummary>, HubCliError> {
         config_path,
         machine_id,
         config: cfg,
+        skip_tools,
     }))
 }
 
@@ -385,6 +390,9 @@ fn cmd_init(args: &[String]) -> Result<(), HubCliError> {
         summary.config.token_path.display()
     );
     println!("  Data Dir:   {}", summary.config.data_dir.display());
+    if !summary.skip_tools {
+        crate::runtime::toolchain::setup_step();
+    }
     Ok(())
 }
 

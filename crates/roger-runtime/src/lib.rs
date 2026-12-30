@@ -45,3 +45,4 @@ impl<T> futures_util::Stream for ReceiverStream<T> {
 pub mod locate;
 pub mod setup;
 pub mod terminal;
+pub mod toolchain;

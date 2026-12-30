@@ -560,6 +560,7 @@ pub(crate) struct SideChatTab {
     pub hovered: bool,
     pub leading: Option<Element>,
     pub tooltip: bool,
+    pub max_width: f32,
     pub action: UiAction,
 }
 
@@ -648,7 +649,7 @@ pub(crate) fn side_chat_tab_bar(
         if tab.tooltip {
             tab_el = tab_el.with_tooltip(tab.title);
         }
-        tab_el.style.max_width = Dim::Px(156.0);
+        tab_el.style.max_width = Dim::Px(tab.max_width);
         list = list.child(tab_el);
     }
     Element::row(Role::Region)
