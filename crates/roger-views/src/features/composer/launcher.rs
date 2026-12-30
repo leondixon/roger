@@ -1058,7 +1058,9 @@ pub(crate) fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
 fn node_name(ctx: &RenderCtx<'_>) -> String {
     let chosen = ctx.state.features.composer.node_id.as_deref();
     let known = chosen.is_none_or(|id| {
-        matches!(id, LOCAL_NODE | HUB_NODE) || ctx.state.workers.iter().any(|w| w.id == id)
+        matches!(id, LOCAL_NODE | HUB_NODE)
+            || ctx.state.workers.iter().any(|w| w.id == id)
+            || ctx.state.features.settings.hub.workers.iter().any(|w| w.id == id)
     });
     node_label(ctx, chosen.filter(|_| known))
 }

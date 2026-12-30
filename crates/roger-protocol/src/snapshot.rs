@@ -86,6 +86,8 @@ pub struct StateSnapshotBundle {
     #[serde(default)]
     pub this_machine: HubInfo,
     #[serde(default)]
+    pub hub_workers: HubWorkersResponse,
+    #[serde(default)]
     pub failures: Vec<LoadFailure>,
 }
 

@@ -138,7 +138,19 @@ pub fn load_or_create_machine_id(data_dir: &Path) -> Result<String, String> {
 }
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/hub", get(get_hub))
+    Router::new()
+        .route("/api/hub", get(get_hub))
+        .route("/api/hub/workers", get(get_hub_workers))
+}
+
+async fn get_hub_workers(
+    State(state): State<AppState>,
+) -> Result<Json<roger_protocol::HubWorkersResponse>, (axum::http::StatusCode, String)> {
+    state
+        .workers
+        .roster(&state)
+        .map(Json)
+        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
 async fn get_hub(State(state): State<AppState>) -> Json<HubIdentity> {
