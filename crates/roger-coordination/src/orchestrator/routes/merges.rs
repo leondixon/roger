@@ -813,7 +813,7 @@ pub(super) async fn api_check_task_merge(
 }
 
 
-pub(super) async fn api_merge_task(
+pub(in crate::orchestrator) async fn api_merge_task(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Bytes,

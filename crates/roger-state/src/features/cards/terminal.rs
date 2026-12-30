@@ -236,6 +236,7 @@ impl AppState {
         self.request(RunCommand::CreateTerminalCard {
             body: CreateTerminalCardReq {
                 target,
+                title: None,
                 reason: None,
                 command: None,
                 block: None,
@@ -337,6 +338,9 @@ impl AppState {
             passed_keys: Vec::new(),
             title: None,
             origin: roger_protocol::TerminalCardOrigin::Agent,
+            action: None,
+            action_state: None,
+            action_terminal_id: None,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -365,6 +369,7 @@ impl AppState {
         let command = RunCommand::CreateTerminalCard {
             body: CreateTerminalCardReq {
                 target,
+                title: Some(roger_protocol::terminal_title_from(&option.label)),
                 reason: Some(option.label),
                 command: action.command,
                 block: None,
@@ -391,6 +396,7 @@ impl AppState {
         let command = RunCommand::CreateTerminalCard {
             body: CreateTerminalCardReq {
                 target,
+                title: None,
                 reason: Some("Run a code block".to_string()),
                 command: None,
                 block: Some(Box::new(BlockRun {

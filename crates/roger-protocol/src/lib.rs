@@ -25,6 +25,7 @@ mod tasks;
 mod terminal_cards;
 mod thread_proposals;
 mod tool_activity;
+mod tools;
 mod vault;
 mod workers;
 
@@ -55,5 +56,6 @@ pub use tasks::*;
 pub use terminal_cards::*;
 pub use thread_proposals::*;
 pub use tool_activity::*;
+pub use tools::*;
 pub use vault::*;
 pub use workers::*;

@@ -225,7 +225,7 @@ pub(super) async fn api_stop_task(State(state): State<AppState>, Path(id): Path<
 }
 
 
-pub(super) async fn api_resume_task(
+pub(in crate::orchestrator) async fn api_resume_task(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Bytes,

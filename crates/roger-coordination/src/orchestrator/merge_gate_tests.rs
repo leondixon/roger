@@ -17,12 +17,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const RULES: &str = "selector = \"cargo\"\n\n[[paths]]\nmatch = [\"docs/**\", \"*.md\"]\ncrates = []\n";
+pub(super) const RULES: &str = "selector = \"cargo\"\n\n[[paths]]\nmatch = [\"docs/**\", \"*.md\"]\ncrates = []\n";
 
 const FAILING: &str = "#[test]\nfn stays_right() {\n    assert_eq!(1, 2);\n}\n";
-const PASSING: &str = "#[test]\nfn stays_right() {}\n";
+pub(super) const PASSING: &str = "#[test]\nfn stays_right() {}\n";
 
-async fn within_deadline(test: impl std::future::Future<Output = ()>) {
+pub(super) async fn within_deadline(test: impl std::future::Future<Output = ()>) {
     tokio::time::timeout(Duration::from_secs(150), Box::pin(test))
         .await
         .expect("merge gate test hung");
@@ -34,7 +34,7 @@ fn write(dir: &Path, name: &str, content: &str) {
     std::fs::write(path, content).unwrap();
 }
 
-fn commit(dir: &Path, name: &str, content: &str) {
+pub(super) fn commit(dir: &Path, name: &str, content: &str) {
     write(dir, name, content);
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", name]);
@@ -52,7 +52,7 @@ fn leave_the_real_build_queue() {
     std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
 }
 
-async fn gated(rules: &str) -> Fixture {
+pub(super) async fn gated(rules: &str) -> Fixture {
     leave_the_real_build_queue();
     let f = fixture().await;
     write(
@@ -87,7 +87,7 @@ async fn gated(rules: &str) -> Fixture {
     f
 }
 
-async fn ready(f: &Fixture, title: &str) -> (OrchTask, PathBuf) {
+pub(super) async fn ready(f: &Fixture, title: &str) -> (OrchTask, PathBuf) {
     let (task, dir) = f.thread(title, None).await;
     f.set_status(&task.id, OrchTaskStatus::ReadyToShip);
     (task, dir)
@@ -97,7 +97,7 @@ fn is_settled(task: &OrchTask) -> bool {
     task.merged_at.is_some() || task.merge_blocker.is_some()
 }
 
-async fn settled(f: &Fixture, id: &str) -> OrchTask {
+pub(super) async fn settled(f: &Fixture, id: &str) -> OrchTask {
     tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             let task = f.get(id);
@@ -425,7 +425,7 @@ async fn a_restart_during_the_tests_runs_them_again() {
     .await;
 }
 
-const TOKEN: &str = "rgw_test";
+pub(super) const TOKEN: &str = "rgw_test";
 
 #[derive(Clone, Default)]
 pub(super) struct FakeWorker {

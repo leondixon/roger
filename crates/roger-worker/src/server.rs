@@ -1,5 +1,6 @@
 use roger_db::{Database, PersistedAcpSession};
 use roger_backend_models::events::{CoreEvent, CoreEventHub};
+use roger_protocol::ToolId;
 use roger_mcp::registry::McpRegistry;
 use roger_backend_models::models::{ChatMessage, GitDiffResponse, PermissionDecisionReq, Project};
 use roger_runtime::acp_manager::{
@@ -112,9 +113,33 @@ struct RunningTurn {
 #[derive(Default)]
 struct AgentCapsCache {
     caps: Option<Vec<WorkerAgentCapability>>,
+    missing_tools: Vec<ToolId>,
     captured_at: Option<Instant>,
     refreshing: bool,
     needs_reprobe: bool,
+}
+
+impl AgentCapsCache {
+    fn note_missing_tools(&mut self, missing: Vec<ToolId>) {
+        if !missing.is_empty() && missing != self.missing_tools {
+            let names: Vec<_> = missing.iter().map(|tool| tool.name()).collect();
+            eprintln!(
+                "[worker] missing tools: {}. Install them with `roger-backend tools install`.",
+                names.join(", ")
+            );
+        }
+        self.missing_tools = missing;
+    }
+}
+
+async fn find_missing_tools() -> Vec<ToolId> {
+    match tokio::task::spawn_blocking(roger_runtime::toolchain::missing_tools).await {
+        Ok(missing) => missing,
+        Err(e) => {
+            eprintln!("[worker] the check for missing tools stopped: {e}");
+            Vec::new()
+        }
+    }
 }
 
 struct AgentCapsRefreshGuard {
@@ -660,13 +685,17 @@ impl WorkerServerState {
             };
             loop {
                 let settings = state.db.get_settings().unwrap_or_default();
-                let caps = state.probe_agent_capabilities(&settings).await;
+                let (caps, missing) = tokio::join!(
+                    state.probe_agent_capabilities(&settings),
+                    find_missing_tools()
+                );
                 let run_again = {
                     let mut guard = state
                         .cached_agent_caps
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
                     guard.caps = Some(caps);
+                    guard.note_missing_tools(missing);
                     if guard.needs_reprobe {
                         guard.needs_reprobe = false;
                         guard.captured_at = None;
@@ -882,12 +911,14 @@ impl WorkerServerState {
         force_refresh: bool,
     ) -> Vec<WorkerAgentCapability> {
         if force_refresh {
-            let agent_caps = self.probe_agent_capabilities(settings).await;
+            let (agent_caps, missing) =
+                tokio::join!(self.probe_agent_capabilities(settings), find_missing_tools());
             let mut guard = self
                 .cached_agent_caps
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             guard.caps = Some(agent_caps.clone());
+            guard.note_missing_tools(missing);
             guard.captured_at = Some(Instant::now());
             guard.needs_reprobe = false;
             return agent_caps;
@@ -961,6 +992,13 @@ impl WorkerServerState {
             projects_root: Some(self.projects_root_string()),
             repo_paths: self.list_repo_checkouts(),
             supports_block_run: self.allow_terminals,
+            supports_tool_install: self.allow_terminals,
+            missing_tools: self
+                .cached_agent_caps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .missing_tools
+                .clone(),
         };
 
         let mut throttled_metrics = Vec::new();
@@ -1271,8 +1309,20 @@ async fn create_terminal_handler(
         )
             .into_response();
     }
+    let installs = req.install.is_some();
     match state.terminals.create_session(req).await {
-        Ok(resp) => Json(resp).into_response(),
+        Ok(resp) => {
+            if installs {
+                let id = resp.id.clone();
+                tokio::spawn(async move {
+                    while state.terminals.is_running(&id) {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    state.invalidate_agent_caps_cache();
+                });
+            }
+            Json(resp).into_response()
+        }
         Err(err) => (
             err.status_code(),
             Json(json!({ "error": err.message() })),

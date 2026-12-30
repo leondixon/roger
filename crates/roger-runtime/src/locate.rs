@@ -133,6 +133,13 @@ pub fn augmented_path_os() -> OsString {
     env::join_paths(dirs).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
 }
 
+pub const TOOL_PATH_ENV: &str = "ROGER_TOOL_PATH";
+
+/// why: a login shell can replace the PATH it was given, which hides tools installed since.
+pub fn with_tool_path(script: &str) -> String {
+    format!("export PATH=\"$PATH:${TOOL_PATH_ENV}\"\n{script}")
+}
+
 pub fn find_executable_in_augmented_path(name: &str) -> Option<PathBuf> {
     for dir in augmented_path_dirs() {
         let cand = dir.join(name);

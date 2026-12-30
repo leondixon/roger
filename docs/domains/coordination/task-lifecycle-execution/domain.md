@@ -18,6 +18,11 @@ A repo is gated when `.agents/roger/merge-gate.toml` exists on its base branch; 
 - **What runs:** `affected_tests` maps the changed files to crates and adds every crate that depends on them. The gate brings the base branch into the thread's branch, runs the rule file's `prepare` steps, then `cargo nextest run` for those crates only.
 - **What counts:** a pass is stored on the thread as `merge_check` and belongs to one branch commit. `still_clear` checks it again under the repo lock. If the base branch moved, the pass holds unless the new changes affect a tested crate.
 - **Held merges:** `checks_failed` and `checks_unavailable` blockers. The user can have the agent fix the tests (`fix_checks`), run them again, or merge anyway (`override_checks`), which is recorded as `overridden`.
+- **Missing tool:** when `cargo` or cargo nextest cannot run, `merge_check.missing_tool` names the tool and the machine. The banner's Install button posts to `/api/machines/{node_id|local}/tools/{tool}/install`, which returns a Terminal Card.
+
+## Continuing After an Install
+
+The install request can carry `then` (`run_merge_again` or `retry_thread`). It is saved with the Terminal Card, and the hub acts on it once when the install succeeds, so closing the app does not lose it. It does nothing if the thread is no longer blocked on the same problem. Agents cannot call the route; paired phones can.
 
 ## Events
 

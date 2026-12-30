@@ -2,10 +2,10 @@ mod annotations;
 mod artifacts;
 mod decisions;
 mod files;
-mod merges;
+pub(super) mod merges;
 mod overview;
 mod routing_feedback;
-mod tasks;
+pub(super) mod tasks;
 
 pub(super) use super::artifacts::{
     artifact_html, local_artifact_file_path, resolve_artifact_file,
