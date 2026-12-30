@@ -110,11 +110,7 @@ impl VaultBroker {
             .flatten()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let local_fallback_count = self
-            .secrets
-            .export_prefix(LOCAL_SECRET_PREFIX)
-            .map(|m| m.len())
-            .unwrap_or(0);
+        let local_fallback_count = self.secrets.count_prefix(LOCAL_SECRET_PREFIX);
         VaultStatus {
             configured,
             bws_available: self.bws.is_available(),
@@ -208,17 +204,15 @@ impl VaultBroker {
                 });
             }
         }
-        if let Ok(local) = self.secrets.export_prefix(LOCAL_SECRET_PREFIX) {
-            for full_key in local.keys() {
-                if let Some(key) = full_key.strip_prefix(LOCAL_SECRET_PREFIX) {
-                    if !out.iter().any(|item| item.key == key) {
-                        out.push(VaultSecretMeta {
-                            id: format!("local:{key}"),
-                            key: key.to_string(),
-                            project_id: None,
-                            backend: "local_secret_store".to_string(),
-                        });
-                    }
+        for full_key in self.secrets.export_prefix(LOCAL_SECRET_PREFIX)?.keys() {
+            if let Some(key) = full_key.strip_prefix(LOCAL_SECRET_PREFIX) {
+                if !out.iter().any(|item| item.key == key) {
+                    out.push(VaultSecretMeta {
+                        id: format!("local:{key}"),
+                        key: key.to_string(),
+                        project_id: None,
+                        backend: "local_secret_store".to_string(),
+                    });
                 }
             }
         }
@@ -391,10 +385,12 @@ impl VaultBroker {
             if env.contains_key(key) {
                 continue;
             }
-            if let Ok(Some(val)) = self.secrets.get(&format!("{LOCAL_SECRET_PREFIX}{key}")) {
-                if !val.is_empty() {
+            match self.secrets.get(&format!("{LOCAL_SECRET_PREFIX}{key}")) {
+                Ok(Some(val)) if !val.is_empty() => {
                     env.insert(key.clone(), val);
                 }
+                Ok(_) => {}
+                Err(err) => reason = Some(err),
             }
         }
 

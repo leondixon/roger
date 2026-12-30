@@ -8,6 +8,7 @@
 //! - `sign_in`: sign-in probes for servers a workspace declares, which Claude Code signs in to
 
 pub mod relay;
+pub mod secrets_cli;
 pub mod server;
 pub mod setup;
 

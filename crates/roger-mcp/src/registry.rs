@@ -1170,12 +1170,7 @@ impl McpRegistry {
         caps: &AcpMcpCapabilities,
         relay: Option<&RelayEndpoint>,
     ) -> Option<Value> {
-        let unreadable = |_| {
-            eprintln!(
-                "[mcp] leaving out {}: its saved keys can't be read",
-                server.id
-            )
-        };
+        let unreadable = |e: String| eprintln!("[mcp] leaving out {}: {e}", server.id);
         match server.transport.as_str() {
             "http" if caps.http => relay.map(|relay| {
                 let base = relay.base_url.trim_end_matches('/');

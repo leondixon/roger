@@ -862,7 +862,7 @@ fn hub(view: &View<'_>) -> Element {
     };
     let verb = if shown { "Hide" } else { "Show" };
     let token_placeholder = if hub.has_saved_token {
-        "Saved in Keychain"
+        "Saved on this computer"
     } else {
         "Hub token or pairing code"
     };
@@ -1440,11 +1440,13 @@ fn upgrade_button(view: &View<'_>, node_id: &str, id: &str, text: &str) -> Eleme
     let command = WorkerCommand::Upgrade {
         id: node_id.to_string(),
     };
-    let busy = view
-        .state
-        .workers
-        .iter()
-        .any(|worker| worker.id == node_id && is_busy(view.state, worker));
+    let worker = view.state.workers.iter().find(|worker| worker.id == node_id);
+    if worker.is_some_and(is_offline) {
+        return view
+            .disabled_button_sized(id, text, ButtonVariant::Secondary, BtnSize::Sm, true)
+            .with_tooltip("Worker is offline");
+    }
+    let busy = worker.is_some_and(|worker| is_busy(view.state, worker));
     if !busy || command.is_locked_by_transfer(view.state) {
         return busy_button(view, id, text, IconKind::Refresh, command, true);
     }

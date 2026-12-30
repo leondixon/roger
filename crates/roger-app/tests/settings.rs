@@ -474,6 +474,7 @@ fn a_worker_on_an_older_build_offers_the_update() {
         json!([{ "op": "assert_absent", "test_id": "worker-upgrade-studio" }]),
     );
 
+    state.workers[0].status = WorkerNodeStatus::Online;
     state.workers[0].update_available = true;
     let mut app = harness(state);
     run(
@@ -545,6 +546,44 @@ fn hub_section_shows_not_connected_in_demo_and_renders_live_states() {
         ]),
     );
     assert_eq!(app.state().status_toast, None);
+}
+
+#[test]
+fn hub_section_shows_a_saved_token_and_says_why_one_cannot_be_used() {
+    use roger_state::HubEvent;
+
+    let mut state = live();
+    state.prefs.hub.address = Some("http://100.64.1.2:47821".into());
+    open_at(&mut state, SettingsSection::Workers);
+    let mut app = harness(state);
+    app.state_mut()
+        .apply_hub_event(HubEvent::TokenStatus { saved: Ok(true) });
+    assert!(app.state().features.settings.hub.has_saved_token);
+    shots(&mut app, "hub-token-saved");
+
+    for (name, message) in [
+        (
+            "hub-token-import-failed",
+            "Roger couldn't move the hub token out of the Keychain (macOS answered with status \
+             -128). Paste the hub token or pair again.",
+        ),
+        (
+            "hub-token-exposed",
+            "Other users of this computer can open the hub token in /Users/sam/Library/Application \
+             Support/Clankers/hub_token. Run: chmod 600 '/Users/sam/Library/Application \
+             Support/Clankers/hub_token'",
+        ),
+    ] {
+        app.state_mut().apply_hub_event(HubEvent::TokenStatus {
+            saved: Err(message.into()),
+        });
+        run(
+            &mut app,
+            json!([{ "op": "assert_node", "test_id": "hub-status", "label_contains": message }]),
+        );
+        assert!(!app.state().features.settings.hub.has_saved_token);
+        shots(&mut app, name);
+    }
 }
 
 #[test]
@@ -900,6 +939,12 @@ fn offline_worker_hides_build_mismatch_toast_banner_and_badges() {
     assert!(!tree.contains("Hub:"), "{tree}");
     assert!(tree.contains("Offline"), "{tree}");
     assert!(tree.contains("Worker heartbeat timed out"), "{tree}");
+    let frame = app.render_frame().unwrap();
+    let update = frame
+        .ui_tree
+        .find_by_test_id("worker-upgrade-omarchy")
+        .unwrap();
+    assert!(update.disabled);
     shots(&mut app, "workers-offline-no-mismatch");
 }
 
