@@ -1,6 +1,7 @@
 use roger_mcp::secrets::write_private;
 use roger_backend_models::models::AppSettings;
 use roger_runtime::providers;
+use crate::boot_guard::{self, BootCheck};
 use crate::config_sync;
 use crate::launchd;
 use crate::protocol::{validate_worker_bind_ip, DEFAULT_WORKER_PORT};
@@ -16,6 +17,7 @@ use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use uuid::Uuid;
 
 pub const WORKER_TOKEN_ENV: &str = "ROGER_WORKER_TOKEN";
@@ -526,6 +528,8 @@ fn cmd_serve(args: &[String], extra: ExtraRoutes) -> Result<(), String> {
     let data_dir = data_dir_arg
         .or_else(|| file_cfg.as_ref().map(|c| c.data_dir.clone()))
         .unwrap_or_else(default_data_dir);
+    let update_target = crate::self_update::UpdateTarget::this_program()?;
+    let update_watch = guard_boot(&data_dir, &update_target)?;
     let max_concurrent_tasks = file_cfg
         .as_ref()
         .map(|c| c.max_concurrent_tasks)
@@ -570,7 +574,7 @@ fn cmd_serve(args: &[String], extra: ExtraRoutes) -> Result<(), String> {
         max_concurrent_tasks,
         max_heavy_commands,
         register_mock_agent: false,
-        update_target: Some(crate::self_update::UpdateTarget::this_program()?),
+        update_target: Some(update_target),
         source_dir: file_cfg.and_then(|c| c.source_dir),
         allow_terminals,
         config_path: resolved_config_path,
@@ -581,7 +585,27 @@ fn cmd_serve(args: &[String], extra: ExtraRoutes) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| format!("Failed to start Tokio runtime: {e}"))?
-        .block_on(serve_worker(server_cfg, extra))
+        .block_on(serve_worker(server_cfg, extra, update_watch))
+}
+
+fn guard_boot(
+    data_dir: &Path,
+    target: &crate::self_update::UpdateTarget,
+) -> Result<Option<boot_guard::Watch>, String> {
+    let restart = target.restart.clone();
+    // why: run by hand nothing restarts an exited worker, so the restored build replaces it.
+    let limits = boot_guard::Limits {
+        exit: Arc::new(move |_| restart()),
+        ..Default::default()
+    };
+    match boot_guard::check_on_boot(data_dir, &target.exe, &limits) {
+        BootCheck::Pending(update) => Ok(Some(boot_guard::watch(data_dir, update, limits))),
+        BootCheck::RolledBack(rolled_back) => {
+            (target.restart)();
+            Err(rolled_back.reason)
+        }
+        BootCheck::Clean | BootCheck::NotRestored(_) => Ok(None),
+    }
 }
 
 fn cmd_status(args: &[String]) -> Result<(), String> {
