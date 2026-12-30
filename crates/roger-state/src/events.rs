@@ -94,6 +94,7 @@ impl AppState {
             ServerEvent::DevicesUpdated(devices) => self.devices = devices,
             ServerEvent::HubTransferUpdated(status) => self.apply_transfer_status(status),
             ServerEvent::HubWorkersUpdated(roster) => self.features.settings.hub.workers = roster.workers,
+            ServerEvent::HubUpdateChanged(status) => self.features.settings.hub.update = Some(status),
             ServerEvent::RepoIndexUpdated(index) => self.receive_repo_index(index),
             ServerEvent::SlackThreadUpdated(thread) => self.receive_slack_thread(thread),
             ServerEvent::BrowserScreenshot(screenshot) => self.receive_screenshot(screenshot),
@@ -265,7 +266,7 @@ impl AppState {
                     finish_turn(task);
                 });
                 self.mark_catch_up_updated(&task_id);
-                self.reload_open_activity(&task_id);
+                self.reload_shown_thread(&task_id);
             }
             OrchEvent::TaskCompleted {
                 task_id,
@@ -291,7 +292,7 @@ impl AppState {
                     finish_turn(task);
                 });
                 self.mark_catch_up_updated(&task_id);
-                self.reload_open_activity(&task_id);
+                self.reload_shown_thread(&task_id);
             }
             OrchEvent::TaskFailed {
                 task_id,
@@ -315,7 +316,7 @@ impl AppState {
                     let name = if title.is_empty() { "Task" } else { &title };
                     self.set_error_toast_no_autofix(format!("{name}: {error}"));
                 }
-                self.reload_open_activity(&task_id);
+                self.reload_shown_thread(&task_id);
             }
             OrchEvent::TaskCancelled { task_id, title } => {
                 self.forget_live_turn(&task_id);
@@ -425,7 +426,6 @@ impl AppState {
                 let failed_push = push_error.is_some();
                 self.edit_task(&task_id, |task| {
                     task.status = OrchTaskStatus::Completed;
-                    task.worktree_path = None;
                     task.merge_queued = false;
                     task.merge_queued_strategy = None;
                     task.merge_in_progress = false;
@@ -453,10 +453,6 @@ impl AppState {
                 self.block_merge(&task_id, blocker.clone());
                 let label = if title.is_empty() { &task_id } else { &title };
                 self.say_merge_blocked(&task_id, label, &error, blocker.as_ref());
-            }
-            OrchEvent::TaskActivitySummaryUpdated { summary } => {
-                let summaries = &mut self.features.inspector.summaries;
-                summaries.insert(summary.task_id.clone(), summary);
             }
             OrchEvent::StandaloneChatUpdated { side_chat } => {
                 self.upsert_standalone_chat(*side_chat);
@@ -599,6 +595,9 @@ impl AppState {
                 list.retain(|item| item.id != feedback.id);
                 list.insert(0, *feedback);
             }
+            OrchEvent::ModelChanged { task_id, change } => {
+                self.record_model_change(task_id, change);
+            }
             OrchEvent::Unknown => {
                 tracing::warn!("ignoring an unknown orchestrator event from the backend");
             }
@@ -682,12 +681,12 @@ impl AppState {
         self.forget_live_turn(task_id);
         self.task_diffs.remove(task_id);
         self.task_messages.remove(task_id);
+        self.model_changes.remove(task_id);
         self.task_notes.remove(task_id);
         self.card_autonomy_overrides.remove(task_id);
         let features = &mut self.features;
         features.cards.explainers_by_task.remove(task_id);
         features.inspector.runs.remove(task_id);
-        features.inspector.summaries.remove(task_id);
         features.guide.guides.remove(task_id);
         let file = features.inspector.open_file.as_ref();
         if file.is_some_and(|file| file.task_id.as_deref() == Some(task_id)) {
@@ -762,8 +761,8 @@ impl AppState {
         }
     }
 
-    fn reload_open_activity(&mut self, task_id: &str) {
-        if self.inspector_task_id.as_deref() == Some(task_id) {
+    fn reload_shown_thread(&mut self, task_id: &str) {
+        if self.inspector_task_id.as_deref() == Some(task_id) || self.steps_shown(task_id) {
             self.reload_task(task_id);
         }
     }

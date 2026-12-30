@@ -13,6 +13,7 @@ pub mod impact;
 pub mod guide;
 pub mod inspector;
 pub mod linear;
+pub mod model_switch;
 pub mod scripts;
 pub mod review;
 pub mod run_to_test;
@@ -69,7 +70,6 @@ impl FeatureState {
         self.artifacts.trim_documents_for_view();
         let inspector = &mut self.inspector;
         keep_only(&mut inspector.tool_calls, task_id);
-        keep_only(&mut inspector.summaries, task_id);
         keep_only(&mut inspector.modified_files, task_id);
         keep_only(&mut self.guide.guides, task_id);
         let open = self.slack.open.clone();

@@ -12,7 +12,7 @@ pub mod project_edits;
 pub mod review_ranking;
 
 pub use roger_workspace::{
-    affected_tests, attachments, change_guide, file_range, git_diff, repo_index,
-    review_hunks, run_targets,
+    affected_tests, attachments, change_guide, file_range, gate_receipts, git_diff, repo_index,
+    review_hunks, run_targets, test_plan,
 };
 pub use roger_runtime::{locate, terminal};

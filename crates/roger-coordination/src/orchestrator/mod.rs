@@ -1,4 +1,3 @@
-pub mod activity_summary;
 pub mod artifact_side_chat;
 pub(crate) mod artifacts;
 pub mod autonomy;
@@ -16,7 +15,9 @@ pub mod handoff;
 pub mod home;
 pub mod linear_blockers;
 pub mod loop_runner;
+pub mod machine_runs;
 pub mod media_snapshot;
+pub mod model_changes;
 mod merge_gate;
 pub(crate) mod merging;
 pub mod node_routing;
@@ -55,8 +56,10 @@ pub mod thread_catch_up;
 pub mod thread_proposals;
 pub mod ticket_graph;
 pub mod ticket_manager;
+mod tool_install;
 pub mod turbo;
 pub mod types;
+pub mod update_hold;
 pub mod vault_cards;
 pub mod waits;
 pub mod wakeups;
@@ -69,11 +72,14 @@ pub use bus::{
     OrchestratorCoordinator,
 };
 pub use merging::reconcile_interrupted_merges;
+pub use crate::runtime::oneshot::run_fast_summarizer;
 pub use routes::orchestrator_router;
 pub use task_lifecycle::reconcile_interrupted_tasks;
 pub use task_lifecycle::reconcile_stale_runtime_tasks;
 pub use store::{reset_interrupted_plan_replies, reset_interrupted_plan_side_chats};
+pub use tool_install::router as tool_install_router;
 pub use types::OrchEvent;
+pub use update_hold::{UpdateHold, HUB_UPDATE_WAIT_REASON};
 
 #[cfg(test)]
 mod fallback_fixture;
@@ -85,6 +91,8 @@ mod lifecycle_fixture;
 mod merge_gate_tests;
 #[cfg(test)]
 mod pair_card_tests;
+#[cfg(test)]
+mod tool_install_tests;
 
 #[cfg(test)]
 mod tests;

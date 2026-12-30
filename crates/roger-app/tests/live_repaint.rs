@@ -1,5 +1,5 @@
 use roger_core::{
-    CanvasMode, FrameOutput, InspectorTab, LiveMotion, PaintCommand, PixelSpriteKind, Size,
+    CanvasMode, FrameOutput, LiveMotion, PaintCommand, PixelSpriteKind, Size,
     UiAction, ViewMode,
 };
 use roger_kit::Interaction;
@@ -71,25 +71,15 @@ fn live_marks_move_in_place_exactly_as_a_new_layout_would_draw_them() {
 }
 
 #[test]
-fn live_marks_in_an_open_thread_move_in_place() {
+fn live_marks_on_and_beside_an_open_card_move_in_place() {
     let mut state = busy();
-    state.apply_action(UiAction::OpenInspector {
-        task_id: "busy".into(),
-        tab: InspectorTab::Activity,
-    });
-    let mut summary = state
-        .features
-        .inspector
-        .summaries
-        .values()
-        .next()
-        .cloned()
-        .unwrap_or_default();
-    summary.steps = vec![serde_json::from_value(serde_json::json!({
-        "id": "s1", "title": "Read the ledger", "status": "in_progress"
-    }))
-    .unwrap()];
-    state.features.inspector.summaries.insert("busy".into(), summary);
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let spinners = |frame: &FrameOutput| {
+        let live = frame.interaction.live.iter();
+        live.filter(|l| matches!(l.motion, LiveMotion::Arc { .. })).count()
+    };
+    let beside = spinners(&frame_at(&state, 10.0));
+    state.apply_action(UiAction::OpenThreadCard("busy".into()));
     let frame = repaints_like_a_layout(&state);
-    assert!(has(&frame, |m| matches!(m, LiveMotion::Pulse(_))));
+    assert_eq!(spinners(&frame), beside + 1, "the card's own status spins");
 }

@@ -13,7 +13,7 @@ use super::types::{
 };
 use crate::state::AppState;
 use crate::models::Attachment;
-use crate::runtime::build_slots;
+use crate::runtime::{build_slots, locate};
 use crate::runtime::process_tree::{self, ProcessSnapshot};
 use crate::worker::protocol::WorkerExecState;
 use crate::workspace::git_diff;
@@ -443,7 +443,7 @@ pub(super) fn shell_command(script: &str, dir: &std::path::Path, tag: &str) -> C
     let (shell, shell_args) = resolve_login_shell();
     let mut cmd = Command::new(shell);
     cmd.args(shell_args)
-        .arg(script)
+        .arg(locate::with_tool_path(script))
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -452,6 +452,7 @@ pub(super) fn shell_command(script: &str, dir: &std::path::Path, tag: &str) -> C
         .env_remove("ROGER_BACKEND_TOKEN")
         .env_remove("ROGER_SESSION_TOKEN")
         .env(process_tree::CHAT_ID_ENV, tag);
+    cmd.env(locate::TOOL_PATH_ENV, locate::augmented_path_os());
     build_slots::forget_inherited_slot(&mut cmd);
     #[cfg(test)]
     if let Some(path) = std::env::var_os("PATH") {
@@ -718,6 +719,7 @@ fn dispatch_next_iteration<'a>(
         let start = QueuedStart {
             attachments,
             restart_resume: false,
+            held: None,
         };
         let task = ticket_manager::start_or_hold(state, task_id, prompt, start).await?;
         state.compute.notify_change();
@@ -1589,16 +1591,27 @@ pub async fn handle_turn_finished(
                     .publish_event(state, OrchEvent::TaskUpdated { task: updated });
             }
 
-            let cancel_rx = state.orchestrator.register_loop_check(task_id).await;
-            let verify_outcome = run_shell_verify(
-                state,
-                &task,
-                loop_state.iteration,
-                &verify_command,
-                config.check_timeout_secs,
-                cancel_rx,
-            )
-            .await;
+            let mut cancel_rx = state.orchestrator.register_loop_check(task_id).await;
+            let on_worker = state.db.get_settings().unwrap_or_default().local_no_project_work
+                && task.project_id.as_deref().is_some_and(|id| !id.trim().is_empty());
+            let held_abort = state
+                .orchestrator
+                .hold_loop_check(task_id, !on_worker, &mut cancel_rx)
+                .await;
+            let verify_outcome = match held_abort {
+                Some(reason) => ShellVerifyOutcome::Aborted(reason),
+                None => {
+                    run_shell_verify(
+                        state,
+                        &task,
+                        loop_state.iteration,
+                        &verify_command,
+                        config.check_timeout_secs,
+                        cancel_rx,
+                    )
+                    .await
+                }
+            };
             state.orchestrator.unregister_loop_check(task_id).await;
 
             match verify_outcome {

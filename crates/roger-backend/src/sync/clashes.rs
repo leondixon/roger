@@ -2,8 +2,8 @@ use super::catalog::Subject;
 use super::requests::{self, target_of};
 use super::wire::{OutcomeState, Request};
 use crate::app::ServerState;
-use crate::coordination::orchestrator::activity_summary::run_fast_summarizer;
 use crate::coordination::orchestrator::home::machine_name;
+use crate::coordination::orchestrator::run_fast_summarizer;
 use crate::coordination::orchestrator::store::{CreateOrchDecisionParams, UpdateOrchTaskParams};
 use crate::coordination::orchestrator::types::{
     OrchDecision, OrchDecisionOption, OrchTaskStatus, VERSIONS_KIND,

@@ -23,9 +23,6 @@ pub const WORKER_COMPLETE_SUMMARY_DOMAIN_GUIDANCE: &str =
 pub const SIDE_CHAT_DOMAIN_GUIDANCE: &str =
     "- Communicate and teach at the level of **domain boundaries, subdomains, data contracts, and capabilities** (referencing the repo's indexed domain map when present) rather than reciting file-by-file edits. Keep answers crisp, explain trade-offs via domain ownership and invariants, and include a compact 1–2 line **Why / Mental model** takeaway when clarifying an architectural choice.";
 
-pub const ACTIVITY_SUMMARY_DOMAIN_GUIDANCE: &str =
-    "Describe each step by the domain, subdomain, data contract, or user-visible capability being investigated, designed, or built rather than generic verbs or file-path lists.";
-
 pub const MCP_TEST_RESULTS_HELP: &str = "Use `test_results` after running test suites or verification checks (lints, typechecks, tests) so the Review Card renders compact test/check pills instead of a prose Verification list. Its content (or the file at `path`) is the runner's own JUnit XML or `cargo test` output, or JSON `{\"command\", \"duration_ms\", \"cases\": [{\"name\", \"suite\", \"status\": \"passed|failed|skipped\", \"duration_ms\", \"file\", \"line\", \"message\", \"output\"}]}`. Report only checks and tests you ran in this task, including any that failed or were skipped.";
 
 pub const MCP_SPEC_FORMAT_HELP: &str =

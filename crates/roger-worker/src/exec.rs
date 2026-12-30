@@ -1,4 +1,4 @@
-use roger_runtime::build_slots;
+use roger_runtime::{build_slots, locate};
 use roger_runtime::process_tree::{self, ProcessSnapshot};
 use crate::git_sync;
 use crate::protocol::{WorkerExecReq, WorkerExecState, WorkerExecStatus};
@@ -359,7 +359,7 @@ fn script_command(run: &Run, script: &str, target_dir: &Path, tag: &str) -> Comm
     let (shell, args) = login_shell();
     let mut cmd = Command::new(shell);
     cmd.args(args)
-        .arg(script)
+        .arg(locate::with_tool_path(script))
         .current_dir(run.tree())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -370,6 +370,7 @@ fn script_command(run: &Run, script: &str, target_dir: &Path, tag: &str) -> Comm
         .env(process_tree::CHAT_ID_ENV, tag)
         .env("ROGER_EXEC_SCRATCH", run.scratch())
         .env("CARGO_TARGET_DIR", target_dir);
+    cmd.env(locate::TOOL_PATH_ENV, locate::augmented_path_os());
     build_slots::forget_inherited_slot(&mut cmd);
     if let Some(shims) = build_slots::shim_dir() {
         cmd.env(

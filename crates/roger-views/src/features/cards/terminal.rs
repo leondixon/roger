@@ -505,20 +505,29 @@ impl<'a, 'b> Card<'a, 'b> {
                 self.terminal_frame(terminal_id, true)
             }
             TerminalCardStatus::Ended { reason, exit_code } => {
+                let output = roger_state::features::cards::terminal::terminal_card_session_id(self.card)
+                    .map(|terminal_id| self.terminal_frame(terminal_id, false));
                 let (tone, message) = end_reason_copy(
                     *reason,
                     self.card.origin,
                     *exit_code,
                     self.card.error.as_deref(),
                 );
-                banner(
+                let ended = banner(
                     ctx,
                     &format!("terminal-card-ended:{id}"),
                     tone,
                     "Session ended",
                     &message,
                     Vec::new(),
-                )
+                );
+                match output {
+                    Some(output) => Element::column(Role::Region)
+                        .with_style(LayoutStyle::column().w_full().grow(1.0).gap(10.0))
+                        .child(ended)
+                        .child(output),
+                    None => ended,
+                }
             }
             TerminalCardStatus::Unknown => banner(
                 ctx,

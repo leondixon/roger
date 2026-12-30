@@ -61,7 +61,6 @@ import type {
   MergeOrchestratorTaskRequest,
   SummarizeOrchPlanChangesInput,
   AcceptOrchestratorTaskRequest,
-  OrchActivitySummary,
   OrchArtifact,
   OrchArtifactAnnotation,
   OrchArtifactContentResponse,
@@ -109,7 +108,9 @@ import type {
   PairWorkerRequest,
   UpdateWorkerRequest,
   SyncWorkerConfigResponse,
-  SyncAllWorkersResponse
+  SyncAllWorkersResponse,
+  SwitchTaskModelRequest,
+  SwitchTaskModelResponse
 } from './types';
 
 let baseUrl = 'http://127.0.0.1:47821';
@@ -1145,12 +1146,6 @@ export const api = {
       `/api/orchestrator/tasks/${encodeURIComponent(id)}/guide/generate`,
       { method: 'POST' }
     ),
-  getOrchestratorTaskActivitySummary: (id: string, opts?: { refresh?: boolean }) => {
-    const suffix = opts?.refresh ? '?refresh=true' : '';
-    return req<OrchActivitySummary>(
-      `/api/orchestrator/tasks/${encodeURIComponent(id)}/activity-summary${suffix}`
-    );
-  },
   resolveOrchestratorDecision: (
     id: string,
     answer: string,
@@ -1652,6 +1647,11 @@ export const api = {
         body: JSON.stringify(body)
       }
     ),
+  switchOrchestratorTaskModel: (id: string, body: SwitchTaskModelRequest) =>
+    req<SwitchTaskModelResponse>(`/api/orchestrator/tasks/${encodeURIComponent(id)}/model`, {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
   listOrchestratorRoutingFeedback: () =>
     req<{ items: OrchRoutingFeedback[] }>('/api/orchestrator/routing-feedback'),
   deleteOrchestratorRoutingFeedback: (id: string) =>

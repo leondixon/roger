@@ -1,7 +1,7 @@
 use crate::common::double_option;
 use crate::routing::RoutingSlot;
 use crate::{
-    Attachment, ConflictResolution, MergeBlockerInfo, MergeCheck, OrchArtifact, OrchDecision,
+    Attachment, ConflictResolution, MachineRun, MergeBlockerInfo, MergeCheck, OrchArtifact, OrchDecision,
     OrchTaskMergeResult, RunCommandSpec, ToolCallRecord,
 };
 use serde::{Deserialize, Serialize};
@@ -380,6 +380,8 @@ pub struct OrchTask {
     pub node_name: Option<String>,
     #[serde(default)]
     pub vault_secret_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_run: Option<MachineRun>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -505,41 +507,6 @@ pub struct OrchTaskMessage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct OrchActivityStep {
-    #[serde(default)]
-    pub phase: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub status: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct OrchActivitySummary {
-    pub task_id: String,
-    #[serde(default)]
-    pub headline: String,
-    #[serde(default)]
-    pub current_focus: Option<String>,
-    #[serde(default)]
-    pub steps: Vec<OrchActivityStep>,
-    #[serde(default)]
-    pub source: String,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub cached: bool,
-    #[serde(default)]
-    pub fingerprint: String,
-    #[serde(default)]
-    pub message_count: usize,
-    #[serde(default)]
-    pub tool_call_count: usize,
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct OrchRoutingFeedback {
     pub id: String,
     #[serde(default)]
@@ -599,6 +566,91 @@ pub struct TaskDetailResponse {
     pub decisions: Vec<OrchDecision>,
     #[serde(default)]
     pub artifacts: Vec<OrchArtifact>,
+    #[serde(default)]
+    pub model_changes: Vec<ModelChange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelChangeCause {
+    #[default]
+    User,
+    RoutingDefault,
+    PlanApproval,
+    Feedback,
+    Escalation,
+    ProviderLimit,
+    LimitCleared,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ModelChange {
+    #[serde(default)]
+    pub id: String,
+    pub from_agent_id: String,
+    pub from_model: String,
+    pub to_agent_id: String,
+    pub to_model: String,
+    pub cause: ModelChangeCause,
+    pub applied: bool,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+pub fn pending_model_change(changes: &[ModelChange]) -> Option<&ModelChange> {
+    changes
+        .iter()
+        .rev()
+        .find(|c| {
+            !matches!(
+                c.cause,
+                ModelChangeCause::ProviderLimit | ModelChangeCause::LimitCleared
+            )
+        })
+        .filter(|c| !c.applied && (c.to_agent_id != c.from_agent_id || c.to_model != c.from_model))
+}
+
+pub fn is_model_pinned(changes: &[ModelChange]) -> bool {
+    changes
+        .iter()
+        .rev()
+        .find(|c| {
+            c.applied
+                && !matches!(
+                    c.cause,
+                    ModelChangeCause::ProviderLimit | ModelChangeCause::LimitCleared
+                )
+        })
+        .is_some_and(|c| c.cause == ModelChangeCause::User)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelSwitchWhen {
+    #[default]
+    NextTurn,
+    Now,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SwitchTaskModelBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub when: ModelSwitchWhen,
+    #[serde(default)]
+    pub continue_last: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SwitchTaskModelResponse {
+    pub task: OrchTask,
+    #[serde(default)]
+    pub change: Option<ModelChange>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

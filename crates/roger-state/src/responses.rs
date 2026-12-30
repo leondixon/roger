@@ -92,6 +92,9 @@ impl AppState {
                 HubReply::Info(info) => self.this_machine = *info,
                 HubReply::Workers(roster) => self.features.settings.hub.workers = roster.workers,
                 HubReply::OpenPhoneApp(app) => self.features.settings.phone_app = Some(*app),
+                HubReply::UpdateStatus(status) | HubReply::Update(status) | HubReply::FollowMain(status) => {
+                    self.features.settings.hub.update = Some(*status);
+                }
                 HubReply::Devices(list) => self.devices = list.devices,
                 HubReply::PairMac(code) => {
                     self.features.settings.mac_pairing = Some(*code);
@@ -128,10 +131,6 @@ impl AppState {
                 }
             }
             TaskReply::Detail(detail) => self.apply_task_detail(*detail),
-            TaskReply::ActivitySummary(summary) => {
-                let summaries = &mut self.features.inspector.summaries;
-                summaries.insert(summary.task_id.clone(), *summary);
-            }
             TaskReply::CatchUp(catch_up) => {
                 if let TaskCommand::CatchUp { task_id, .. } = command {
                     self.apply_catch_up_reply(task_id, *catch_up);
@@ -180,7 +179,9 @@ impl AppState {
             | TaskReply::Unblock(task)
             | TaskReply::StartNow(task)
             | TaskReply::SpawnFollowup(task)
-            | TaskReply::ShowResults(task) => self.receive_task(*task),
+            | TaskReply::ShowResults(task)
+            | TaskReply::StartMachineRun(task)
+            | TaskReply::RunOnMachine(task) => self.receive_task(*task),
             TaskReply::Resume(task) => {
                 let from_dock = self.features.dock.awaiting.contains_key(&task.id);
                 let title = task.title.clone();
@@ -274,6 +275,14 @@ impl AppState {
                 let known = &mut self.features.settings.routing_feedback;
                 upsert_by_id(known, reply.feedback, |feedback| &feedback.id);
                 self.receive_task(reply.task);
+            }
+            TaskReply::SwitchModel(reply) => {
+                if let TaskCommand::SwitchModel { task_id, .. } = command {
+                    self.receive_task(reply.task);
+                    if let Some(change) = reply.change {
+                        self.record_model_change(task_id.clone(), change);
+                    }
+                }
             }
             TaskReply::ListRoutingFeedback(reply) => {
                 self.features.settings.routing_feedback = reply.items;
@@ -817,6 +826,7 @@ impl AppState {
                     TerminalCardOrigin::Agent => self.select_terminal_card(&card_id),
                 }
             }
+            RunReply::InstallMachineTool(card) => self.tool_install_opened(*card),
             RunReply::RenameTerminalCard(card) => self.receive_terminal_card(*card),
             RunReply::StartTerminalCard(card) | RunReply::EndTerminalCard(card) => {
                 self.terminal_card_replied(*card);
@@ -1300,6 +1310,13 @@ impl AppState {
             if self.mcp_failed(command, error.status) {
                 return true;
             }
+        }
+        // why: it is read again and again, and an older hub has no such route.
+        if let ApiCommand::Hub(HubCommand::UpdateStatus {}) = command {
+            if error.status == Some(404) {
+                self.features.settings.hub.update = None;
+            }
+            return true;
         }
         if let ApiCommand::Worker(command) = command {
             if self.worker_pair_failed(command, &error.message) {

@@ -17,12 +17,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const RULES: &str = "selector = \"cargo\"\n\n[[paths]]\nmatch = [\"docs/**\", \"*.md\"]\ncrates = []\n";
+pub(super) const RULES: &str = "selector = \"cargo\"\n\n[[paths]]\nmatch = [\"docs/**\", \"*.md\"]\ncrates = []\n";
 
 const FAILING: &str = "#[test]\nfn stays_right() {\n    assert_eq!(1, 2);\n}\n";
-const PASSING: &str = "#[test]\nfn stays_right() {}\n";
+pub(super) const PASSING: &str = "#[test]\nfn stays_right() {}\n";
 
-async fn within_deadline(test: impl std::future::Future<Output = ()>) {
+pub(super) async fn within_deadline(test: impl std::future::Future<Output = ()>) {
     tokio::time::timeout(Duration::from_secs(150), Box::pin(test))
         .await
         .expect("merge gate test hung");
@@ -34,7 +34,7 @@ fn write(dir: &Path, name: &str, content: &str) {
     std::fs::write(path, content).unwrap();
 }
 
-fn commit(dir: &Path, name: &str, content: &str) {
+pub(super) fn commit(dir: &Path, name: &str, content: &str) {
     write(dir, name, content);
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", name]);
@@ -52,7 +52,7 @@ fn leave_the_real_build_queue() {
     std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
 }
 
-async fn gated(rules: &str) -> Fixture {
+pub(super) async fn gated(rules: &str) -> Fixture {
     leave_the_real_build_queue();
     let f = fixture().await;
     write(
@@ -87,7 +87,7 @@ async fn gated(rules: &str) -> Fixture {
     f
 }
 
-async fn ready(f: &Fixture, title: &str) -> (OrchTask, PathBuf) {
+pub(super) async fn ready(f: &Fixture, title: &str) -> (OrchTask, PathBuf) {
     let (task, dir) = f.thread(title, None).await;
     f.set_status(&task.id, OrchTaskStatus::ReadyToShip);
     (task, dir)
@@ -97,7 +97,7 @@ fn is_settled(task: &OrchTask) -> bool {
     task.merged_at.is_some() || task.merge_blocker.is_some()
 }
 
-async fn settled(f: &Fixture, id: &str) -> OrchTask {
+pub(super) async fn settled(f: &Fixture, id: &str) -> OrchTask {
     tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             let task = f.get(id);
@@ -228,6 +228,72 @@ async fn an_override_covers_one_commit_only() {
             .wait_for(&task.id, "the overridden merge", |t| t.merged_at.is_some())
             .await;
         assert_eq!(state_of(&merged), Some(MergeCheckState::Overridden));
+    })
+    .await;
+}
+
+fn receipt(f: &Fixture, sha: &str) -> serde_json::Value {
+    let path = f.repo.join(format!(".git/roger/gate/{sha}.json"));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn the_app_pushes_main_only_when_every_commit_on_it_was_tested() {
+    within_deadline(async {
+        let f = gated(RULES).await;
+        let remote = f.tmp.join("remote.git");
+        let remote_main = || git(&remote, &["rev-parse", "main"]);
+        git(&f.tmp, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        git(&f.repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        git(&f.repo, &["push", "-q", "-u", "origin", "main"]);
+        let hook = f.repo.join(".githooks/pre-push");
+        write(&f.repo, ".githooks/pre-push", "#!/bin/sh\nexit 1\n");
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::write(f.repo.join(".git/info/exclude"), ".githooks\n").unwrap();
+        git(&f.repo, &["config", "core.hooksPath", ".githooks"]);
+
+        let (task, dir) = ready(&f, "tested").await;
+        commit(&dir, "base/src/extra.rs", "");
+        f.merge(&task.id, None).await;
+        let merged = settled(&f, &task.id).await;
+        assert!(merged.merged_at.is_some(), "{merged:?}");
+        assert_eq!(merged.merge_push_error, None);
+        let landed = git(&f.repo, &["rev-parse", "main"]);
+        assert_eq!(remote_main(), landed);
+        let passed = receipt(&f, &landed);
+        assert_eq!(passed["state"], "passed");
+        assert_eq!(passed["source"], "app");
+        assert_eq!(passed["crates"], json!(["base", "user"]));
+
+        let (task, dir) = ready(&f, "overridden").await;
+        commit(&dir, "other/src/lib.rs", "#[test]\nfn still_wrong() {\n    panic!();\n}\n");
+        f.merge(&task.id, None).await;
+        assert_eq!(code(&settled(&f, &task.id).await), Some(MergeBlockerCode::ChecksFailed));
+        f.merge(&task.id, Some(json!({ "override_checks": true }))).await;
+        f.wait_for(&task.id, "the overridden merge", |t| t.merged_at.is_some())
+            .await;
+        let landed = git(&f.repo, &["rev-parse", "main"]);
+        assert_eq!(remote_main(), landed);
+        assert_eq!(receipt(&f, &landed)["state"], "overridden");
+
+        commit(&f.repo, "docs/direct.md", "words\n");
+        let (task, dir) = ready(&f, "after a document").await;
+        commit(&dir, "docs/note.md", "words\n");
+        f.merge(&task.id, None).await;
+        assert_eq!(settled(&f, &task.id).await.merge_push_error, None);
+        let pushed = remote_main();
+        assert_eq!(pushed, git(&f.repo, &["rev-parse", "main"]));
+
+        commit(&f.repo, "base/src/direct.rs", "");
+        let (task, dir) = ready(&f, "after a direct commit").await;
+        commit(&dir, "docs/more.md", "words\n");
+        f.merge(&task.id, None).await;
+        let held = settled(&f, &task.id).await;
+        assert!(held.merged_at.is_some(), "{held:?}");
+        let error = held.merge_push_error.unwrap_or_default();
+        assert!(error.contains("base/src/direct.rs"), "{error}");
+        assert!(error.contains("git push origin main"), "{error}");
+        assert_eq!(remote_main(), pushed);
     })
     .await;
 }
@@ -425,7 +491,7 @@ async fn a_restart_during_the_tests_runs_them_again() {
     .await;
 }
 
-const TOKEN: &str = "rgw_test";
+pub(super) const TOKEN: &str = "rgw_test";
 
 #[derive(Clone, Default)]
 pub(super) struct FakeWorker {

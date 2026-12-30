@@ -6,6 +6,7 @@ use crate::logic::integrations::provider_usage::{
 };
 use crate::logic::threads::assignments::{secondary_ticket_id, thread_label, TicketPrefixes};
 use crate::logic::threads::crew::{resolve_crew_identities, CrewIdentities};
+use crate::logic::threads::live_status::{describe_live_status, LiveStatus};
 use crate::logic::threads::routing_feedback::{
     can_switch_thread_model, default_switch_active_thread, infer_task_routing_tier,
     pick_default_expected_tier,
@@ -67,6 +68,13 @@ pub enum Awaited {
     Block,
     Remove { title: String, subthreads: usize },
     Flag,
+    SwitchModel,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModelDraft {
+    pub task_id: String,
+    pub choice: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -76,6 +84,7 @@ pub struct DockState {
     pub confirm_remove: Option<String>,
     pub block_picker: Option<BlockPicker>,
     pub flag: Option<FlagDraft>,
+    pub model_draft: Option<ModelDraft>,
     pub folded: Vec<String>,
     pub queued_only: bool,
     pub readout_open: bool,
@@ -129,6 +138,7 @@ fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
                 | DeckCardKind::McpSetup
                 | DeckCardKind::WorkerPair
                 | DeckCardKind::WorkspaceRepo
+                | DeckCardKind::MachineRun
                 | DeckCardKind::Terminal
                 | DeckCardKind::VaultSecret => continue,
             };
@@ -207,7 +217,7 @@ impl AppState {
         }
     }
 
-    fn send_from_paused_card(&mut self, task_id: &str) -> Option<BackendEffect> {
+    fn send_from_card(&mut self, task_id: &str) -> Option<BackendEffect> {
         let field = composer_field(task_id);
         let text = self.field_text(&field).trim().to_string();
         let sent = |state: &Self| state.task_notes.get(task_id).map_or(0, Vec::len);
@@ -232,7 +242,7 @@ impl AppState {
             }
             DockAction::Open(task_id) => return self.open_from_dock(task_id),
             DockAction::ClosePaused => self.paused_card_task_id = None,
-            DockAction::SendPaused(task_id) => return self.send_from_paused_card(&task_id),
+            DockAction::SendFromCard(task_id) => return self.send_from_card(&task_id),
             DockAction::Attach(task_id) => return self.attach_thread(&task_id),
             DockAction::OpenMenu(task_id) => {
                 self.features.dock.menu_task = Some(task_id);
@@ -390,6 +400,15 @@ impl AppState {
             }
             DockAction::FlagSubmit => return self.submit_flag(),
             DockAction::CloseFlag => self.features.dock.flag = None,
+            DockAction::ModelMenu(task_id) => return Some(self.open_model_menu(task_id)),
+            DockAction::ModelMenuBack => return Some(self.model_menu_back()),
+            DockAction::PickModel { task_id, choice } => {
+                return Some(self.pick_model(task_id, choice));
+            }
+            DockAction::ApplyModel {
+                when,
+                continue_last,
+            } => return self.apply_model(when, continue_last),
             DockAction::RefreshUsage(provider) => {
                 let command = if provider == "claude" {
                     SettingsCommand::ClaudeUsage { refresh: true }
@@ -517,6 +536,7 @@ impl AppState {
         }
         let task = self.task_by_id(&task_id)?;
         let blocked = is_thread_blocked(task);
+        self.features.inspector.steps_open = None;
         self.inspector_switcher_open = false;
         self.slack_panel_open = false;
         self.linear_pane_open = false;
@@ -831,6 +851,7 @@ impl AppState {
             TaskCommand::SubmitRoutingFeedback { task_id, .. } => {
                 (task_id, |a| *a == Awaited::Flag)
             }
+            TaskCommand::SwitchModel { task_id, .. } => (task_id, |a| *a == Awaited::SwitchModel),
             _ => return,
         };
         if !self
@@ -857,6 +878,10 @@ impl AppState {
                 ));
                 return;
             }
+        }
+        if let TaskReply::SwitchModel(reply) = reply {
+            self.announce_model_switch(task_id, reply);
+            return;
         }
         if matches!(awaited, Awaited::StartNow { .. }) {
             self.enqueue(WorkerCommand::Compute {});
@@ -893,6 +918,7 @@ impl AppState {
             Awaited::Flag => self.set_success_toast(
                 "Saved routing feedback — Roger will apply this to future threads",
             ),
+            Awaited::SwitchModel => {}
         }
     }
 
@@ -1000,6 +1026,10 @@ impl AppState {
             .filter(|text| !text.is_empty())
     }
 
+    pub fn live_status(&self, task: &OrchTask) -> Option<LiveStatus> {
+        describe_live_status(task, self.live_activity_of(task))
+    }
+
     pub fn blocked_row_detail(&self, task: &OrchTask) -> String {
         let waiting = format_waiting_label(task);
         if task.status.is_live() {
@@ -1068,7 +1098,7 @@ impl AppState {
         } else if !task.latest_summary.is_empty() {
             task.latest_summary.clone()
         } else {
-            "Click to view activity".to_string()
+            "Click to open card".to_string()
         };
         format!("{name} — {detail} · Shift+Click to attach")
     }

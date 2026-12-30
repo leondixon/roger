@@ -482,6 +482,7 @@ fn route_deny_list_decisions() {
     assert!(allowed(Method::GET, "/api/projects/p1"));
     assert!(!allowed(Method::PUT, "/api/projects/p1/secrets/K"));
     assert!(allowed(Method::GET, "/api/workersish"));
+    assert!(allowed(Method::POST, "/api/machines/mini/tools/cargo-nextest/install"));
     assert!(!allowed(Method::GET, "/api/mcp/setups"));
     assert!(allowed(Method::GET, "/api/integrations/linear/issues"));
     assert!(allowed(Method::GET, "/api/settings"));

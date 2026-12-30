@@ -126,11 +126,19 @@ scripts/dev.sh
 | `cargo clippy --workspace --all-targets -- -D warnings` | Runs workspace lints |
 | `cargo nextest run --workspace` | Runs the test suite (build `roger-backend` bins first) |
 
+#### Tests before a push to main
+
+`scripts/install-hooks.sh` turns on the repo's git hooks, and `scripts/dev.sh` runs it for you. A push to `main` then runs the tests of every crate it affects and is blocked if they fail or take longer than `timeout_minutes` in `.agents/roger/merge-gate.toml`. Merges Roger already tested are not tested again. The hook needs [cargo-nextest](https://nexte.st).
+
+Update Roger itself before you install the hook. Older versions cannot tell the hook what they have tested, so their pushes to `main` would time out.
+
+In an emergency a person can skip the hook with `git push --no-verify`. Nothing tests those commits later.
+
 Sandboxes ("Try it live") inject `crates/roger-coordination/src/sandbox/client.js`, which is committed. After changing `crates/roger-backend/sandbox-client`, rebuild it with `scripts/build-sandbox-client.sh` (needs [Bun](https://bun.sh)).
 
 ### Threads on another Mac
 
-A second Apple silicon Mac can run threads as a worker. It needs Rust, `gh`, [Tailscale](https://tailscale.com) and a signed-in agent:
+A second Apple silicon Mac can run threads as a worker. Building it needs Rust and `gh`, and pairing needs [Tailscale](https://tailscale.com):
 
 ```bash
 gh repo clone leondixon/roger && cd roger
@@ -139,7 +147,7 @@ mkdir -p ~/.local/bin && cp target/release/roger-backend ~/.local/bin/
 ~/.local/bin/roger-backend worker init --name "Mac Mini"
 ```
 
-The last command installs a login service and prints a URL and a pairing token. Paste both into **Settings → Workers**.
+The last command installs any missing tools (Git, Node.js, Claude Code, GitHub CLI, Rust and cargo nextest), lists the sign-ins left to do, installs a login service, and prints a URL and a pairing token. Add `--skip-tools` to leave the machine's tools alone. On a machine that is already set up, run `roger-backend tools install` once. Paste both into **Settings → Workers**.
 
 Workspaces can group one or more GitHub repositories. Each Mac and worker keeps its own local `projects_root` (configured in **Settings** or worker config) where missing GitHub repositories are cloned automatically on demand.
 

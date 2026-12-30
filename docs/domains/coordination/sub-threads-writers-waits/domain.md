@@ -4,11 +4,11 @@ Part of [Coordination](../domain.md). Global maps: [domain.md](../../../domain.m
 
 ## Owning Paths
 
-`orchestrator/{waits,subthreads,build_teams,turbo,blockers,linear_blockers,ticket_graph,ticket_manager,handoff}.rs`, `orchestrator/clank/{plan,ledger,schedule,prompts}.rs`
+`orchestrator/{waits,subthreads,machine_runs,build_teams,turbo,blockers,linear_blockers,ticket_graph,ticket_manager,handoff}.rs`, `orchestrator/clank/{plan,ledger,schedule,prompts}.rs`
 
 ## Core Types
 
-`WaitRule`, `Wait`, `AutofixClaim`, `SubthreadSpec`, `Slice`, `ResolvedLinearBlockers`, `TicketReadiness`, `TicketWaveResponse`, `TicketBatchSpawnResponse`, `SourceThreadContext`, `ClankSliceSpec`, `ClankSlice`, `ClankSliceState`, `ClankMode`, `ClankProgress`, `SplitRefusal`
+`WaitRule`, `Wait`, `AutofixClaim`, `SubthreadSpec`, `MachineRun`, `MachineRunTarget`, `Slice`, `ResolvedLinearBlockers`, `TicketReadiness`, `TicketWaveResponse`, `TicketBatchSpawnResponse`, `SourceThreadContext`, `ClankSliceSpec`, `ClankSlice`, `ClankSliceState`, `ClankMode`, `ClankProgress`, `SplitRefusal`
 
 ## Clank
 

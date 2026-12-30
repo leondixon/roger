@@ -464,6 +464,7 @@ fn decision_chat_session_id_and_context_block() {
         remote_branch_sha: None,
         node_name: None,
         vault_secret_keys: Vec::new(),
+        machine_run: None,
     };
     let decision = OrchDecision {
         id: "odec_1".into(),

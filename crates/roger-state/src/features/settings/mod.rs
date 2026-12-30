@@ -398,6 +398,7 @@ impl AppState {
                 self.enqueue(WorkerCommand::List {});
                 self.enqueue(WorkerCommand::ListGithubTokens {});
                 self.load_hub_devices();
+                self.load_hub_update();
             }
             SettingsSection::Integrations => {
                 self.enqueue(SettingsCommand::ExternalStatus {});
@@ -589,6 +590,7 @@ impl AppState {
         self.leave_terminal_tab(id);
         let cards = &mut self.features.settings.terminal_cards;
         cards.retain(|card| card.id != id);
+        self.forget_action_terminal(id);
         self.forget_terminal_card_draft(id);
         if let Some(terminal_id) = old_terminal {
             self.forget_terminal(&terminal_id);
@@ -612,6 +614,7 @@ impl AppState {
 
     pub(crate) fn poll_settings(&mut self) {
         self.poll_settings_window();
+        self.poll_hub_update();
         if self.poll_due("usage", USAGE_POLL_MS) {
             self.enqueue(SettingsCommand::ClaudeUsage { refresh: false });
             self.enqueue(SettingsCommand::AntigravityUsage { refresh: false });

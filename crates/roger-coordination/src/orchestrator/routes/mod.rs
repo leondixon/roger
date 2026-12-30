@@ -2,10 +2,11 @@ mod annotations;
 mod artifacts;
 mod decisions;
 mod files;
-mod merges;
+pub(super) mod merges;
 mod overview;
+mod model_switch;
 mod routing_feedback;
-mod tasks;
+pub(super) mod tasks;
 
 pub(super) use super::artifacts::{
     artifact_html, local_artifact_file_path, resolve_artifact_file,
@@ -71,7 +72,7 @@ use self::tasks::{
     api_send_task_message, api_set_task_autonomy, api_set_task_loop, api_set_task_node,
     api_spawn_followup_task,
     api_spawn_ticket_batch, api_start_task_now, api_stop_task, api_stop_task_loop,
-    api_task_activity_summary, api_task_catch_up, api_task_get_test_run, api_task_run_targets,
+    api_task_catch_up, api_task_get_test_run, api_task_run_targets,
     api_task_start_test_run, api_task_stop_test_run, api_task_stop_test_run_by_id,
     api_unblock_task, api_update_queued_message,
 };
@@ -245,16 +246,16 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route("/api/orchestrator/tasks/{id}/guide", get(api_task_guide))
         .route("/api/orchestrator/tasks/{id}/guide/generate", post(api_task_guide_generate))
         .route(
-            "/api/orchestrator/tasks/{id}/activity-summary",
-            get(api_task_activity_summary),
-        )
-        .route(
             "/api/orchestrator/tasks/{id}/catch-up",
             post(api_task_catch_up),
         )
         .route(
             "/api/orchestrator/tasks/{id}/routing-feedback",
             post(api_create_task_routing_feedback),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/model",
+            post(model_switch::api_switch_task_model),
         )
         .route(
             "/api/orchestrator/routing-feedback",
@@ -368,6 +369,14 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/tasks/{id}/show-results",
             post(api_show_results),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/machine-run/start",
+            post(super::machine_runs::api_start_machine_run),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/machine-run/{node_id}/run",
+            post(super::machine_runs::api_run_on_machine),
         )
         .route(
             "/api/orchestrator/decisions/{id}/chat",

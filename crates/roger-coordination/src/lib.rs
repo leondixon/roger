@@ -33,6 +33,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(state: state::AppState) -> axum:
         .merge(orchestrator::repo_card::router())
         .merge(orchestrator::terminal_card::router())
         .merge(orchestrator::terminal_routes::router())
+        .merge(orchestrator::tool_install_router())
         .merge(orchestrator::orchestrator_router())
         .merge(auto_fix::router(&state.auto_fix))
         .merge(sandbox::router())

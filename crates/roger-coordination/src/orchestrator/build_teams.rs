@@ -3,6 +3,7 @@ use super::runner::{continue_task_turn, ensure_task_worktree};
 use super::store;
 use super::subthreads::{self, SubthreadSpec};
 use super::turbo;
+use super::update_hold::UpdateHold;
 use super::types::{compact_single_line, OrchTask, OrchTaskStatus};
 use super::waits::{self, WaitRule::Finished};
 use crate::state::AppState;
@@ -336,6 +337,15 @@ pub(super) async fn collect(state: &AppState, parent_id: &str) -> Result<(), Str
     let Some(parent) = store::get_task(&state.db, parent_id)? else {
         return Ok(());
     };
+    // why: collecting merges the writers, and their waits stay open until it has run.
+    if state.orchestrator.update_hold() == UpdateHold::Everything {
+        let (state, parent_id) = (state.clone(), parent_id.to_string());
+        tokio::spawn(async move {
+            state.orchestrator.update_hold_released(false).await;
+            subthreads::check_soon(&state, &parent_id);
+        });
+        return Ok(());
+    }
     let parent = ensure_task_worktree(state, &parent).await?.unwrap_or(parent);
     if (!parent.is_turbo_lead() && still_working(&state.db, parent_id)?)
         || !state.orchestrator.try_claim_active_merge(parent_id).await

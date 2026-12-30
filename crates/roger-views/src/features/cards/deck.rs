@@ -1,3 +1,4 @@
+use super::action_panel::beside_action_panel;
 use super::approval::build_approval_card;
 use super::ask::under_parent;
 use super::blocked::build_blocked_card;
@@ -20,6 +21,7 @@ use super::thread::build_thread_card;
 use super::unblocked::unblocked_strip;
 use super::vault::build_vault_card;
 use super::worker_pair::build_worker_pair_card;
+use super::machine_run::build_machine_run_card;
 use super::workspace_repo::build_workspace_repo_card;
 use crate::features::status_chips::status_chip;
 use crate::main_view::RenderCtx;
@@ -56,7 +58,12 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let (wide, compare_wide) = active_card.map_or((false, false), |card| card_widths(ctx, card));
     let fit = active_card
         .and_then(|card| plan_side_chat(ctx, card))
-        .map(|chat| side_chat_fit(ctx, chat));
+        .map(|chat| side_chat_content_width(ctx, chat))
+        .or_else(|| {
+            let panel = active_card.and_then(|card| ctx.state.action_panel(card));
+            panel.map(|_| 0.0)
+        })
+        .map(|need| side_chat_fit(ctx, need));
     let (left_inset, right_inset, canvas_w) = fit
         .as_ref()
         .map_or_else(|| deck_insets(ctx, compare_wide), |fit| fit.insets);
@@ -183,7 +190,7 @@ pub(super) struct SideChatFit {
     insets: (f32, f32, f32),
 }
 
-pub(super) fn side_chat_fit(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> SideChatFit {
+pub(super) fn side_chat_fit(ctx: &RenderCtx<'_>, need: f32) -> SideChatFit {
     let cap = deck_max_width(ctx, false, true);
     let resting_insets = deck_insets(ctx, true);
     let room = |(left, right, canvas_w): (f32, f32, f32)| (canvas_w - left - right).max(280.0);
@@ -194,7 +201,6 @@ pub(super) fn side_chat_fit(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Sid
     } else {
         (resting_card * 0.38).clamp(SIDE_CHAT_MIN, SIDE_CHAT_RESTING_MAX)
     };
-    let need = side_chat_content_width(ctx, chat);
     let (mut card_w, mut insets) = (resting_card, resting_insets);
     if need > resting_side {
         let wanted = resting_card + need - resting_side;
@@ -718,6 +724,7 @@ fn build_deck_card(
     let mut shown = match card.kind {
         DeckCardKind::Chat => crate::features::chats::standalone_card(ctx, base),
         DeckCardKind::Results => build_results_card(ctx, base, card, active_idx, total),
+        DeckCardKind::MachineRun => build_machine_run_card(ctx, base, card, active_idx, total),
         DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::McpSetup => build_mcp_setup_card(ctx, base, card, active_idx, total),
         DeckCardKind::WorkerPair => build_worker_pair_card(ctx, base, card, active_idx, total),
@@ -745,7 +752,13 @@ fn build_deck_card(
             .children
             .insert(shown.children.len().saturating_sub(1), bar);
     }
-    under_parent(ctx, card, shown)
+    let shown = under_parent(ctx, card, shown);
+    match ctx.state.action_panel(card) {
+        Some(terminal) if plan_side_chat(ctx, card).is_none() => {
+            beside_action_panel(ctx, shown, card, terminal, &side_chat_fit(ctx, 0.0))
+        }
+        _ => shown,
+    }
 }
 
 fn source_thread_chips(
@@ -1124,6 +1137,7 @@ pub(super) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::McpSetup
         | DeckCardKind::WorkerPair
         | DeckCardKind::WorkspaceRepo
+        | DeckCardKind::MachineRun
         | DeckCardKind::Terminal
         | DeckCardKind::VaultSecret => tokens.accent_text,
     }

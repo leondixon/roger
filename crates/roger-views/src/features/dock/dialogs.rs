@@ -6,7 +6,7 @@ use crate::features::routing_badge::{
 use crate::features::shell::{dialog_modal, DialogSpec};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CursorKind, DockAction, FontWeight, IconKind, InspectorTab, Role, SubmitKey, Transform,
+    Border, CursorKind, DockAction, FontWeight, IconKind, Role, SubmitKey, Transform,
     UiAction,
 };
 use roger_kit::{
@@ -44,14 +44,11 @@ fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
         .icon(IconKind::Flag)
         .icon_color(ctx.tokens.spark),
         item(
-            "menu-activity",
-            "Open activity",
-            UiAction::OpenInspector {
-                task_id: task.id.clone(),
-                tab: InspectorTab::Activity,
-            },
+            "menu-open-card",
+            "Open card",
+            UiAction::OpenThreadCard(task.id.clone()),
         )
-        .icon(IconKind::Activity)
+        .icon(IconKind::ArrowUpRight)
         .separator_before(),
     ];
     if !set(&task.merged_at)
@@ -929,7 +926,6 @@ pub(super) fn overlays(dock: &Dock<'_, '_>) -> Vec<Element> {
     [
         context_menu(ctx),
         block_picker(ctx),
-        flag_dialog(ctx),
         remove_dialog(ctx),
     ]
     .into_iter()
@@ -937,7 +933,7 @@ pub(super) fn overlays(dock: &Dock<'_, '_>) -> Vec<Element> {
     .collect()
 }
 
-pub(super) fn flag_dialog(ctx: &RenderCtx<'_>) -> Option<Element> {
+pub(crate) fn flag_dialog(ctx: &RenderCtx<'_>) -> Option<Element> {
     let open = ctx.state.features.dock.flag.is_some();
     dialog_modal(
         ctx,

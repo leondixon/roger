@@ -1,4 +1,3 @@
-mod activity;
 pub(crate) mod followup;
 pub(crate) mod header;
 mod impact;
@@ -6,11 +5,16 @@ mod run;
 pub mod terminal;
 
 use crate::features::artifacts::files;
+use crate::features::cards::autofix_link_row;
 use crate::features::status_chips::relations_strip;
+use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
-use roger_core::{InspectorTab, Role, UiAction};
+use roger_core::{Edges, InspectorTab, Role, SetupStep, UiAction};
+use roger_kit::{ButtonVariant, Tone};
 use roger_layout::{AbsoluteInset, Element, Justify, LayoutStyle};
-use roger_protocol::OrchTask;
+use roger_protocol::{OrchTask, OrchTaskStatus};
+use roger_state::logic::integrations::engine_setup::needs_setup;
+use roger_state::logic::threads::status_ref_text::strip_status_refs;
 
 pub fn build(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
@@ -48,7 +52,7 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
             ctx,
             "inspector-empty",
             "Nothing to inspect yet",
-            "Specs, mockups, diagrams, screenshots, diffs, and thread activity appear here.",
+            "Specs, mockups, diagrams, screenshots, and diffs appear here.",
             Vec::new(),
         ));
     };
@@ -71,7 +75,7 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
                 .min_h(0.0)
                 .clip(),
         )
-        .children(activity::failure_banner(ctx, task))
+        .children(failure_banner(ctx, task))
         .child(body(ctx, task).selection_region(crate::features::chats::INSPECTOR_PASSAGE));
     if !matches!(state.inspector_tab, InspectorTab::Run | InspectorTab::Artifacts)
         || file.is_some()
@@ -96,6 +100,7 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
     root = root.child(main);
 
     root = root.children(header::switcher_menu(ctx, task));
+    root = root.children(header::model_menu(ctx, task));
 
     if state.action_in_repo_menu_open && state.can_action_in_repo(task) {
         root = root.child(crate::overlays::build_action_in_repo_popover(
@@ -120,11 +125,50 @@ fn body(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         return files::build(ctx, Some(task), file);
     }
     match state.inspector_tab {
-        InspectorTab::Activity => activity::build(ctx, task),
         InspectorTab::Diff => crate::features::diff::build(ctx, task),
         InspectorTab::ReviewGuide => crate::features::guide::build(ctx, task),
         InspectorTab::Run => run::build(ctx, task),
         InspectorTab::Artifacts => crate::features::artifacts::build(ctx, task),
         InspectorTab::Impact => impact::build(ctx, task),
     }
+}
+
+fn failure_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    let error = task.error.as_deref().filter(|error| !error.is_empty())?;
+    if task.status != OrchTaskStatus::Failed {
+        return None;
+    }
+    let mut actions = Vec::new();
+    if needs_setup(error) {
+        actions.push(small_button(
+            ctx,
+            "inspector-open-setup",
+            "Open setup",
+            ButtonVariant::Primary,
+            None,
+            UiAction::OpenSetup(SetupStep::default()),
+        ));
+    }
+    Some(
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .shrink(0.0)
+                    .gap(8.0)
+                    .padding(Edges::new(10.0, 20.0, 0.0, 20.0)),
+            )
+            .with_background(ctx.tokens.bg_chat)
+            .child(banner(
+                ctx,
+                "inspector-failure",
+                Tone::Danger,
+                "Thread failed",
+                &strip_status_refs(error),
+                actions,
+            ))
+            .children(task.autofix_link.as_ref().map(|link| {
+                autofix_link_row(ctx, "inspector-autofix-link", "inspector-autofix-chip", link)
+            })),
+    )
 }

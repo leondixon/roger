@@ -1,6 +1,7 @@
 use roger_mcp::secrets::write_private;
 use roger_backend_models::models::AppSettings;
 use roger_runtime::providers;
+use crate::boot_guard::{self, BootCheck};
 use crate::config_sync;
 use crate::launchd;
 use crate::protocol::{validate_worker_bind_ip, DEFAULT_WORKER_PORT};
@@ -16,6 +17,7 @@ use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use uuid::Uuid;
 
 pub const WORKER_TOKEN_ENV: &str = "ROGER_WORKER_TOKEN";
@@ -214,6 +216,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
     let mut projects_dir_arg = DEFAULT_WORKER_PROJECTS_ROOT.to_string();
     let mut allow_non_tailscale = false;
     let mut no_service = false;
+    let mut skip_tools = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -235,6 +238,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
             }
             "--allow-non-tailscale" => allow_non_tailscale = true,
             "--no-launchd" | "--no-service" => no_service = true,
+            "--skip-tools" => skip_tools = true,
             other => return Err(format!("Unknown option '{other}' for worker init")),
         }
         i += 1;
@@ -275,6 +279,10 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
         projects_root: Some(projects_root_str.clone()),
     };
     save_config(&config_path, &cfg)?;
+
+    if !skip_tools {
+        roger_runtime::toolchain::setup_step();
+    }
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -526,6 +534,8 @@ fn cmd_serve(args: &[String], extra: ExtraRoutes) -> Result<(), String> {
     let data_dir = data_dir_arg
         .or_else(|| file_cfg.as_ref().map(|c| c.data_dir.clone()))
         .unwrap_or_else(default_data_dir);
+    let update_target = crate::self_update::UpdateTarget::this_program()?;
+    let update_watch = guard_boot(&data_dir, &update_target)?;
     let max_concurrent_tasks = file_cfg
         .as_ref()
         .map(|c| c.max_concurrent_tasks)
@@ -570,7 +580,7 @@ fn cmd_serve(args: &[String], extra: ExtraRoutes) -> Result<(), String> {
         max_concurrent_tasks,
         max_heavy_commands,
         register_mock_agent: false,
-        update_target: Some(crate::self_update::UpdateTarget::this_program()?),
+        update_target: Some(update_target),
         source_dir: file_cfg.and_then(|c| c.source_dir),
         allow_terminals,
         config_path: resolved_config_path,
@@ -581,7 +591,27 @@ fn cmd_serve(args: &[String], extra: ExtraRoutes) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| format!("Failed to start Tokio runtime: {e}"))?
-        .block_on(serve_worker(server_cfg, extra))
+        .block_on(serve_worker(server_cfg, extra, update_watch))
+}
+
+fn guard_boot(
+    data_dir: &Path,
+    target: &crate::self_update::UpdateTarget,
+) -> Result<Option<boot_guard::Watch>, String> {
+    let restart = target.restart.clone();
+    // why: run by hand nothing restarts an exited worker, so the restored build replaces it.
+    let limits = boot_guard::Limits {
+        exit: Arc::new(move |_| restart()),
+        ..Default::default()
+    };
+    match boot_guard::check_on_boot(data_dir, &target.exe, &limits) {
+        BootCheck::Pending(update) => Ok(Some(boot_guard::watch(data_dir, update, limits))),
+        BootCheck::RolledBack(rolled_back) => {
+            (target.restart)();
+            Err(rolled_back.reason)
+        }
+        BootCheck::Clean | BootCheck::NotRestored(_) => Ok(None),
+    }
 }
 
 fn cmd_status(args: &[String]) -> Result<(), String> {
@@ -711,6 +741,47 @@ fn cmd_uninstall(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use roger_protocol::ToolId;
+    use roger_runtime::toolchain::{missing_tools, stand_ins::StandIns};
+
+    #[test]
+    fn worker_init_installs_what_is_missing_and_finishes_when_one_fails() {
+        let tools = StandIns::new();
+        let dir = tools.path().display().to_string();
+        for present in ["git", "node", "claude-code", "github-cli"] {
+            tools.script(present, "echo 1.0");
+            tools.script(&format!("install-{present}"), &format!("touch {dir}/again"));
+        }
+        tools.script("install-rust", &format!("cp {dir}/git {dir}/rust"));
+        tools.script("install-cargo-nextest", "exit 6");
+        let init = |name: &str, extra: &[&str]| {
+            let root = tools.path().join(name);
+            let path = |leaf: &str| root.join(leaf).display().to_string();
+            let mut args: Vec<String> = [
+                "--bind",
+                "127.0.0.1",
+                "--allow-non-tailscale",
+                "--no-service",
+                "--data-dir",
+                &path("data"),
+                "--config-dir",
+                &path("config"),
+                "--projects-dir",
+                &path("projects"),
+            ]
+            .map(str::to_string)
+            .to_vec();
+            args.extend(extra.iter().map(|arg| arg.to_string()));
+            cmd_init(&args).unwrap();
+            assert!(root.join("config/config.json").is_file());
+        };
+
+        init("skipped", &["--skip-tools"]);
+        assert_eq!(missing_tools(), [ToolId::Rust, ToolId::CargoNextest]);
+        init("checked", &[]);
+        assert_eq!(missing_tools(), [ToolId::CargoNextest]);
+        assert!(!tools.path().join("again").exists());
+    }
 
     #[test]
     fn worker_install_print_renders_platform_service() {

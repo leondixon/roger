@@ -751,7 +751,6 @@ export type OrchEvent =
       approval: ApprovalRequestRecord;
     }
   | { kind: 'approval_resolved'; task_id: string; approval: ApprovalRequestRecord }
-  | { kind: 'task_activity_summary_updated'; summary: OrchActivitySummary }
   | { kind: 'plan_reply_updated'; reply: OrchPlanReply }
   | { kind: 'plan_side_chat_updated'; side_chat: OrchPlanSideChat }
   | { kind: 'artifact_side_chat_updated'; side_chat: OrchArtifactSideChat }
@@ -795,7 +794,40 @@ export type OrchEvent =
       feedback: OrchRoutingFeedback;
       task: OrchTask;
       switched: boolean;
-    };
+    }
+  | { kind: 'model_changed'; task_id: string; change: ModelChange };
+
+export type ModelChangeCause =
+  | 'user'
+  | 'routing_default'
+  | 'plan_approval'
+  | 'feedback'
+  | 'escalation'
+  | 'provider_limit'
+  | 'limit_cleared';
+
+export interface ModelChange {
+  id: string;
+  from_agent_id: string;
+  from_model: string;
+  to_agent_id: string;
+  to_model: string;
+  cause: ModelChangeCause;
+  applied: boolean;
+  created_at: string;
+}
+
+export interface SwitchTaskModelRequest {
+  agent_id?: string;
+  model?: string;
+  when?: 'next_turn' | 'now';
+  continue_last?: boolean;
+}
+
+export interface SwitchTaskModelResponse {
+  task: OrchTask;
+  change?: ModelChange;
+}
 
 export interface OrchLiveTaskTelemetry {
   activity: string;
@@ -1003,26 +1035,7 @@ export interface OrchTaskDetailResponse {
   messages: OrchTaskMessage[];
   decisions: OrchDecision[];
   artifacts: OrchArtifact[];
-}
-
-export interface OrchActivityStep {
-  phase: string;
-  summary: string;
-  status: 'done' | 'in_progress' | 'blocked' | 'failed' | string;
-}
-
-export interface OrchActivitySummary {
-  task_id: string;
-  headline: string;
-  current_focus: string | null;
-  steps: OrchActivityStep[];
-  source: 'helium' | 'gemini_flash' | 'claude_haiku' | 'deterministic' | string;
-  model: string | null;
-  cached: boolean;
-  fingerprint: string;
-  message_count: number;
-  tool_call_count: number;
-  updated_at: string;
+  model_changes: ModelChange[];
 }
 
 export interface OrchestratorResetResponse {

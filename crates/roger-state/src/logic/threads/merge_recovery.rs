@@ -259,7 +259,13 @@ fn describe_merge(task_title: &str, merge: &OrchTaskMergeResult) -> String {
         ""
     };
     if merge.noop {
-        return format!("No changes to merge — cleaned up worktree for “{task_title}”{restored}");
+        let cleaned = if merge.cleaned_worktree {
+            "cleaned up worktree"
+        } else {
+            "closed"
+        };
+        let of = if merge.cleaned_worktree { "for " } else { "" };
+        return format!("No changes to merge — {cleaned} {of}“{task_title}”{restored}");
     }
     let sha = set(&merge.merge_commit)
         .map(|sha| format!(" ({sha})"))

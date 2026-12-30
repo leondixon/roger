@@ -1,17 +1,20 @@
-use super::model_flag;
+use super::controls::{open_work_button, thread_controls};
+use super::live::parent_line;
+use super::{model_flag, tool_buttons, tool_note};
 use super::shell::{
     body, checkout_progress_section, footer, head, heading, markdown, CardButton,
 };
+use super::steps::steps;
 use crate::features::status_chips::{relations_strip, status_chip};
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab, Role,
-    Selectable, SetupStep, TextAlign, TextStyle, UiAction,
+    BlockBreak, Border, DockAction, Edges, FontKind, FontWeight, IconKind, Role, Selectable,
+    SetupStep, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{badge, divider, hstack, label, mono_line, wrapping_row, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
-use roger_protocol::{AutofixLinkState, OrchAutofixLink, TaskCommand};
+use roger_protocol::{AutofixLinkState, OrchAutofixLink, TaskCommand, OPEN_SETUP_SUFFIX};
 use roger_state::logic::integrations::engine_setup::needs_setup;
 use roger_state::logic::threads::assignments::{
     assigned_issue_key, internal_ticket_id, is_auto_fix_task,
@@ -114,9 +117,14 @@ pub fn build_failed_card(
         .map(str::trim)
         .filter(|e| !e.is_empty())
         .unwrap_or("This thread stopped with an error.");
-    let error_text = strip_status_refs(raw_error).into_owned();
+    let mut error_text = strip_status_refs(raw_error).into_owned();
     let mut banner_actions = Vec::new();
-    if needs_setup(raw_error) {
+    let offer = ctx.state.failed_tool_offer(task);
+    if offer.is_some() {
+        if let Some(problem) = error_text.strip_suffix(OPEN_SETUP_SUFFIX) {
+            error_text = problem.trim_end().to_string();
+        }
+    } else if needs_setup(raw_error) {
         banner_actions.push(small_button(
             ctx,
             "failed-open-setup",
@@ -135,6 +143,7 @@ pub fn build_failed_card(
                 ..Selectable::default()
             }),
         )
+        .children(parent_line(ctx, task))
         .child(banner(
             ctx,
             "failed-card-error",
@@ -143,6 +152,11 @@ pub fn build_failed_card(
             &error_text,
             banner_actions,
         ))
+        .children(
+            offer
+                .as_ref()
+                .and_then(|offer| tool_note(ctx, "failed", offer)),
+        )
         .children(checkout_progress_section(ctx, task))
         .children(
             task.autofix_link
@@ -189,10 +203,31 @@ pub fn build_failed_card(
         content = content.child(markdown(ctx, &key, task.goal.trim(), Some(id)));
     }
 
+    content = content
+        .children(thread_controls(ctx, task, |_| true))
+        .child(steps(ctx, task));
+
     let retrying = ctx.state.is_loading(TaskCommand::Resume {
         task_id: id.to_string(),
         prompt: None,
     });
+    let mut forward = offer
+        .as_ref()
+        .map(|offer| tool_buttons(ctx, "failed", offer, Some("⌘1")))
+        .unwrap_or_default();
+    let retry = CardButton::new(
+        "failed-retry",
+        if retrying { "Retrying…" } else { "Retry" },
+        DockAction::Resume(id.to_string()),
+    )
+    .icon(IconKind::RotateCcw)
+    .enabled(!retrying);
+    let retry = if forward.is_empty() {
+        retry.variant(ButtonVariant::Primary).kbd("⌘1")
+    } else {
+        retry
+    };
+    forward.insert(0, retry.build(ctx));
     let mut actions = footer(
         vec![
             CardButton::new(
@@ -204,28 +239,9 @@ pub fn build_failed_card(
             .icon(IconKind::X)
             .kbd("⌘2")
             .build(ctx),
-            CardButton::new(
-                "failed-open-activity",
-                "Open activity",
-                UiAction::OpenInspector {
-                    task_id: id.to_string(),
-                    tab: InspectorTab::Activity,
-                },
-            )
-            .variant(ButtonVariant::Ghost)
-            .icon(IconKind::Activity)
-            .build(ctx),
+            open_work_button(ctx, task),
         ],
-        vec![CardButton::new(
-            "failed-retry",
-            if retrying { "Retrying…" } else { "Retry" },
-            DockAction::Resume(id.to_string()),
-        )
-        .variant(ButtonVariant::Primary)
-        .icon(IconKind::RotateCcw)
-        .kbd("⌘1")
-        .enabled(!retrying)
-        .build(ctx)],
+        forward,
     );
     actions.style.padding = Edges::new(12.0, 22.0, 14.0, 22.0);
 
@@ -238,7 +254,7 @@ pub fn build_failed_card(
         .child(actions)
 }
 
-fn autofix_link_row(
+pub(crate) fn autofix_link_row(
     ctx: &RenderCtx<'_>,
     test_id: &str,
     chip_prefix: &str,

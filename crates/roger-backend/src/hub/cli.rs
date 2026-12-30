@@ -1,8 +1,9 @@
 use crate::http::web;
-use crate::hub::backup;
+use crate::hub::{backup, updater};
 use crate::hub::{load_or_create_machine_id, read_machine_id};
 use crate::mcp::secrets::write_private;
 use crate::runtime::acp_transport::BACKEND_AUTH_TOKEN_ENV;
+use crate::worker::boot_guard::{self, BootCheck, Limits};
 use crate::worker::cli::{
     default_host_name, generate_secret_token, parse_flag_value, resolve_tailscale_ip,
 };
@@ -11,6 +12,7 @@ use crate::worker::launchd::{
     xml_escape,
 };
 use crate::worker::protocol::validate_worker_bind_ip;
+use crate::worker::self_update::{restart_under_supervisor, UpdateTarget};
 use crate::worker::systemd::{self, SYSTEMD_HUB_UNIT};
 use crate::ServeConfig;
 use serde::{Deserialize, Serialize};
@@ -61,6 +63,7 @@ pub struct InitSummary {
     pub config_path: PathBuf,
     pub machine_id: String,
     pub config: HubConfigFile,
+    pub skip_tools: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +93,7 @@ pub fn run_if_requested() -> Option<i32> {
     let res = match sub {
         "init" => cmd_init(rest),
         "serve" => cmd_serve(rest),
+        updater::REHEARSE_COMMAND => cmd_rehearse(rest),
         "serve-https" => cmd_serve_https(rest),
         "status" => cmd_status(rest),
         "install" => cmd_install(rest),
@@ -233,6 +237,7 @@ pub fn init_hub(args: &[String]) -> Result<Option<InitSummary>, HubCliError> {
     let mut config_path_arg: Option<PathBuf> = None;
     let mut token_file_arg: Option<PathBuf> = None;
     let mut allow_non_tailscale = false;
+    let mut skip_tools = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -248,7 +253,8 @@ pub fn init_hub(args: &[String]) -> Result<Option<InitSummary>, HubCliError> {
                        --config-dir <dir>     Folder for config.json and token file\n\
                        --config <file>        Explicit path for config.json\n\
                        --token-file <file>    Explicit path for the 0600 token file\n\
-                       --allow-non-tailscale  Allow binding to a non-Tailscale IP for local testing"
+                       --allow-non-tailscale  Allow binding to a non-Tailscale IP for local testing\n\
+                       --skip-tools           Don't check and install the tools Roger needs"
                 );
                 return Ok(None);
             }
@@ -297,6 +303,7 @@ pub fn init_hub(args: &[String]) -> Result<Option<InitSummary>, HubCliError> {
                 ));
             }
             "--allow-non-tailscale" => allow_non_tailscale = true,
+            "--skip-tools" => skip_tools = true,
             other => {
                 return Err(HubCliError::Usage(format!(
                     "Unknown option '{other}' for hub init"
@@ -362,6 +369,7 @@ pub fn init_hub(args: &[String]) -> Result<Option<InitSummary>, HubCliError> {
         config_path,
         machine_id,
         config: cfg,
+        skip_tools,
     }))
 }
 
@@ -382,6 +390,9 @@ fn cmd_init(args: &[String]) -> Result<(), HubCliError> {
         summary.config.token_path.display()
     );
     println!("  Data Dir:   {}", summary.config.data_dir.display());
+    if !summary.skip_tools {
+        crate::runtime::toolchain::setup_step();
+    }
     Ok(())
 }
 
@@ -557,12 +568,45 @@ fn take_hub_env_token() -> Option<String> {
     hub_tok.or(auth_tok)
 }
 
+/// why: a new build that cannot even open the database has to be undone before it tries to.
+fn guard_boot(data_dir: &Path) -> Result<Option<boot_guard::Watch>, HubCliError> {
+    let exe = UpdateTarget::this_program()
+        .map_err(HubCliError::Runtime)?
+        .exe;
+    let limits = Limits {
+        confirm_within: updater::CONFIRM_WITHIN,
+        ..Limits::default()
+    };
+    match boot_guard::check_on_boot(data_dir, &exe, &limits) {
+        BootCheck::Pending(update) => Ok(Some(boot_guard::watch(data_dir, update, limits))),
+        BootCheck::RolledBack(_) => restart_under_supervisor(),
+        BootCheck::Clean | BootCheck::NotRestored(_) => Ok(None),
+    }
+}
+
+fn cmd_rehearse(args: &[String]) -> Result<(), HubCliError> {
+    let [flag, dir] = args else {
+        return Err(HubCliError::Usage(
+            "Usage: roger-backend hub rehearse --data-dir <copy>".to_string(),
+        ));
+    };
+    if flag != "--data-dir" {
+        return Err(HubCliError::Usage(format!(
+            "Unknown option '{flag}' for hub rehearse"
+        )));
+    }
+    let answer = updater::rehearse(Path::new(dir)).map_err(HubCliError::Runtime)?;
+    println!("{answer}");
+    Ok(())
+}
+
 fn cmd_serve(args: &[String]) -> Result<(), HubCliError> {
     let env_token = take_hub_env_token();
     let Some(resolved) = resolve_serve_options(args, env_token)? else {
         return Ok(());
     };
 
+    let update_watch = guard_boot(&resolved.data_dir)?;
     let serve_cfg = ServeConfig {
         bind_ip: resolved.bind_ip,
         port: resolved.port,
@@ -573,6 +617,7 @@ fn cmd_serve(args: &[String]) -> Result<(), HubCliError> {
         hub_name: Some(resolved.name),
         public_url: resolved.public_url,
         hub_config: resolved.config_path,
+        update_watch,
     };
 
     tokio::runtime::Builder::new_multi_thread()

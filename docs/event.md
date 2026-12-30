@@ -8,7 +8,7 @@ Agent-first reference of events, wire frames, streams, and internal buses across
 |---|---|---|---|
 | **Backend Broadcast -> UI WS** | `EventHub` (`broadcast::channel(512)`) -> `GET /api/ws` JSON `{ "type", "payload" }` | Backend -> UI / Sandbox client | `roger-state` (`BackendClient::spawn_link`), `sandbox-client/ws.ts`, `orchestrator/bus.rs`, `plan_explainer.rs` |
 | **Core Event Bridge** | `CoreEventPublisher` (`CoreEvent` -> `EventHub::publish_core`) | `roger-runtime` / `roger-integrations` -> `EventHub` | `roger-backend` `EventHub` (zero reverse crate dependency) |
-| **Orchestrator Bus** | `OrchestratorCoordinator::publish_event` -> `orch_events` DB (non-ephemeral) + `bus_tx` (256) + `EventHub` + direct hooks | Coordination / MCP / Sync -> Internal + UI WS | `subthreads::on_event`, `plan_explainer::on_event`, `wakeup_queue`, `activity_summary`, `/api/ws` |
+| **Orchestrator Bus** | `OrchestratorCoordinator::publish_event` -> `orch_events` DB (non-ephemeral) + `bus_tx` (256) + `EventHub` + direct hooks | Coordination / MCP / Sync -> Internal + UI WS | `subthreads::on_event`, `plan_explainer::on_event`, `wakeup_queue`, `/api/ws` |
 | **Client WS Inbound** | `ClientWsMessage` JSON `{ "type", "payload" }` on `/api/ws` | UI / Sandbox client -> Backend | `http/ws.rs` -> `acp_manager`, `approval_gate`, `terminals` |
 | **HTTP SSE Streams** | `POST /api/chats/{id}/messages/stream` & side/decision/standalone chat stream endpoints | Backend -> UI | `roger-state` (`SseParser` -> `StreamEvent`) |
 | **ACP JSON-RPC Stdio** | Line-delimited JSON-RPC 2.0 on child `stdin`/`stdout` | Backend / Worker <-> `claude`, `agy`, custom ACP | `AcpSessionManager`, `providers/*`, `mcp/sign_in.rs` |
@@ -49,34 +49,34 @@ Defined in `crates/roger-coordination/src/events.rs` and `crates/roger-protocol/
 | `system:compute_updated` | `ComputeStatsUpdated` / `SystemComputeUpdated` | `server.rs::spawn_compute_monitor` (3s / notify) | `roger-state`, `plan_explainer.rs` | `ComputeSnapshot` |
 | `workers:updated` | `WorkersUpdated` | `orchestrator/nodes.rs` | `roger-state`; not sent to device sockets | `Vec<WorkerNodeView>` |
 | `hub:workers_updated` | `HubWorkersUpdated` | `orchestrator/nodes.rs::publish_views` (with every `workers:updated`) | `roger-state` (`features.settings.hub.workers`), phones | `HubWorkersResponse` (no URL, token or telemetry) |
+| `hub:update_changed` | `HubUpdateChanged` | `hub/updater.rs` | `roger-state` (`features.settings.hub.update`) | `HubUpdateStatus` |
 | `devices:updated` | `DevicesUpdated` | `http/devices.rs` (pair, revoke) | desktop client; not sent to device sockets | `DevicesResponse` (`{"devices":[DeviceView…]}`) |
 | `orchestrator:event` | `OrchestratorEvent` | `orchestrator/bus.rs`, `sync/arrivals.rs` | `roger-state`, `sandbox-client` | `OrchEvent` (tagged by `kind`) |
 
 ## `OrchEvent` Catalog (`orchestrator:event`)
 
-Defined in `crates/roger-coordination/src/orchestrator/types.rs` and `crates/roger-protocol/src/events.rs`. Flags: **P** = persisted in `orch_events`, **E** = ephemeral, **W** = triggers dispatcher wakeup, **S** = triggers immediate/milestone `activity_summary`.
+Defined in `crates/roger-coordination/src/orchestrator/types.rs` and `crates/roger-protocol/src/events.rs`. Flags: **P** = persisted in `orch_events`, **E** = ephemeral, **W** = triggers dispatcher wakeup.
 
 | Wire `kind` | Flags | Producer(s) | Key Internal Consumers (beyond UI WS) | Payload Summary |
 |---|---|---|---|---|
 | `task_created` | P | `spawn`, `subthreads`, `work_types`, `node_routing`, `ticket_manager`, `auto_fix`, MCP | `orch_events` | `{ task: OrchTask }` |
 | `task_updated` | P | `runner`, `task_lifecycle`, `settle`, `merging`, `decisions`, `blockers`, `linear_blockers`, `loop_runner`, `nodes`, `sync/arrivals`, MCP | `subthreads::on_event` | `{ task: OrchTask }` |
 | `task_progress` | E | `runner.rs` (250ms throttle; instant on tool call) | UI WS (coalesced by `roger-app`) | `{ task_id, activity, tool_call?, delta_preview? }` |
-| `task_turn_finished` | P, W, S | `settle.rs`, `sync/arrivals.rs` | `wakeups.rs`, `activity_summary` | `{ task_id, title, summary, assistant_message }` |
-| `task_completed` | P, W, S | `mcp/server/orchestrator.rs`, `settle.rs` | `plan_explainer`, `wakeups.rs`, `activity_summary` | `{ task_id, title, summary, artifacts[] }` |
-| `task_failed` | P, W, S | `runner.rs` (`TaskRunGuard` / stream error) | `wakeups.rs`, `activity_summary` | `{ task_id, title, error }` |
-| `task_cancelled` | P, S | `task_lifecycle.rs` | `activity_summary` | `{ task_id, title }` |
+| `task_turn_finished` | P, W | `settle.rs`, `sync/arrivals.rs` | `wakeups.rs` | `{ task_id, title, summary, assistant_message }` |
+| `task_completed` | P, W | `mcp/server/orchestrator.rs`, `settle.rs` | `plan_explainer`, `wakeups.rs` | `{ task_id, title, summary, artifacts[] }` |
+| `task_failed` | P, W | `runner.rs` (`TaskRunGuard` / stream error) | `wakeups.rs` | `{ task_id, title, error }` |
+| `task_cancelled` | P | `task_lifecycle.rs` | `orch_events` | `{ task_id, title }` |
 | `task_deleted` | P | `task_lifecycle.rs`, `sync/arrivals.rs` | `plan_explainer` (cancel) | `{ task_id, title, merged }` |
-| `decision_requested` | P, S | MCP `task_request_decision`/`task_publish_decision`, `subthreads`, `loop_runner`, `work_types`, `node_routing`, `sync/clashes` | `plan_explainer` (`kind == "plan"`), `activity_summary` | `{ decision: OrchDecision, task_title, artifacts[] }` |
+| `decision_requested` | P | MCP `task_request_decision`/`task_publish_decision`, `subthreads`, `loop_runner`, `work_types`, `node_routing`, `sync/clashes` | `plan_explainer` (`kind == "plan"`) | `{ decision: OrchDecision, task_title, artifacts[] }` |
 | `decision_updated` | P | `plan_side_chat.rs` | `orch_events` | `{ decision: OrchDecision, task_title }` |
-| `decision_resolved` | P, S | `decisions.rs`, `runner.rs`, `subthreads.rs`, `node_routing.rs`, `sync/clashes`, MCP | `subthreads::on_event`, `plan_explainer` (cancel), `activity_summary` | `{ decision: OrchDecision, task_title }` |
-| `artifact_published` | P, S | MCP `task_publish_artifact`/decision/complete, `plan_explainer`, `plan_side_chat` | `activity_summary` | `{ artifact: OrchArtifact, task_title, by_roger }` |
-| `artifact_updated` | P, S | MCP `task_publish_artifact`, `routes/artifacts`, `plan_side_chat`, `artifact_side_chat`, `sync/arrivals` | `activity_summary` | `{ artifact: OrchArtifact, task_title, by_roger }` |
-| `permission_requested` | P, S | `orchestrator/bus.rs` (from `ServerEvent`) | `activity_summary` | `{ task_id, task_title, permission }` |
+| `decision_resolved` | P | `decisions.rs`, `runner.rs`, `subthreads.rs`, `node_routing.rs`, `sync/clashes`, MCP | `subthreads::on_event`, `plan_explainer` (cancel) | `{ decision: OrchDecision, task_title }` |
+| `artifact_published` | P | MCP `task_publish_artifact`/decision/complete, `plan_explainer`, `plan_side_chat` | `orch_events` | `{ artifact: OrchArtifact, task_title, by_roger }` |
+| `artifact_updated` | P | MCP `task_publish_artifact`, `routes/artifacts`, `plan_side_chat`, `artifact_side_chat`, `sync/arrivals` | `orch_events` | `{ artifact: OrchArtifact, task_title, by_roger }` |
+| `permission_requested` | P | `orchestrator/bus.rs` (from `ServerEvent`) | `orch_events` | `{ task_id, task_title, permission }` |
 | `permission_resolved` | P | `orchestrator/bus.rs` (from `ServerEvent`) | `orch_events` | `{ task_id, permission_id, outcome }` |
-| `approval_requested` | P, S | `orchestrator/bus.rs` (from `ServerEvent`) | `activity_summary` | `{ task_id, task_title, approval }` |
+| `approval_requested` | P | `orchestrator/bus.rs` (from `ServerEvent`) | `orch_events` | `{ task_id, task_title, approval }` |
 | `approval_resolved` | P | `orchestrator/bus.rs` (from `ServerEvent`) | `orch_events` | `{ task_id, approval }` |
-| `task_activity_summary_updated` | E | `activity_summary.rs` | UI WS | `{ summary: OrchActivitySummary }` |
-| `task_merge_completed` | P | `merging.rs`, `routes/merges.rs` | `orch_events` | `{ task_id, title, merge: OrchTaskMergeResult }` |
+| `task_merge_completed` | P | `merging.rs`, `routes/merges.rs` | `orch_events` | `{ task_id, title, merge: OrchTaskMergeResult }` (sent after the worktree removal attempt; `merge.worktree_kept?` says why it stayed) |
 | `task_merge_blocked` | P | `merging.rs`, `settle.rs`, `routes/merges.rs` | `orch_events` | `{ task_id, title, error, blocker? }` |
 | `plan_reply_updated` / `plan_reply_progress` | E | `plan_replies.rs` | UI WS | `{ reply }` / `{ task_id, decision_id, reply_id, activity?, preview }` |
 | `plan_side_chat_updated` / `plan_side_chat_progress` | E | `plan_side_chat.rs` | UI WS | `{ side_chat }` / `{ task_id, decision_id, chat_id, activity?, preview }` |
@@ -91,6 +91,7 @@ Defined in `crates/roger-coordination/src/orchestrator/types.rs` and `crates/rog
 | `task_test_run_updated` | E | `test_runner.rs` | UI WS | `{ task_id, run: Option<TaskTestRun> }` |
 | `project_origin_status` | E | `origin_sync.rs` | UI WS | `{ project_id, origin_url?, hub, workers[] }` |
 | `routing_corrected` | P | `routes/routing_feedback.rs` | `orch_events`, `roger-state` | `{ feedback: OrchRoutingFeedback, task: OrchTask, switched }` |
+| `model_changed` | P | `model_changes.rs` | `orch_events`, `roger-state` | `{ task_id, change: ModelChange }` |
 
 ## Client Inbound WS & HTTP SSE Streams
 

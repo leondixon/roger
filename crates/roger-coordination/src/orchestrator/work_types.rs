@@ -1111,7 +1111,7 @@ pub async fn record_verification_failure_and_maybe_escalate(
         return Ok(None);
     };
     let next_failures = task.verification_failures_on_slot.saturating_add(1);
-    if next_failures >= 2 {
+    if next_failures >= 2 && !super::model_changes::is_pinned(&state.db, task_id)? {
         let current_slot = task.routing_slot.unwrap_or(RoutingSlot::Medium);
         if let Some(next_slot) = current_slot.escalate_once() {
             let (next_agent, next_model) =
@@ -1129,10 +1129,14 @@ pub async fn record_verification_failure_and_maybe_escalate(
                     ..Default::default()
                 },
             )?;
-            if next_agent != task.agent_id {
-                let _ = state.acp_manager.evict_chat_sessions(task_id).await;
-            }
             if let Some(updated_task) = updated {
+                super::model_changes::follow(
+                    state,
+                    &task,
+                    &updated_task,
+                    super::types::ModelChangeCause::Escalation,
+                )
+                .await?;
                 state
                     .orchestrator
                     .publish_event(state, OrchEvent::TaskUpdated { task: updated_task });

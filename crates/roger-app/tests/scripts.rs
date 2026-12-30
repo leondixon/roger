@@ -260,7 +260,7 @@ fn leaving_the_script_ends_its_terminal() {
         match leave {
             "tab" => {
                 app.state_mut()
-                    .apply_action(UiAction::SelectInspectorTab(InspectorTab::Activity));
+                    .apply_action(UiAction::SelectInspectorTab(InspectorTab::Diff));
                 let effects = app.state_mut().take_effects();
                 assert!(effects.contains(&BackendEffect::Api(Box::new(delete()))));
                 continue;

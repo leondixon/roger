@@ -59,7 +59,8 @@ use roger_core::{
 use roger_protocol::{
     HubInfo,
     AgentStatusView, AppSettings, ApprovalRequestRecord, Chat, ComputeSnapshot, GitDiffResponse,
-    LinearAssignedIssue, McpServerConfig, OrchArtifact, OrchDecision, OrchDecisionChatMessage,
+    LinearAssignedIssue, McpServerConfig, ModelChange, OrchArtifact, OrchDecision,
+    OrchDecisionChatMessage,
     OrchStandaloneChat, OrchStandaloneChatStatus, OrchTask, OrchTaskMessage, OrchTaskStatus,
     OrchestratorSnapshot, PermissionRequestEvent, Project, ProjectOriginStatus, ProjectRepoIndex,
     ServerEvent, SlackThread, StateSnapshotBundle, WorkerNodeView, NO_REPO_PROJECT_ID,
@@ -297,8 +298,6 @@ pub struct AppState {
     #[serde(default)]
     pub inspector_tab: InspectorTab,
     #[serde(default)]
-    pub inspector_dialogue_expanded: bool,
-    #[serde(default)]
     pub decision_discuss_open: bool,
     #[serde(default)]
     pub discuss_messages: Vec<(String, String)>,
@@ -429,6 +428,8 @@ pub struct AppState {
     #[serde(default)]
     pub task_messages: HashMap<String, Vec<OrchTaskMessage>>,
     #[serde(default)]
+    pub model_changes: HashMap<String, Vec<ModelChange>>,
+    #[serde(default)]
     pub decision_chats: HashMap<String, Vec<OrchDecisionChatMessage>>,
     #[serde(default)]
     pub native: NativeState,
@@ -519,8 +520,7 @@ impl Default for AppState {
             selected_project: None,
             threads_dock_view: ThreadsDockView::Recent,
             inspector_task_id: None,
-            inspector_tab: InspectorTab::Activity,
-            inspector_dialogue_expanded: false,
+            inspector_tab: InspectorTab::Diff,
             decision_discuss_open: false,
             discuss_messages: Vec::new(),
             perf_popover_open: false,
@@ -587,6 +587,7 @@ impl Default for AppState {
             slack_threads: Vec::new(),
             task_diffs: HashMap::new(),
             task_messages: HashMap::new(),
+            model_changes: HashMap::new(),
             decision_chats: HashMap::new(),
             native: NativeState::default(),
             features: FeatureState::default(),
@@ -733,6 +734,9 @@ impl AppState {
             .retain(|tid, _| active_task == Some(tid.as_str()));
         projected
             .task_messages
+            .retain(|tid, _| active_task == Some(tid.as_str()));
+        projected
+            .model_changes
             .retain(|tid, _| active_task == Some(tid.as_str()));
         let active_decision = self.selected_deck_card().and_then(|c| c.decision_id);
         projected

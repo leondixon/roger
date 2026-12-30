@@ -33,7 +33,8 @@ pub enum InspectorAction {
     ShipNow(String),
     CancelMerge(String),
     RetryPush(String),
-    RefreshActivity(String),
+    ToggleSteps(String),
+    OpenSteps(String),
     EditQueued {
         task_id: String,
         message_id: String,

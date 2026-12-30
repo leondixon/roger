@@ -11,7 +11,7 @@ use super::note::{
 use super::plan_document::{plan_document_scope, plan_sections};
 use super::plan_editor::{plan_edit_button, plan_editor};
 use super::plan_side_chats::{
-    beside_side_chat, floating_refinement_pills, plan_side_branch_pill, plan_side_chat_button,
+    beside_side_chat, floating_refinement_pills, plan_side_branch_pill, plan_side_chat_button, side_chat_content_width,
     settled_edits_pill, shown_side_chat, unmerged_bar,
 };
 use super::plan_steps::{build_plan_step_approve, build_plan_step_decision};
@@ -354,7 +354,7 @@ pub(super) fn build_plan_card(
     let Some(chat) = side else {
         return base;
     };
-    beside_side_chat(ctx, base, above_plan, chat, &side_chat_fit(ctx, chat))
+    beside_side_chat(ctx, base, above_plan, chat, &side_chat_fit(ctx, side_chat_content_width(ctx, chat)))
 }
 
 fn plan_question_discuss_button(

@@ -253,13 +253,12 @@ fn check_chip(
             tokens.text_muted,
         ),
     };
-    let tab = match item.target {
-        ReviewCheckTarget::Activity => InspectorTab::Activity,
-        ReviewCheckTarget::Run => InspectorTab::Run,
-    };
-    let action = UiAction::OpenInspector {
-        task_id: task.id.clone(),
-        tab,
+    let action = match item.target {
+        ReviewCheckTarget::Steps => InspectorAction::OpenSteps(task.id.clone()).into(),
+        ReviewCheckTarget::Run => UiAction::OpenInspector {
+            task_id: task.id.clone(),
+            tab: InspectorTab::Run,
+        },
     };
     let border = if focused {
         tokens.focus_ring

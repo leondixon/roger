@@ -1,6 +1,7 @@
 use super::{blocker_err_resp, err_resp};
 use super::super::blockers;
 use super::super::bus::has_remaining_pending_gates;
+use super::super::machine_runs;
 use super::super::media_snapshot;
 use super::super::merge_gate;
 use super::super::merging::{
@@ -20,6 +21,7 @@ use super::super::sleep::stop_thread_processes;
 use super::super::store::{self, UpdateOrchTaskParams};
 use super::super::subthreads;
 use super::super::types::{OrchEvent, OrchTask, OrchTaskStatus};
+use super::super::update_hold::{UpdateHold, HELD_MERGE_ERROR, HELD_MERGE_WAIT};
 use crate::state::AppState;
 use crate::workspace::git_diff::{
     self, MergeBlockerCode, MergeBlockerInfo, MergeStrategy, MergeWorktreeError,
@@ -207,6 +209,19 @@ async fn merge_now(
         state.orchestrator.release_active_merge(&id).await;
         return err_resp(StatusCode::CONFLICT, format!("Task '{id}' is already running"));
     }
+    // why: asked after claiming, so a hold set meanwhile still sees this merge or stops it.
+    if state.orchestrator.update_hold() == UpdateHold::Everything {
+        state.orchestrator.release_active_merge(&id).await;
+        drop(merge_guard);
+        let status = Some(OrchTaskStatus::Shipping);
+        return match queue_merge(&state, &id, strategy, wip_commit_message, status).await {
+            Ok(queued) => {
+                maybe_run_queued_merge(state, id).await;
+                queued_resp(queued)
+            }
+            Err(resp) => resp,
+        };
+    }
 
     // Persist merge intent in SQLite BEFORE running git merge so an app reload or backend
     // restart mid-merge keeps the Review Card closed and resumes or reconciles it on boot.
@@ -285,6 +300,7 @@ async fn merge_now(
                 strategy,
                 wip_commit_message,
                 auto_push_to_origin,
+                tested: None,
             },
         )
         .await;
@@ -293,9 +309,10 @@ async fn merge_now(
             Ok(res) => {
                 bg_state.orchestrator.release_active_merge(&bg_id).await;
                 drop(merge_guard);
-                let updated =
-                    finalize_merged_task(&bg_state, &task_merging, res.clone(), true, false).await;
-                let _ = done_tx.send(Ok((updated, res)));
+                let finished =
+                    finalize_merged_task(&bg_state, &task_merging, res, &merge_wt_path, true, false)
+                        .await;
+                let _ = done_tx.send(Ok(finished));
             }
             Err(err) => {
                 let (message, blocker) = match &err {
@@ -813,7 +830,7 @@ pub(super) async fn api_check_task_merge(
 }
 
 
-pub(super) async fn api_merge_task(
+pub(in crate::orchestrator) async fn api_merge_task(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Bytes,
@@ -871,7 +888,6 @@ pub(super) async fn api_merge_task(
         .is_none_or(|s| s.is_empty());
     let is_retry_push = merge_body.strategy == MergeTaskStrategy::RetryPush
         || (merge_body.strategy == MergeTaskStrategy::Default
-            && worktree_empty
             && task.merged_at.is_some()
             && task
                 .merge_push_error
@@ -893,6 +909,11 @@ pub(super) async fn api_merge_task(
         let repo_key = canonical_repo_lock_key(&repo_dir);
         let repo_lock = state.orchestrator.repo_merge_lock_for(&repo_key).await;
 
+        // why: a push has no queue to wait in over a restart.
+        let released = state.orchestrator.update_hold_released(false);
+        if tokio::time::timeout(HELD_MERGE_WAIT, released).await.is_err() {
+            return err_resp(StatusCode::SERVICE_UNAVAILABLE, HELD_MERGE_ERROR);
+        }
         if !state.orchestrator.try_claim_active_merge(&id).await {
             return merging_resp(task);
         }
@@ -962,7 +983,8 @@ pub(super) async fn api_merge_task(
                         source_branch,
                         merge_commit: None,
                         auto_committed: false,
-                        cleaned_worktree: true,
+                        cleaned_worktree: worktree_empty,
+                        worktree_kept: None,
                         strategy_used: Some("retry_push".to_string()),
                         stashed_primary: false,
                         stash_restored: false,
@@ -1041,7 +1063,8 @@ pub(super) async fn api_merge_task(
                         source_branch,
                         merge_commit: None,
                         auto_committed: false,
-                        cleaned_worktree: true,
+                        cleaned_worktree: worktree_empty,
+                        worktree_kept: None,
                         strategy_used: Some("retry_push".to_string()),
                         stashed_primary: false,
                         stash_restored: false,
@@ -1081,7 +1104,6 @@ pub(super) async fn api_merge_task(
     }
 
     if task.merged_at.is_some()
-        && worktree_empty
         && task
             .merge_push_error
             .as_deref()
@@ -1101,7 +1123,8 @@ pub(super) async fn api_merge_task(
                 source_branch,
                 merge_commit: None,
                 auto_committed: false,
-                cleaned_worktree: true,
+                cleaned_worktree: worktree_empty,
+                worktree_kept: None,
                 strategy_used: None,
                 stashed_primary: false,
                 stash_restored: false,
@@ -1424,6 +1447,18 @@ pub(super) async fn api_accept_task(
     // Detached so a client disconnect cannot interrupt worktree removal or leave the card open.
     // The merge claim keeps merges and new turns off the worktree meanwhile.
     let handle = tokio::spawn(async move {
+        match machine_runs::is_run(&state.db, &id) {
+            Ok(true) => {
+                return match machine_runs::close(&state, &id).await {
+                    Ok(task) => {
+                        Json(json!({ "task": task, "cleaned_worktree": false })).into_response()
+                    }
+                    Err((status, msg)) => err_resp(status, msg),
+                };
+            }
+            Ok(false) => {}
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        }
         if !state.orchestrator.try_claim_active_merge(&id).await {
             return err_resp(StatusCode::CONFLICT, "Thread is merging");
         }

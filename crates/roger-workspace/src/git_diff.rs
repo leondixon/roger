@@ -1,3 +1,4 @@
+use crate::gate_receipts::{self, ReceiptSource, TestedMerge};
 use roger_backend_models::models::{
     GitDiffFile, GitDiffResponse, };
 use ring::digest::{Context, SHA256};
@@ -311,6 +312,21 @@ pub struct PushBaseBranchResult {
     pub noop: bool,
 }
 
+async fn push_base(repo_root: &Path, base_branch: &str, args: &[&str]) -> Result<String, String> {
+    gate_receipts::check_base_push(repo_root, base_branch).await?;
+    let mut args = args.to_vec();
+    if gate_receipts::is_hook_installed(repo_root).await {
+        args.push("--no-verify");
+    }
+    run_git_network(repo_root, &args, 45).await
+}
+
+async fn record_tested_merge(repo_root: &Path, tested: TestedMerge) -> Result<(), String> {
+    let from = resolve_commit(repo_root, "HEAD^1").await?;
+    let to = resolve_commit(repo_root, "HEAD").await?;
+    gate_receipts::record(repo_root, &from, &to, tested, ReceiptSource::App).await
+}
+
 pub async fn push_base_branch_to_origin(
     repo_dir: &Path,
     base_branch_hint: Option<&str>,
@@ -428,7 +444,7 @@ pub async fn push_base_branch_to_origin(
         ));
     }
 
-    run_git_network(&repo_root, &["push", remote, &refspec], 45)
+    push_base(&repo_root, &base_branch, &["push", remote, &refspec])
         .await
         .map_err(|e| format!("`git push {remote} {base_branch}` failed: {e}"))?;
 
@@ -739,6 +755,7 @@ pub struct MergeWorktreeOptions {
     pub strategy: MergeStrategy,
     pub wip_commit_message: Option<String>,
     pub auto_push_to_origin: bool,
+    pub tested: Option<TestedMerge>,
 }
 
 impl Default for MergeWorktreeOptions {
@@ -747,6 +764,7 @@ impl Default for MergeWorktreeOptions {
             strategy: MergeStrategy::Default,
             wip_commit_message: None,
             auto_push_to_origin: true,
+            tested: None,
         }
     }
 }
@@ -804,6 +822,8 @@ pub struct MergeWorktreeResult {
     pub merge_commit: Option<String>,
     pub auto_committed: bool,
     pub cleaned_worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_kept: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strategy_used: Option<String>,
     #[serde(default)]
@@ -1299,43 +1319,67 @@ pub async fn merge_into_worktree(worktree_dir: &Path, branch: &str) -> Result<()
     Err("it conflicts with this thread's changes".to_string())
 }
 
+pub const TRASH_WORKTREES_DIR: &str = ".trash";
+
+pub fn move_worktree_to_trash(worktrees_root: &Path, worktree_dir: &Path) -> Result<PathBuf, String> {
+    let refuse = |why: &str| {
+        Err(format!(
+            "Refusing to remove {why}: {}",
+            worktree_dir.display()
+        ))
+    };
+    match (
+        std::fs::canonicalize(worktrees_root),
+        std::fs::canonicalize(worktree_dir),
+    ) {
+        (Ok(root), Ok(wt)) if wt.starts_with(&root) && wt != root => {}
+        _ => return refuse("worktree outside managed worktrees root"),
+    }
+    if worktree_dir.join(".git").is_dir() {
+        return refuse("a primary checkout");
+    }
+    let trash = worktrees_root.join(TRASH_WORKTREES_DIR);
+    std::fs::create_dir_all(&trash).map_err(|e| format!("create {}: {e}", trash.display()))?;
+    let target = trash.join(uuid::Uuid::new_v4().to_string());
+    std::fs::rename(worktree_dir, &target)
+        .map_err(|e| format!("Failed to remove worktree {}: {e}", worktree_dir.display()))?;
+    Ok(target)
+}
+
+async fn delete_trashed(dir: &Path) {
+    if let Err(e) = tokio::fs::remove_dir_all(dir).await {
+        if dir.exists() {
+            eprintln!("[git] failed to delete {}: {e}", dir.display());
+        }
+    }
+}
+
+pub fn delete_trashed_in_background(dir: PathBuf) {
+    tokio::spawn(async move { delete_trashed(&dir).await });
+}
+
+pub async fn empty_worktree_trash(worktrees_root: &Path) {
+    let Ok(entries) = std::fs::read_dir(worktrees_root.join(TRASH_WORKTREES_DIR)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        delete_trashed(&entry.path()).await;
+    }
+}
+
+/// why: the rename is atomic, so an interrupted removal never leaves a half-deleted worktree that
+/// git no longer knows.
 pub async fn remove_git_worktree(
     repo_dir: &Path,
     worktrees_root: &Path,
     worktree_dir: &Path,
     wt_branch: Option<&str>,
 ) -> Result<(), String> {
-    let wt_inside_root = match (
-        std::fs::canonicalize(worktrees_root),
-        std::fs::canonicalize(worktree_dir),
-    ) {
-        (Ok(root), Ok(wt)) => wt.starts_with(&root) && wt != root,
-        _ => false,
+    let trashed = if worktree_dir.exists() {
+        Some(move_worktree_to_trash(worktrees_root, worktree_dir)?)
+    } else {
+        None
     };
-
-    if worktree_dir.exists() {
-        if !wt_inside_root {
-            return Err(format!(
-                "Refusing to remove worktree outside managed worktrees root: {}",
-                worktree_dir.display()
-            ));
-        }
-        let wt_str = worktree_dir.to_string_lossy().to_string();
-        if repo_dir.is_dir() {
-            let _ = run_git_with_timeout(repo_dir, &["worktree", "remove", "--force", &wt_str], 20)
-                .await;
-        }
-        if worktree_dir.exists() {
-            if let Err(e) = tokio::fs::remove_dir_all(worktree_dir).await {
-                if worktree_dir.exists() {
-                    return Err(format!(
-                        "Failed to remove worktree {}: {e}",
-                        worktree_dir.display()
-                    ));
-                }
-            }
-        }
-    }
 
     if repo_dir.is_dir() {
         let _ = run_git_with_timeout(repo_dir, &["worktree", "prune"], 10).await;
@@ -1347,6 +1391,9 @@ pub async fn remove_git_worktree(
         }
     }
 
+    if let Some(dir) = trashed {
+        delete_trashed_in_background(dir);
+    }
     Ok(())
 }
 
@@ -1394,6 +1441,14 @@ pub fn is_porcelain_only_unstaged_deletions_or_clean(porcelain: &str) -> bool {
         }
     }
     true
+}
+
+pub async fn is_half_deleted_worktree(worktree_dir: &Path) -> bool {
+    run_git(worktree_dir, &["-c", "core.quotePath=false", "status", "--porcelain"])
+        .await
+        .is_ok_and(|status| {
+            !status.trim().is_empty() && is_porcelain_only_unstaged_deletions_or_clean(&status)
+        })
 }
 
 /// Search `base_branch` for a Roger merge commit (`Merge '...' (<wt_branch>)`).
@@ -1597,6 +1652,7 @@ pub async fn merge_worktree_to_base_with_options(
                 merge_commit: Some(existing_merge_sha),
                 auto_committed: false,
                 cleaned_worktree: cleaned,
+                worktree_kept: None,
                 strategy_used,
                 stashed_primary: false,
                 stash_restored: false,
@@ -1665,8 +1721,9 @@ pub async fn merge_worktree_to_base_with_options(
         if let Some(existing_merge_sha) =
             find_roger_merge_commit(&repo_root, &base_branch, &wt_branch).await
         {
-            let cleaned =
-                remove_git_worktree(&repo_root, worktrees_root, worktree_dir, Some(&wt_branch))
+            let half_deleted = !early_wt_status.trim().is_empty();
+            let cleaned = half_deleted
+                && remove_git_worktree(&repo_root, worktrees_root, worktree_dir, Some(&wt_branch))
                     .await
                     .is_ok();
             return Ok(MergeWorktreeResult {
@@ -1677,6 +1734,7 @@ pub async fn merge_worktree_to_base_with_options(
                 merge_commit: Some(existing_merge_sha),
                 auto_committed: false,
                 cleaned_worktree: cleaned,
+                worktree_kept: None,
                 strategy_used,
                 stashed_primary: false,
                 stash_restored: false,
@@ -1701,10 +1759,6 @@ pub async fn merge_worktree_to_base_with_options(
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok());
         if ahead_count == Some(0) {
-            let cleaned =
-                remove_git_worktree(&repo_root, worktrees_root, worktree_dir, Some(&wt_branch))
-                    .await
-                    .is_ok();
             return Ok(MergeWorktreeResult {
                 merged: true,
                 noop: true,
@@ -1712,7 +1766,8 @@ pub async fn merge_worktree_to_base_with_options(
                 source_branch: wt_branch,
                 merge_commit: None,
                 auto_committed: false,
-                cleaned_worktree: cleaned,
+                cleaned_worktree: false,
+                worktree_kept: None,
                 strategy_used,
                 stashed_primary: false,
                 stash_restored: false,
@@ -2093,9 +2148,6 @@ pub async fn merge_worktree_to_base_with_options(
         .and_then(|s| s.trim().parse::<usize>().ok())
         .unwrap_or(0);
     if ahead_count == 0 {
-        let cleaned = remove_git_worktree(&repo_root, worktrees_root, worktree_dir, Some(&wt_branch))
-            .await
-            .is_ok();
         let (stash_restored, stash_ref, warning) = if stashed_primary {
             restore_stash_safely(
                 &repo_root,
@@ -2114,7 +2166,8 @@ pub async fn merge_worktree_to_base_with_options(
             source_branch: wt_branch,
             merge_commit: None,
             auto_committed,
-            cleaned_worktree: cleaned,
+            cleaned_worktree: false,
+            worktree_kept: None,
             strategy_used,
             stashed_primary,
             stash_restored,
@@ -2189,15 +2242,17 @@ pub async fn merge_worktree_to_base_with_options(
         });
     }
 
+    if let Some(tested) = options.tested {
+        if let Err(e) = record_tested_merge(&repo_root, tested).await {
+            eprintln!("[git] the tested merge of {wt_branch} has no receipt: {e}");
+        }
+    }
+
     let merge_commit = run_git(&repo_root, &["rev-parse", "--short", "HEAD"])
         .await
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-
-    let cleaned = remove_git_worktree(&repo_root, worktrees_root, worktree_dir, Some(&wt_branch))
-        .await
-        .is_ok();
 
     let mut pushed_to_origin = false;
     let mut push_error: Option<String> = None;
@@ -2219,7 +2274,7 @@ pub async fn merge_worktree_to_base_with_options(
             } else {
                 vec!["push", "origin", &refspec]
             };
-            match run_git_network(&repo_root, &push_args, 45).await {
+            match push_base(&repo_root, &base_branch, &push_args).await {
                 Ok(_) => {
                     pushed_to_origin = true;
                 }
@@ -2251,7 +2306,8 @@ pub async fn merge_worktree_to_base_with_options(
         source_branch: wt_branch,
         merge_commit,
         auto_committed,
-        cleaned_worktree: cleaned,
+        cleaned_worktree: false,
+        worktree_kept: None,
         strategy_used,
         stashed_primary,
         stash_restored,
@@ -2423,7 +2479,7 @@ async fn resolve_verification_base_ref(
     ))
 }
 
-async fn branch_changes_already_in_base(repo_root: &Path, base_ref: &str, branch: &str) -> bool {
+pub async fn branch_changes_already_in_base(repo_root: &Path, base_ref: &str, branch: &str) -> bool {
     let base_tree_spec = format!("{base_ref}^{{tree}}");
     let Ok(base_tree) = run_git(repo_root, &["rev-parse", "--verify", "--quiet", &base_tree_spec]).await else {
         return false;

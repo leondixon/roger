@@ -66,6 +66,7 @@ impl AppState {
         }
         self.restore_reply_cards();
         self.load_the_rest();
+        self.load_hub_update();
         if self.connection.is_live() {
             self.check_first_run();
             self.notice_restart_resume();
@@ -262,13 +263,17 @@ impl AppState {
         {
             let keep_inspector = self.inspector_task_id.clone();
             let keep_selected = self.selected_task_id.clone();
-            self.task_messages.retain(|id, _| {
+            let keeps = |id: &String| {
                 keep_inspector.as_deref() == Some(id.as_str())
                     || keep_selected.as_deref() == Some(id.as_str())
-            });
+            };
+            self.task_messages.retain(|id, _| keeps(id));
+            self.model_changes.retain(|id, _| keeps(id));
         }
         self.task_messages
             .insert(detail.task.id.clone(), detail.messages);
+        self.model_changes
+            .insert(detail.task.id.clone(), detail.model_changes);
         self.receive_task(detail.task);
         for decision in detail.decisions {
             self.receive_decision(decision);
@@ -288,7 +293,11 @@ impl AppState {
         self.features.artifacts.documents.clear_json_cache();
         self.features.artifacts.test_results.clear_cache();
         self.features.artifacts.contents.clear();
-        self.task_messages.clear();
+        let steps_open = self.features.inspector.steps_open.clone();
+        self.task_messages
+            .retain(|id, _| steps_open.as_ref() == Some(id));
+        self.model_changes
+            .retain(|id, _| steps_open.as_ref() == Some(id));
         let keep_card = self.selected_deck_card().map(|c| c.task_id);
         self.task_diffs
             .retain(|id, _| keep_card.as_deref() == Some(id.as_str()));

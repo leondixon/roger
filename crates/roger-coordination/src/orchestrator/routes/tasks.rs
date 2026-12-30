@@ -1,6 +1,6 @@
 use super::err_resp;
-use super::super::activity_summary;
 use super::super::blockers;
+use super::super::machine_runs;
 use super::super::bus::has_remaining_pending_gates;
 use super::super::decisions::auto_resolve_pending_decisions_for_task;
 use super::super::runner::{
@@ -29,13 +29,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-
-#[derive(Debug, Deserialize, Default)]
-pub(super) struct ActivitySummaryQuery {
-    #[serde(default)]
-    refresh: bool,
-}
-
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct ResumeTaskBody {
@@ -157,11 +150,16 @@ pub(super) async fn api_get_task(State(state): State<AppState>, Path(id): Path<S
         store::list_task_messages_without_tool_payloads(&state.db, &id).unwrap_or_default();
     let decisions = store::list_decisions(&state.db, Some(&id)).unwrap_or_default();
     let artifacts = store::list_artifacts(&state.db, Some(&id)).unwrap_or_default();
+    let model_changes = match super::super::model_changes::list(&state.db, &id) {
+        Ok(changes) => changes,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
     Json(json!({
         "task": task,
         "messages": messages,
         "decisions": decisions,
         "artifacts": artifacts,
+        "model_changes": model_changes,
     }))
     .into_response()
 }
@@ -225,7 +223,7 @@ pub(super) async fn api_stop_task(State(state): State<AppState>, Path(id): Path<
 }
 
 
-pub(super) async fn api_resume_task(
+pub(in crate::orchestrator) async fn api_resume_task(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Bytes,
@@ -253,6 +251,9 @@ pub(super) async fn api_resume_task(
 
     if let Some(refusal) = blockers::refusal(&task) {
         return err_resp(StatusCode::CONFLICT, refusal);
+    }
+    if task.machine_run.is_some() {
+        return err_resp(StatusCode::CONFLICT, machine_runs::TURN_REFUSAL);
     }
     if task.status == OrchTaskStatus::Queued
         && (task.queue_reason.is_some() || task.compute_paused_at.is_some())
@@ -605,19 +606,6 @@ pub(super) async fn api_task_stop_test_run_by_id(
 }
 
 
-pub(super) async fn api_task_activity_summary(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(q): Query<ActivitySummaryQuery>,
-) -> Response {
-    match activity_summary::get_or_generate_activity_summary(&state, &id, q.refresh).await {
-        Ok(Some(summary)) => Json(summary).into_response(),
-        Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    }
-}
-
-
 pub(super) async fn api_task_catch_up(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -708,6 +696,11 @@ pub(super) async fn api_set_task_node(
             StatusCode::CONFLICT,
             format!("Task '{id}' is cancelled and cannot change execution machine"),
         ));
+    }
+    if machine_runs::is_fixed_to_machine(&state.db, &id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+    {
+        return Err((StatusCode::CONFLICT, machine_runs::MOVE_REFUSAL.to_string()));
     }
     let normalized = normalize_requested_node_id(body.requested_node_id.as_deref());
     if normalized.is_some() {

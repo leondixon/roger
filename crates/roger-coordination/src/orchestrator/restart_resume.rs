@@ -202,6 +202,7 @@ impl ClaimedThreads {
             let start = QueuedStart {
                 attachments: Vec::new(),
                 restart_resume: true,
+                held: None,
             };
             let resumed = start_or_hold(state, id, RESTART_RESUME_PROMPT.to_string(), start).await;
             drop(starts);

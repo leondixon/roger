@@ -39,6 +39,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             merge_push_error TEXT,
             merge_blocker_json TEXT,
             merge_check_json TEXT,
+            machine_run_json TEXT,
             conflict_resolution_json TEXT,
             files_changed INTEGER NOT NULL DEFAULT 0,
             pre_merge_status TEXT,
@@ -632,6 +633,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         "node_id",
         "requested_node_id",
         "remote_branch_sha",
+        "machine_run_json",
     ] {
         if !task_cols.iter().any(|c| c == column) {
             conn.execute(&format!("ALTER TABLE orch_tasks ADD COLUMN {column} TEXT"), [])

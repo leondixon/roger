@@ -4,6 +4,7 @@ use super::checkout_queue::{
 };
 use super::store::{self, UpdateOrchTaskParams};
 use super::ticket_manager;
+use super::update_hold::worker_update_wait_reason;
 use super::vault_cards;
 use super::types::{compact_single_line, OrchEvent, OrchTask, OrchTaskMessage, OrchTaskStatus};
 use crate::events::ServerEvent;
@@ -57,7 +58,7 @@ const HEARTBEAT_STALE_TIMEOUT: Duration = Duration::from_secs(15);
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
-const GIT_UPDATE_TIMEOUT: Duration = Duration::from_secs(900);
+const GIT_UPDATE_TIMEOUT: Duration = Duration::from_secs(65 * 60);
 const UPDATE_RETRY_BASE_BACKOFF: Duration = Duration::from_secs(15);
 const UPDATE_RETRY_MAX_BACKOFF: Duration = Duration::from_secs(300);
 const UPDATE_MAX_AUTO_ATTEMPTS: u32 = 5;
@@ -244,6 +245,8 @@ struct PendingReturn {
 
 const WORKER_AWAITED_ERR_PREFIX: &str = "worker-awaited: ";
 const PREVIOUS_TURN_RELEASE_WAIT: Duration = Duration::from_secs(5);
+const RESTART_RELEASE_WAIT: Duration = Duration::from_secs(5);
+const HUB_RESTARTING: &str = "This hub is restarting";
 
 pub fn is_worker_awaited_error(err: &str) -> bool {
     err.starts_with(WORKER_AWAITED_ERR_PREFIX)
@@ -261,6 +264,11 @@ pub(super) fn worker_name(state: &AppState, node_id: &str) -> String {
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+enum ObsoleteWorktree {
+    Merged,
+    Discard,
 }
 
 enum PendingRpc {
@@ -351,6 +359,7 @@ struct NodeUpdateTracker {
     saw_disconnect_while_restarting: bool,
     permanent_unsupported: bool,
     git_up_to_date: bool,
+    lost_contact: bool,
     updated_at: String,
 }
 
@@ -368,6 +377,7 @@ impl NodeUpdateTracker {
             saw_disconnect_while_restarting: false,
             permanent_unsupported: false,
             git_up_to_date: false,
+            lost_contact: false,
             updated_at: Utc::now().to_rfc3339(),
         }
     }
@@ -383,6 +393,7 @@ impl NodeUpdateTracker {
         self.saw_disconnect_while_restarting = false;
         self.permanent_unsupported = false;
         self.git_up_to_date = false;
+        self.lost_contact = false;
         self.updated_at = Utc::now().to_rfc3339();
     }
 
@@ -427,6 +438,8 @@ pub struct WorkerNodeManager {
     running_loops: LoopCounts,
     origin_sync_poller_started: Arc<AtomicBool>,
     update_trackers: Arc<std::sync::Mutex<HashMap<String, NodeUpdateTracker>>>,
+    updates_held: AtomicBool,
+    restarting: watch::Sender<bool>,
     retry_base_backoff: Duration,
     restart_confirm_timeout: Duration,
     ws_connect_timeout: Duration,
@@ -471,6 +484,8 @@ impl WorkerNodeManager {
             running_loops: LoopCounts::default(),
             origin_sync_poller_started: Arc::new(AtomicBool::new(false)),
             update_trackers: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            updates_held: AtomicBool::new(false),
+            restarting: watch::channel(false).0,
             retry_base_backoff: UPDATE_RETRY_BASE_BACKOFF,
             restart_confirm_timeout: UPDATE_RESTART_CONFIRM_TIMEOUT,
             ws_connect_timeout: WS_CONNECT_TIMEOUT,
@@ -943,6 +958,9 @@ impl WorkerNodeManager {
     }
 
     pub async fn ensure_connection(self: &Arc<Self>, state: AppState, node_id: String) {
+        if *self.restarting.borrow() {
+            return;
+        }
         let already_running = {
             let guard = self.connections.lock().await;
             guard.contains_key(&node_id)
@@ -1008,6 +1026,94 @@ impl WorkerNodeManager {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// why: a turn must outlive this process, so its connection drops without a cancel first.
+    pub async fn release_turns_for_restart(&self, state: &AppState) -> usize {
+        self.restarting.send_replace(true);
+        let deadline = Instant::now() + RESTART_RELEASE_WAIT;
+        let cannot_await: HashSet<String> = {
+            let runs = self.active_runs.lock().await;
+            let reporters = lock(&self.reporters);
+            runs.values()
+                .filter(|run| reporters.get(&run.node_id) != Some(&true))
+                .map(|run| run.node_id.clone())
+                .collect()
+        };
+        let reporting = lock(&self.reporters).clone();
+        let connected: Vec<String> = self.connections.lock().await.keys().cloned().collect();
+        for node_id in connected.iter().filter(|id| !cannot_await.contains(*id)) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if let Err(e) = self.stop_connection(node_id, remaining).await {
+                eprintln!("[worker] {e}");
+            }
+        }
+
+        let released: Vec<(String, ActiveRemoteRun)> = {
+            let mut runs = self.active_runs.lock().await;
+            runs.extract_if(|task_id, run| {
+                reporting.get(&run.node_id) == Some(&true)
+                    && store::get_remote_run(&state.db, task_id, &run.run_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|row| store::is_run_awaited(&state.db, &row).unwrap_or(false))
+            })
+            .collect()
+        };
+        for (task_id, run) in &released {
+            let event = RemoteTurnEvent::Awaited(HUB_RESTARTING.to_string());
+            if run.progress_tx.send(event).await.is_err() {
+                eprintln!("[worker] the turn of {task_id} ended while it was being released");
+            }
+        }
+        for (task_id, _) in &released {
+            while state.orchestrator.is_task_active(task_id).await && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        released.len()
+    }
+
+    /// why: a restart that was called off has to get its workers back.
+    pub fn reconnect_workers(&self) {
+        self.restarting.send_replace(false);
+    }
+
+    pub fn set_worker_updates_held(&self, held: bool) {
+        self.updates_held.store(held, Ordering::SeqCst);
+    }
+
+    pub(super) fn update_wait(&self, node: &WorkerNodeRecord) -> Option<String> {
+        if node.status == WorkerNodeStatus::Offline {
+            return None;
+        }
+        let held = self.updates_held.load(Ordering::SeqCst);
+        let trackers = lock(&self.update_trackers);
+        let tracker = trackers.get(&node.id)?;
+        let wanted = tracker.queued_by_user || node.auto_sync_configs;
+        let closed = match tracker.state {
+            WorkerUpdateState::WaitingForIdle => {
+                tracker.queued_by_user || (node.auto_sync_configs && !held)
+            }
+            WorkerUpdateState::Uploading | WorkerUpdateState::Building => {
+                wanted && !tracker.lost_contact
+            }
+            WorkerUpdateState::Restarting => true,
+            _ => false,
+        };
+        closed.then(|| worker_update_wait_reason(&node.name))
+    }
+
+    pub(super) fn update_wait_reason_for(&self, state: &AppState, node_id: &str) -> Option<String> {
+        let node = state.db.get_worker_node(node_id).ok().flatten()?;
+        self.update_wait(&node)
+    }
+
+    fn waiting_updates(&self, nodes: &[WorkerNodeRecord]) -> Vec<(String, String)> {
+        nodes
+            .iter()
+            .filter_map(|node| Some((node.id.clone(), self.update_wait(node)?)))
+            .collect()
     }
 
     async fn connection_loop(
@@ -1353,6 +1459,10 @@ impl WorkerNodeManager {
                         tracker.state = WorkerUpdateState::Idle;
                         tracker.error = None;
                         tracker.updated_at = Utc::now().to_rfc3339();
+                        false
+                    }
+                    WorkerUpdateState::Uploading | WorkerUpdateState::Building => {
+                        tracker.lost_contact = true;
                         false
                     }
                     _ => false,
@@ -1861,8 +1971,10 @@ impl WorkerNodeManager {
         }
 
         for task_id in report.worktrees {
-            if self.is_worktree_obsolete(state, node_id, &task_id) {
-                catch_up.remove_worktrees.push(task_id);
+            match self.obsolete_worktree(state, node_id, &task_id) {
+                Some(ObsoleteWorktree::Merged) => catch_up.remove_if_exported.push(task_id),
+                Some(ObsoleteWorktree::Discard) => catch_up.remove_worktrees.push(task_id),
+                None => {}
             }
         }
         if let Err(e) = self
@@ -1909,28 +2021,35 @@ impl WorkerNodeManager {
         self.publish_views(state);
     }
 
-    fn is_worktree_obsolete(&self, state: &AppState, node_id: &str, task_id: &str) -> bool {
+    fn obsolete_worktree(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        task_id: &str,
+    ) -> Option<ObsoleteWorktree> {
         let awaited = store::awaited_run_for_task(&state.db, task_id);
         if !matches!(awaited, Ok(None)) {
-            return false;
+            return None;
         }
-        match store::get_task(&state.db, task_id) {
-            Ok(None) => true,
-            Ok(Some(task)) => {
-                let has_project = task
-                    .project_id
-                    .as_deref()
-                    .is_some_and(|id| !id.trim().is_empty());
-                // why: without a project, the worker's folder is the only copy of the thread's files.
-                task.status == OrchTaskStatus::Cancelled
-                    || task.node_id.is_none()
-                    || (has_project
-                        && (task.status == OrchTaskStatus::Completed
-                            || task.merged_at.is_some()
-                            || task.node_id.as_deref() != Some(node_id)))
-            }
-            Err(_) => false,
+        let task = match store::get_task(&state.db, task_id) {
+            Ok(Some(task)) => task,
+            Ok(None) => return Some(ObsoleteWorktree::Discard),
+            Err(_) => return None,
+        };
+        let has_project = task
+            .project_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty());
+        let here = task.node_id.as_deref() == Some(node_id);
+        let cancelled = task.status == OrchTaskStatus::Cancelled;
+        if has_project && here && !cancelled && task.merged_at.is_some() {
+            return Some(ObsoleteWorktree::Merged);
         }
+        // why: without a project, the worker's folder is the only copy of the thread's files.
+        let discard = cancelled
+            || task.node_id.is_none()
+            || (has_project && (task.status == OrchTaskStatus::Completed || !here));
+        discard.then_some(ObsoleteWorktree::Discard)
     }
 
     /// why: a live turn settles the thread as usual, so a waiting run is registered as one again.
@@ -2131,7 +2250,7 @@ impl WorkerNodeManager {
         let prev = state.db.get_worker_node(node_id).ok().flatten();
         let prev_open = prev.as_ref().is_some_and(|p| {
             let (allowance, unseen) = self.pending_dispatch_counts(p);
-            matches!(
+            self.update_wait(p).is_none() && matches!(
                 evaluate_worker_admission_inner(
                     p,
                     allowance,
@@ -2205,7 +2324,7 @@ impl WorkerNodeManager {
                 0
             };
             let (allowance, unseen) = self.pending_dispatch_counts(&rec);
-            let now_open = matches!(
+            let now_open = self.update_wait(&rec).is_none() && matches!(
                 evaluate_worker_admission_inner(
                     &rec,
                     allowance,
@@ -2991,6 +3110,7 @@ impl WorkerNodeManager {
             self.mark_tracker_failed(tracker, err, schedule_retry);
         }
         self.publish_views(state);
+        state.compute.notify_change();
     }
 
     fn record_git_already_up_to_date(
@@ -3044,6 +3164,7 @@ impl WorkerNodeManager {
             tracker.updated_at = Utc::now().to_rfc3339();
         }
         self.publish_views(state);
+        state.compute.notify_change();
     }
 
     fn record_waiting_for_idle(
@@ -3128,6 +3249,7 @@ impl WorkerNodeManager {
         }
         if any_changed {
             self.publish_views(state);
+            state.compute.notify_change();
         }
     }
 
@@ -3206,7 +3328,9 @@ impl WorkerNodeManager {
                     changed = true;
                 }
                 Action::None { publish: changed }
-            } else if !rec.auto_sync_configs && !tracker.queued_by_user {
+            } else if !tracker.queued_by_user
+                && (!rec.auto_sync_configs || self.updates_held.load(Ordering::SeqCst))
+            {
                 if tracker.state == WorkerUpdateState::WaitingForIdle {
                     tracker.state = WorkerUpdateState::Idle;
                     tracker.error = None;
@@ -3245,6 +3369,7 @@ impl WorkerNodeManager {
                 tracker.target_build_id = target_build.map(str::to_string);
                 tracker.restarting_since = None;
                 tracker.saw_disconnect_while_restarting = false;
+                tracker.lost_contact = false;
                 tracker.updated_at = Utc::now().to_rfc3339();
                 Action::SpawnUpdate
             }
@@ -3441,6 +3566,7 @@ impl WorkerNodeManager {
                 tracker.target_build_id = target_build.map(str::to_string);
                 tracker.restarting_since = None;
                 tracker.saw_disconnect_while_restarting = false;
+                tracker.lost_contact = false;
                 tracker.updated_at = Utc::now().to_rfc3339();
             }
             self.publish_views(state);
@@ -3973,7 +4099,7 @@ impl WorkerNodeManager {
         };
         nodes.iter().any(|n| {
             let (allowance, unseen) = self.pending_dispatch_counts(n);
-            matches!(
+            self.update_wait(n).is_none() && matches!(
                 evaluate_worker_admission_inner(n, allowance, unseen, false, fallback_caps),
                 Admission::Open { .. }
             )
@@ -4030,6 +4156,7 @@ impl WorkerNodeManager {
             .iter()
             .map(|n| (n.id.clone(), state.workers.pending_dispatch_counts(n)))
             .collect();
+        let updating = state.workers.waiting_updates(&nodes);
         select_node_from_list_with_pending(
             &nodes,
             &pending_by_node,
@@ -4040,6 +4167,7 @@ impl WorkerNodeManager {
                 mode: settings.node_routing_mode,
                 excluded_nodes: &settings.node_routing_excluded_nodes,
                 local_no_project_work: settings.local_no_project_work,
+                updating: &updating,
             },
             is_turbo_slice,
         )
@@ -4705,6 +4833,27 @@ impl WorkerNodeManager {
         project_id: &str,
         branch: &str,
     ) -> Result<(), String> {
+        self.send_worktree_cleanup(node_id, project_id, branch, false)
+            .await
+    }
+
+    pub async fn cleanup_merged_remote_worktree(
+        &self,
+        node_id: &str,
+        project_id: &str,
+        branch: &str,
+    ) -> Result<(), String> {
+        self.send_worktree_cleanup(node_id, project_id, branch, true)
+            .await
+    }
+
+    async fn send_worktree_cleanup(
+        &self,
+        node_id: &str,
+        project_id: &str,
+        branch: &str,
+        only_if_exported: bool,
+    ) -> Result<(), String> {
         let req_id = Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         self.pending_rpcs
@@ -4718,6 +4867,7 @@ impl WorkerNodeManager {
                     req_id: req_id.clone(),
                     project_id: project_id.to_string(),
                     branch: branch.to_string(),
+                    only_if_exported,
                 },
             )
             .await
@@ -4943,7 +5093,7 @@ impl WorkerNodeManager {
         prompt: String,
         mut context_block: String,
         acp_tx: mpsc::Sender<AcpStreamEvent>,
-        cancel_rx: oneshot::Receiver<()>,
+        mut cancel_rx: oneshot::Receiver<()>,
     ) -> Result<(), String> {
         let project = match task
             .project_id
@@ -5185,6 +5335,20 @@ impl WorkerNodeManager {
             may_pause,
             recap,
         };
+
+        let mut restarting = self.restarting.subscribe();
+        tokio::select! {
+            biased;
+            () = async {
+                let _ = restarting.wait_for(|restarting| !restarting).await;
+            } => {}
+            // why: nothing can be sent now, and the shutdown hand-off resumes a turn it cancels.
+            _ = &mut cancel_rx => {
+                self.active_runs.lock().await.remove(&task.id);
+                state.session_tokens.revoke_for_chat(&task.id);
+                return Ok(());
+            }
+        }
 
         self.record_dispatch(&node_id, &task.id);
         if lock(&self.reporters).contains_key(&node_id) {
@@ -6101,6 +6265,7 @@ struct AutoRoutingPolicy<'a> {
     mode: NodeRoutingMode,
     excluded_nodes: &'a [String],
     local_no_project_work: bool,
+    updating: &'a [(String, String)],
 }
 
 #[cfg(test)]
@@ -6122,6 +6287,7 @@ pub fn select_node_from_list_with_policy(
             mode: routing_mode,
             excluded_nodes: &[],
             local_no_project_work: false,
+            updating: &[],
         },
         is_turbo_slice,
     )
@@ -6174,13 +6340,25 @@ fn select_node_from_list_with_pending(
         }
         let local_excluded = is_node_excluded(excluded_nodes, "local");
         let local_ineligible = local_excluded || local_blocked_for_project;
-        let auto_nodes: Vec<WorkerNodeRecord> = nodes
-            .iter()
-            .filter(|n| {
-                !is_node_excluded(excluded_nodes, &n.id) && (!has_project || !n.no_project_work)
-            })
+        let update_wait = |id: &str| {
+            policy
+                .updating
+                .iter()
+                .find(|(updating, _)| updating == id)
+                .map(|(_, reason)| reason)
+        };
+        let allowed_nodes = nodes.iter().filter(|n| {
+            !is_node_excluded(excluded_nodes, &n.id) && (!has_project || !n.no_project_work)
+        });
+        let auto_nodes: Vec<WorkerNodeRecord> = allowed_nodes
+            .clone()
+            .filter(|n| update_wait(&n.id).is_none())
             .cloned()
             .collect();
+        let only_updating = auto_nodes
+            .is_empty()
+            .then(|| allowed_nodes.clone().find_map(|n| update_wait(&n.id)))
+            .flatten();
         let eligible_workers = rank_overflow_candidates_with_pending(
             &auto_nodes,
             pending_by_node,
@@ -6190,7 +6368,9 @@ fn select_node_from_list_with_pending(
         );
         let wait_when_local_ineligible = || NodePlacement::WaitForNode {
             node_id: "auto".to_string(),
-            reason: if local_blocked_for_project {
+            reason: if let Some(reason) = only_updating {
+                reason.clone()
+            } else if local_blocked_for_project {
                 if auto_nodes.is_empty() {
                     "No eligible project workers available (this machine is set to machine actions only)"
                         .to_string()
@@ -6300,6 +6480,12 @@ fn select_node_from_list_with_pending(
                 "{} is set to machine actions only (no project work)",
                 node.name
             ),
+        };
+    }
+    if let Some((_, reason)) = policy.updating.iter().find(|(id, _)| *id == node.id) {
+        return NodePlacement::WaitForNode {
+            node_id: node.id.clone(),
+            reason: reason.clone(),
         };
     }
     let (allowance, unseen) = pending_by_node.get(&node.id).copied().unwrap_or((0, 0));
@@ -7228,6 +7414,7 @@ mod tests {
             remote_branch_sha: None,
             node_name: None,
             vault_secret_keys: Vec::new(),
+            machine_run: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         }
@@ -10743,6 +10930,7 @@ mod tests {
                     mode: NodeRoutingMode::Balanced,
                     excluded_nodes: &[],
                     local_no_project_work: false,
+                    updating: &[],
                 },
                 false,
             );
@@ -10781,6 +10969,7 @@ mod tests {
                 mode: NodeRoutingMode::PreferWorkers,
                 excluded_nodes: &["n_studio".to_string()],
                 local_no_project_work: false,
+                updating: &[],
             },
             false,
         );
@@ -10796,6 +10985,7 @@ mod tests {
                 mode: NodeRoutingMode::LocalFirst,
                 excluded_nodes: &["local".to_string()],
                 local_no_project_work: false,
+                updating: &[],
             },
             false,
         );
@@ -10811,6 +11001,7 @@ mod tests {
                 mode: NodeRoutingMode::Balanced,
                 excluded_nodes: &["local".to_string(), "n_studio".to_string()],
                 local_no_project_work: false,
+                updating: &[],
             },
             false,
         );
@@ -10826,6 +11017,7 @@ mod tests {
                 mode: NodeRoutingMode::Balanced,
                 excluded_nodes: &["local".to_string(), "n_studio".to_string(), "n_mini".to_string()],
                 local_no_project_work: false,
+                updating: &[],
             },
             false,
         );
@@ -10845,6 +11037,7 @@ mod tests {
                     mode: NodeRoutingMode::PreferWorkers,
                     excluded_nodes: policy_excluded,
                     local_no_project_work: false,
+                    updating: &[],
                 },
                 false,
             )
@@ -11046,6 +11239,94 @@ mod tests {
             Admission::Hold { reason } => assert!(reason.contains("6/6 threads"), "unexpected reason: {reason}"),
             other @ Admission::Open { .. } => panic!("expected Hold with pending allowance at max_slots_override, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_worker_is_sent_the_conversation_when_another_provider_takes_over() {
+        let dir = std::env::temp_dir().join(format!("roger-switch-remote-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        let agents = AgentRegistry::open(&dir).unwrap();
+        let state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        let mut studio = make_load_node("studio", "Studio", 16, 64.0, 0, 15.0, 20.0, None, LoadStage::Open, None);
+        let mut gemini = studio.capabilities.agents[0].clone();
+        gemini.id = "agy".into();
+        studio.capabilities.agents.push(gemini);
+        state.db.insert_worker_node(&studio).unwrap();
+        let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<HubToWorkerFrame>();
+        let (stop_tx, _stop_rx) = watch::channel(false);
+        state.workers.connections.lock().await.insert(
+            "studio".to_string(),
+            LiveConnection {
+                id: Uuid::new_v4(),
+                tx: frame_tx,
+                last_heartbeat_at: Instant::now(),
+                stop_tx,
+                connected: true,
+            },
+        );
+        let task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "Remote work".into(),
+                goal: "Work".into(),
+                agent_id: "claude".into(),
+                model: "opus-high".into(),
+                requested_node_id: Some("studio".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let task = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                node_id: Some(Some("studio".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let edit = ToolCallRecord {
+            id: "tc1".into(),
+            title: "cargo test".into(),
+            kind: "execute".into(),
+            status: "completed".into(),
+            input: Some(serde_json::json!({ "command": "cargo test" })),
+            output: None,
+            diff: None,
+        };
+        store::add_task_message(&state.db, &task.id, "user", "The codeword is heron", vec![], vec![])
+            .unwrap();
+        store::add_task_message(&state.db, &task.id, "assistant", "I can't do that", vec![], vec![edit])
+            .unwrap();
+        super::super::model_changes::apply(
+            &state,
+            &task,
+            "agy",
+            "gemini-4-neon-high",
+            super::super::types::ModelChangeCause::User,
+        )
+        .await
+        .unwrap();
+        super::super::runner::spawn_task_turn(state.clone(), task.id.clone(), "Try it".into())
+            .await
+            .unwrap();
+        let dispatch = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(HubToWorkerFrame::TaskStartTurn { dispatch, .. }) = frame_rx.recv().await {
+                    return dispatch;
+                }
+            }
+        })
+        .await
+        .expect("expected TaskStartTurn");
+        assert_eq!(dispatch.agent_id, "agy");
+        assert_eq!(dispatch.prompt, "Try it");
+        for expected in ["The codeword is heron", "I can't do that", "ran `cargo test`", "opus-high"] {
+            assert!(dispatch.context_block.contains(expected), "{}", dispatch.context_block);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -12051,6 +12332,7 @@ for raw in sys.stdin:
                 mode: NodeRoutingMode::LocalFirst,
                 excluded_nodes: &[],
                 local_no_project_work: true,
+                updating: &[],
             },
             false,
         );
@@ -12070,6 +12352,7 @@ for raw in sys.stdin:
                 mode: NodeRoutingMode::LocalFirst,
                 excluded_nodes: &[],
                 local_no_project_work: true,
+                updating: &[],
             },
             false,
         );
@@ -12088,6 +12371,7 @@ for raw in sys.stdin:
                 mode: NodeRoutingMode::LocalFirst,
                 excluded_nodes: &[],
                 local_no_project_work: true,
+                updating: &[],
             },
             false,
         );
@@ -12105,6 +12389,7 @@ for raw in sys.stdin:
                 mode: NodeRoutingMode::LocalFirst,
                 excluded_nodes: &[],
                 local_no_project_work: true,
+                updating: &[],
             },
             false,
         );
@@ -12516,6 +12801,59 @@ mod returning_worker_tests {
         assert_eq!(catch_up.cancel, vec![dispatch.run_id.clone()]);
         assert_eq!(catch_up.remove_worktrees, vec![id.clone()]);
         assert_eq!(hub.task(&id).status, OrchTaskStatus::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_thread_merged_while_away_is_removed_only_if_its_work_reached_the_hub() {
+        let hub = Hub::new().await;
+        let mut conn = hub.connect().await;
+        conn.report(ReturnReport::default()).await;
+        let (id, dispatch) = hub.start_thread(&mut conn).await;
+        conn.send(WorkerToHubFrame::ReturnReport(Box::new(ReturnReport {
+            finished: vec![finished(&dispatch)],
+            ..Default::default()
+        })))
+        .await;
+        conn.catch_up().await;
+        hub.until_idle(&id, UNSETTLED).await;
+        let project = hub
+            .state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Orchard".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        hub.state
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE orch_tasks SET project_id = ?2 WHERE id = ?1",
+                    rusqlite::params![id, project.id],
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        store::update_task(
+            &hub.state.db,
+            &id,
+            store::UpdateOrchTaskParams {
+                merged_at: Some(Some(store::now_rfc3339())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut conn = hub.accept().await;
+        conn.report(ReturnReport {
+            worktrees: vec![id.clone()],
+            ..Default::default()
+        })
+        .await;
+        let catch_up = conn.catch_up().await;
+        assert_eq!(catch_up.remove_if_exported, vec![id.clone()]);
+        assert!(catch_up.remove_worktrees.is_empty());
     }
 
     #[tokio::test]

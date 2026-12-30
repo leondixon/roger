@@ -5,7 +5,7 @@ use crate::models::{
 use crate::workspace::git_diff::{MergeBlockerInfo, MergeWorktreeResult};
 pub use roger_protocol::{
     AfterResolve, ClankMode, ClankProgress, ClankSliceState, ConflictResolution, DecisionTerminalAction, MergeCheck, MergeCheckState,
-    OrchActivityStep, OrchActivitySummary, OrchArtifact,
+    ModelChange, ModelChangeCause, OrchArtifact,
     OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
     OrchPlanQuestionUpdate, OrchPlanSideChatEdit, OrchRoutingFeedback, OrchSideChatQuote,
@@ -378,6 +378,8 @@ pub struct OrchTask {
     pub node_name: Option<String>,
     #[serde(default)]
     pub vault_secret_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_run: Option<roger_protocol::MachineRun>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -876,9 +878,6 @@ pub enum OrchEvent {
         task_id: String,
         approval: ApprovalRequestRecord,
     },
-    TaskActivitySummaryUpdated {
-        summary: OrchActivitySummary,
-    },
     TaskMergeCompleted {
         task_id: String,
         title: String,
@@ -974,6 +973,10 @@ pub enum OrchEvent {
         #[serde(default)]
         switched: bool,
     },
+    ModelChanged {
+        task_id: String,
+        change: ModelChange,
+    },
 }
 
 impl OrchEvent {
@@ -996,7 +999,6 @@ impl OrchEvent {
             Self::PermissionResolved { .. } => "permission_resolved",
             Self::ApprovalRequested { .. } => "approval_requested",
             Self::ApprovalResolved { .. } => "approval_resolved",
-            Self::TaskActivitySummaryUpdated { .. } => "task_activity_summary_updated",
             Self::TaskMergeCompleted { .. } => "task_merge_completed",
             Self::TaskMergeBlocked { .. } => "task_merge_blocked",
             Self::PlanReplyUpdated { .. } => "plan_reply_updated",
@@ -1017,6 +1019,7 @@ impl OrchEvent {
             Self::ProjectOriginStatus { .. } => "project_origin_status",
             Self::RepoCheckoutUpdated { .. } => "repo_checkout_updated",
             Self::RoutingCorrected { .. } => "routing_corrected",
+            Self::ModelChanged { .. } => "model_changed",
         }
     }
 
@@ -1039,6 +1042,7 @@ impl OrchEvent {
             | Self::PlanReplyProgress { task_id, .. }
             | Self::PlanSideChatProgress { task_id, .. }
             | Self::PlanExplainerStatus { task_id, .. }
+            | Self::ModelChanged { task_id, .. }
             | Self::TaskTestRunUpdated { task_id, .. } => Some(task_id.as_str()),
             Self::PlanReplyUpdated { reply } => Some(reply.task_id.as_str()),
             Self::PlanSideChatUpdated { side_chat } => Some(side_chat.task_id.as_str()),
@@ -1048,7 +1052,6 @@ impl OrchEvent {
             | Self::DecisionResolved { decision, .. } => Some(decision.task_id.as_str()),
             Self::ArtifactPublished { artifact, .. }
             | Self::ArtifactUpdated { artifact, .. } => Some(artifact.task_id.as_str()),
-            Self::TaskActivitySummaryUpdated { summary } => Some(summary.task_id.as_str()),
             Self::ThreadProposalUpdated { proposal } => proposal.spawned_task_id.as_deref(),
             Self::McpSetupUpdated { .. }
             | Self::WorkerPairCardUpdated { .. }
@@ -1066,7 +1069,6 @@ impl OrchEvent {
         matches!(
             self,
             Self::TaskProgress { .. }
-                | Self::TaskActivitySummaryUpdated { .. }
                 | Self::PlanReplyUpdated { .. }
                 | Self::PlanReplyProgress { .. }
                 | Self::PlanSideChatUpdated { .. }

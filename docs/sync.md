@@ -37,7 +37,7 @@ roger-backend hub serve-https                # publishes it over HTTPS on your t
 roger-backend hub status
 ```
 
-Then enter its address and token in Settings, Workers, Hub.
+`hub init` also installs any missing tools; `--skip-tools` turns that off. Then enter its address and token in Settings, Workers, Hub.
 
 ### One credential per Mac
 
@@ -67,6 +67,20 @@ Do not build the phone app there. Build it on a Mac connected to the hub, and se
 1. Update the hub and that Mac to the same commit.
 2. On the Mac, run `scripts/build-web.sh`, or use `Roger.app`, which includes it.
 3. Press **Pair a phone**. This replaces the hub's copy, and paired phones stay paired. Ignore the code if you have no phone to add.
+
+## Keeping the hub up to date
+
+A hub installed as a service checks `origin/main` every minute. When a commit changes the backend, it:
+
+1. Builds that commit in its own checkout and opens a copy of the database with the new build.
+2. Stops new threads and merges from starting on the hub, and waits for the running ones to finish. Threads on workers carry on.
+3. Backs up the database, swaps the program and restarts. Workers update once the new build has run for a minute.
+
+A build that fails is not installed, and is not tried again until `main` moves or you press **Retry**. A new build that fails to start three times, or does not settle within ten minutes, is replaced by the previous one. An offline or sleeping worker updates when it reconnects.
+
+Settings, Workers, Hub shows the state and has the **Follow main** switch. **Update now** does not wait for running threads, but still waits for merges. An update that changes the synced tables always waits for your OK, because Macs stop syncing until `Roger.app` is updated on them.
+
+The hub needs `git` and `cargo`. A hub started by hand, or a build with commits that are not on `main`, is not updated automatically.
 
 ## Transferring the hub to another machine
 
@@ -113,7 +127,7 @@ Progress shows in Settings. A failure, or Roger quitting midway, puts the old se
 
 - Pair phones again at the new address, `https://<name>.<tailnet>.ts.net:8443/m/`.
 - Keep the workers on this Mac switched off.
-- The hub does not update itself. When you update Roger here, update it there too, or syncing stops until both match.
+- The hub follows `main` by itself (see [Keeping the hub up to date](#keeping-the-hub-up-to-date)). `Roger.app` on this Mac still has to be updated separately.
 - The hub runs the program file the worker ran. Keep `Roger.app` where it is.
 - The backups contain keys. Delete them when you no longer need them.
 

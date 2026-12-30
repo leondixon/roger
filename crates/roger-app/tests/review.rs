@@ -487,18 +487,15 @@ fn a_merge_being_tested_says_so_and_can_be_cancelled() {
         ..Default::default()
     });
     let mut state = showing(testing.clone(), changes());
-    let first = state.apply_action(UiAction::OpenInspector {
-        task_id: "t1".into(),
-        tab: InspectorTab::Activity,
-    });
+    let first = state.apply_action(UiAction::OpenThreadCard("t1".into()));
     settle(&mut state, first, &changes());
     let mut app = harness(state);
-    shots(&mut app, "inspector-testing-before-merge");
+    shots(&mut app, "card-testing-before-merge");
     let tree = run_tree(&mut app);
     assert!(tree.contains("Testing 2 crates before merging into main"), "{tree}");
     run(
         &mut app,
-        json!([{ "op": "assert_node", "test_id": "inspector-cancel-merge" }]),
+        json!([{ "op": "assert_node", "test_id": "card-cancel-merge" }]),
     );
 }
 
@@ -1661,66 +1658,6 @@ fn the_model_on_a_review_card_opens_the_wrong_model_dialog_for_that_thread() {
 }
 
 #[test]
-fn activity_summary_updates_do_not_turn_into_review_card_warnings() {
-    let mut ready = task();
-    ready.status = OrchTaskStatus::ReadyToShip;
-    ready.current_activity = None;
-    let mut state = showing(ready, changes());
-    state.apply_orch_event(OrchEvent::TaskActivitySummaryUpdated {
-        summary: OrchActivitySummary {
-            task_id: "t1".into(),
-            headline: "Unified Decision card header baselines, tracking, and wrapped-row alignment, with tests and lints passing.".into(),
-            current_focus: None,
-            ..Default::default()
-        },
-    });
-    assert_eq!(
-        state
-            .features
-            .inspector
-            .summaries
-            .get("t1")
-            .map(|summary| summary.headline.as_str()),
-        Some("Unified Decision card header baselines, tracking, and wrapped-row alignment, with tests and lints passing.")
-    );
-    assert_eq!(state.task_by_id("t1").unwrap().current_activity, None);
-    assert!(!state.live_activity.contains_key("t1"));
-    let mut app = harness(state);
-    run(
-        &mut app,
-        json!([{ "op": "assert_absent", "test_id": "review-warning" }]),
-    );
-
-    let mut interrupted = task();
-    interrupted.status = OrchTaskStatus::ReadyToShip;
-    interrupted.current_activity = Some(
-        "Final checks were interrupted by a restart. Click Merge to ship anyway.".into(),
-    );
-    let mut state = showing(interrupted, changes());
-    state.apply_orch_event(OrchEvent::TaskActivitySummaryUpdated {
-        summary: OrchActivitySummary {
-            task_id: "t1".into(),
-            headline: "Updated till rounding.".into(),
-            current_focus: Some("Updated till rounding.".into()),
-            ..Default::default()
-        },
-    });
-    assert_eq!(
-        state.task_by_id("t1").unwrap().current_activity.as_deref(),
-        Some("Final checks were interrupted by a restart. Click Merge to ship anyway.")
-    );
-    let mut app = harness(state);
-    run(
-        &mut app,
-        json!([{
-            "op": "assert_node",
-            "test_id": "review-warning",
-            "label_contains": "Final checks were interrupted by a restart"
-        }]),
-    );
-}
-
-#[test]
 fn markdown_callouts_in_a_review_summary_are_regions_not_error_alerts() {
     let mut reviewed = task();
     reviewed.latest_summary = "\
@@ -1815,7 +1752,7 @@ const total: number = 1;
             );
         }
         if status == OrchTaskStatus::Failed {
-            for test_id in ["failed-retry", "failed-dismiss", "failed-open-activity"] {
+            for test_id in ["failed-retry", "failed-dismiss"] {
                 assert!(tree.find_by_test_id(test_id).is_some(), "{test_id}");
             }
         }

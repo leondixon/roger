@@ -20,7 +20,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 |---|---|
 | [**Core Orchestrator & Bus**](core-orchestrator-bus/domain.md) | Central `OrchEvent` fan-out, persistent `orch_events` log, bounded wakeup queue & dispatcher turn loop, away-Mac home checks, domain-first prompt blocks |
 | [**Task Lifecycle & Execution**](task-lifecycle-execution/domain.md) | Worktree spawn/promotion, streaming turn runner & stale watchdog, handback/settle/close, serialized repo merges & conflict recovery, restart resume, idle sleep, orphan worktree GC, live test runs, origin sync, safe workspace file I/O |
-| [**Sub-Threads, Writers & Waits**](sub-threads-writers-waits/domain.md) | Parallel sub-threads & results cards, `task_run_writers` slice teams, unattended Turbo lead/slice contract (`MAX_OPEN_SLICES=12`), thread & Linear blocker sweeps, ticket wave planner & batch spawn, `source_task_ids` cross-repo handoff, Clank checked-plan swarms (`orch_clank_slices`) |
+| [**Sub-Threads, Writers & Waits**](sub-threads-writers-waits/domain.md) | Parallel sub-threads & results cards, `task_run_writers` slice teams, machine runs (one action, one thread per machine, one card), unattended Turbo lead/slice contract (`MAX_OPEN_SLICES=12`), thread & Linear blocker sweeps, ticket wave planner & batch spawn, `source_task_ids` cross-repo handoff, Clank checked-plan swarms (`orch_clank_slices`) |
 | [**Decisions, Autonomy, Loops & Routing**](decisions-autonomy-loops-routing/domain.md) | Plan/decision resolution, `AutonomyMode` auto-resolve policy, shell/self-check repeat loops, 2-layer `work_type`->`RoutingSlot` resolver, model presets, provider-limit failover, remote `WorkerNodeManager`, node routing & pair cards |
 | [**Artifacts, Side-Chats & Summaries**](artifacts-side-chats-summaries/domain.md) | Artifact serving/preview HTML/CSP/media snapshots/stills, background activity/plan-change/catch-up summaries, review jobs, plan/research explainer triggers, term definitions, streaming side-chats & live edit tag scanning, thread proposals, Slack thread watching |
 | [**Orchestrator Store & Routes**](orchestrator-store-routes/domain.md) | SQLite CRUD over `orch_*` tables + `slack_threads`; Axum router (`orchestrator_router()`) mounting `/api/orchestrator/*`, `/api/orchestrator/{tasks,decisions,artifacts,plan-replies,side-chats,thread-proposals,slack-threads,routing-feedback}/*` |
@@ -37,12 +37,12 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
                  ▼                              ▼                              ▼
     Task Lifecycle & Sub-Threads    Decisions · Autonomy · Loops    Artifacts · Side-Chats · Summaries
     (spawn/runner/settle/merging    (work_types/fallback/nodes/     (artifacts/side_chat_common/
-     waits/subthreads/turbo)         node_routing/loop_runner)       activity_summary/plan_explainer)
+     waits/subthreads/turbo)         node_routing/loop_runner)       plan_explainer)
                  │                              │                              │
                  └──────────────────────────────▼──────────────────────────────┘
                     OrchestratorCoordinator::publish_event (bus.rs)  ◄─── ServerEvent bridge (perm/approval)
                       ├──► orch_events DB (non-ephemeral)    ├──► subthreads::on_event · plan_explainer::on_event
-                      ├──► bus_tx (256) + EventHub (/api/ws) └──► wakeup_queue (W) · activity_summary (S)
+                      ├──► bus_tx (256) + EventHub (/api/ws) └──► wakeup_queue (W)
 ```
 
 - **State Machines:**
@@ -64,7 +64,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 |---|---|---|
 | `task-lifecycle-execution` <-> `core-orchestrator-bus` | `OrchestratorCoordinator::publish_event`, `reconcile_stale_runtime_tasks` | Turn lifecycle publishes `OrchEvent`s; the dispatcher watchdog reconciles stale tasks |
 | `core-orchestrator-bus` -> `sub-threads-writers-waits` | `subthreads::on_event`, `blockers::sweep` | Events and the 30s watchdog advance waits and results cards |
-| `core-orchestrator-bus` -> `artifacts-side-chats-summaries` | `plan_explainer::on_event`, `activity_summary` | Events trigger summaries and explainers |
+| `core-orchestrator-bus` -> `artifacts-side-chats-summaries` | `plan_explainer::on_event` | Events trigger explainers |
 | `core-orchestrator-bus` -> `decisions-autonomy-loops-routing` | `fallback`, `work_types::format_work_type_index_prompt`, `nodes::effective_max_slots` | Dispatcher turns use routing, failover and worker slots |
 | `task-lifecycle-execution` -> `decisions-autonomy-loops-routing` | `work_type` -> `RoutingSlot`, `fallback::FallbackEngine`, `loop_runner::handle_turn_finished` | Spawn routes the task; the runner streams with failover and runs loop checks |
 | `task-lifecycle-execution` <-> `sub-threads-writers-waits` | `build_teams`, `blockers`, `runner::continue_task_turn`, `settle` | Writers and sub-threads run through the turn runner; blockers hold and resume it |
@@ -94,7 +94,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 Events are listed with the sub-domain that owns them:
 
-Flags on `OrchEvent`: **P** = persisted in `orch_events`, **E** = ephemeral, **W** = wakes dispatcher (`triggers_wakeup()`), **S** = triggers `activity_summary` refresh (Immediate/Milestone).
+Flags on `OrchEvent`: **P** = persisted in `orch_events`, **E** = ephemeral, **W** = wakes dispatcher (`triggers_wakeup()`).
 
 - [Core Orchestrator & Bus](core-orchestrator-bus/domain.md#events)
 - [Task Lifecycle & Execution](task-lifecycle-execution/domain.md#events)

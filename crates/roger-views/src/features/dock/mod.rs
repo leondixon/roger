@@ -2,6 +2,8 @@ mod dialogs;
 mod rows;
 mod status;
 
+pub(crate) use dialogs::flag_dialog;
+pub(crate) use rows::live_spinner;
 pub use rows::{robot_face_for_task, robot_tick};
 pub use status::readout;
 
@@ -1075,5 +1077,4 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         .children(crate::features::slack::section(ctx))
         .children(slack_open.then(|| launcher_clearance(ctx, bottom)))
         .child(pill)
-        .children(dialogs::flag_dialog(ctx))
 }
