@@ -1191,6 +1191,10 @@ pub struct WorkerCreateTerminalReq {
     pub key_files: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_timeout_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<roger_protocol::ToolInstall>,
+    #[serde(default)]
+    pub run_as_action: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1214,6 +1218,9 @@ pub enum WorkerTerminalHubMsg {
 pub enum WorkerTerminalWorkerMsg {
     Attached {
         replay_bytes: usize,
+    },
+    Action {
+        state: roger_protocol::ActionState,
     },
     Exit {
         #[serde(default, skip_serializing_if = "Option::is_none")]

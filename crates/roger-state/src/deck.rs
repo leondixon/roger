@@ -622,12 +622,14 @@ impl AppState {
             ));
         }
 
+        let others: Vec<DeckCard> = entries.iter().map(|(_, _, _, _, card)| card.clone()).collect();
         let asked_for = self
             .features
             .settings
             .terminal_cards
             .iter()
-            .filter(|card| card.origin == TerminalCardOrigin::Agent);
+            .filter(|card| card.origin == TerminalCardOrigin::Agent)
+            .filter(|card| !self.hosted_action_terminal(card, &others));
         for (at, term_card) in (0_i64..).zip(asked_for) {
             let card_id = format!("terminal_card:{}", term_card.id);
             let title = if term_card.machine_name.trim().is_empty() {

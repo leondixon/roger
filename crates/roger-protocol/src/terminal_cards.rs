@@ -130,6 +130,15 @@ pub enum TerminalCardStatus {
 
 pub const MAX_TERMINALS_PER_MACHINE: usize = 8;
 pub const MAX_TERMINAL_TITLE_CHARS: usize = 60;
+pub fn terminal_title_from(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= MAX_TERMINAL_TITLE_CHARS {
+        return line;
+    }
+    let short: String = line.chars().take(MAX_TERMINAL_TITLE_CHARS - 1).collect();
+    format!("{}…", short.trim_end())
+}
+
 pub const USER_TERMINAL_IDLE_SECS: u64 = 8 * 60 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -175,6 +184,12 @@ pub struct TerminalCard {
     pub title: Option<String>,
     #[serde(default)]
     pub origin: TerminalCardOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Box<crate::TerminalAction>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_state: Option<crate::ActionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_terminal_id: Option<String>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -191,6 +206,8 @@ pub struct TerminalCardUpdate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateTerminalCardReq {
     pub target: TerminalTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

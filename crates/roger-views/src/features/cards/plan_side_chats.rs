@@ -1495,6 +1495,7 @@ fn side_topbar(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                 selected: tab.id == chat.id,
                 leading,
                 tooltip: false,
+                max_width: 156.0,
                 action: CardsAction::ShowSideChat {
                     decision_id: chat.decision_id.clone(),
                     chat_id: Some(tab.id.clone()),
@@ -1650,16 +1651,29 @@ fn side_chat_column(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
 
 pub fn beside_side_chat(
     ctx: &RenderCtx<'_>,
-    mut card: Element,
+    card: Element,
     above_plan: usize,
     chat: &OrchPlanSideChat,
     fit: &SideChatFit,
 ) -> Element {
+    let side = side_chat_column(ctx, chat);
+    beside(ctx, card, above_plan, "plan-split-main", "Plan", side, fit)
+}
+
+pub(super) fn beside(
+    ctx: &RenderCtx<'_>,
+    mut card: Element,
+    above: usize,
+    test_id: &str,
+    label: &str,
+    mut side: Element,
+    fit: &SideChatFit,
+) -> Element {
     let stacked = fit.stacked;
-    let plan = card.children.split_off(above_plan);
+    let plan = card.children.split_off(above);
     let mut main = Element::column(Role::Region)
-        .with_test_id("plan-split-main")
-        .with_label("Plan")
+        .with_test_id(test_id)
+        .with_label(label)
         .with_style(
             LayoutStyle::column()
                 .grow(1.0)
@@ -1668,7 +1682,6 @@ pub fn beside_side_chat(
                 .clip(),
         )
         .children(plan);
-    let mut side = side_chat_column(ctx, chat);
     let (mut split, rule) = if stacked {
         main.style.height = Dim::Px(0.0);
         side.style.height = Dim::Px(0.0);
@@ -1689,8 +1702,10 @@ pub fn beside_side_chat(
     split.style.flex_grow = 1.0;
     split.style.min_height = Dim::Px(0.0);
     split.style.flex_shrink = 1.0;
-    card.child(divider(ctx.tokens))
-        .child(split.child(main).child(rule).child(side))
+    if above > 0 {
+        card = card.child(divider(ctx.tokens));
+    }
+    card.child(split.child(main).child(rule).child(side))
 }
 
 pub fn unmerged_bar(ctx: &RenderCtx<'_>, decision: &OrchDecision) -> Option<Element> {

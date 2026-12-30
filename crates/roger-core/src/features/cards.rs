@@ -1,4 +1,4 @@
-use roger_protocol::{SlackChannel, TerminalTarget};
+use roger_protocol::{AfterInstall, SlackChannel, TerminalTarget, ToolId};
 use serde::{Deserialize, Serialize};
 
 mod hold;
@@ -174,6 +174,14 @@ pub enum CardsAction {
         action: TerminalCardAction,
     },
     OpenTerminalForTarget(TerminalTarget),
+    InstallTool {
+        machine: String,
+        tool: ToolId,
+        sign_in_only: bool,
+        then: Option<AfterInstall>,
+    },
+    ShowActionTerminal(String),
+    CloseActionPanel(String),
     OpenDecisionOptionTerminal {
         decision_id: String,
         option_id: String,

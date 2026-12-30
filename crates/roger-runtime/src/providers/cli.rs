@@ -88,10 +88,10 @@ fn path_with_node_dirs(home: &Path, base: Option<OsString>) -> OsString {
 }
 
 pub(crate) fn child_path() -> OsString {
-    let base = env::var_os("PATH");
+    let base = crate::locate::augmented_path_os();
     match dirs::home_dir() {
-        Some(home) => path_with_node_dirs(&home, base),
-        None => base.unwrap_or_default(),
+        Some(home) => path_with_node_dirs(&home, Some(base)),
+        None => base,
     }
 }
 
@@ -203,12 +203,16 @@ pub fn resolve_claude_code_executable_env(settings: &AppSettings) -> Option<Path
     Some(bin)
 }
 
-pub(super) fn claude_command(bin: &Path) -> Command {
-    let mut cmd = Command::new(bin);
-    strip_integration_credentials(cmd.as_std_mut());
+pub(crate) fn use_claude_subscription(cmd: &mut std::process::Command) {
+    strip_integration_credentials(cmd);
     for var in CLAUDE_API_BILLING_ENV_VARS {
         cmd.env_remove(var);
     }
+}
+
+pub(super) fn claude_command(bin: &Path) -> Command {
+    let mut cmd = Command::new(bin);
+    use_claude_subscription(cmd.as_std_mut());
     cmd.env("PATH", child_path());
     cmd
 }
