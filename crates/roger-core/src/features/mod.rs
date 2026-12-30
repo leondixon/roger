@@ -29,8 +29,8 @@ pub use artifacts::{
 };
 pub use canvas::CanvasAction;
 pub use cards::{
-    ApprovalField, CardsAction, HoldAction, InlinePlanViewMode, McpCardAction, McpEditing,
-    PermissionTier, ResultsAction, SidePlanView, TerminalCardAction, VaultCardAction,
+    ApprovalField, CardsAction, HoldAction, InlinePlanViewMode, MachineRunAction,
+    McpCardAction, McpEditing, PermissionTier, ResultsAction, SidePlanView, TerminalCardAction, VaultCardAction,
     WorkerPairCardAction, WorkspaceRepoCardAction,
 };
 pub use chats::{ChatPane, ChatsAction, OutcomeApply};

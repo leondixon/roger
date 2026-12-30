@@ -2,6 +2,7 @@ pub mod approval;
 mod blocked;
 pub mod catch_up;
 pub mod hold;
+pub mod machine_run;
 pub mod mcp;
 pub mod reply;
 pub mod results;
@@ -45,11 +46,11 @@ use crate::permissions::is_thread_chat;
 use crate::logic::integrations::hold_request::HoldRequest;
 use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{
-    CanvasMode, CardsAction, HoldAction, InlinePlanViewMode, PermissionTier, ResultsAction,
-    SidePlanView, UiAction,
+    CanvasMode, CardsAction, HoldAction, InlinePlanViewMode, MachineRunAction, PermissionTier,
+    ResultsAction, SidePlanView, UiAction,
 };
 use roger_protocol::{
-    Attachment, OrchDecision, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
+    Attachment, MachineRunPhase, OrchDecision, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
     PermissionRequestEvent, PlanCommand, PlanReplyMessageBody, ResolveDecisionBody, TierChoice,
 };
 use serde::{Deserialize, Serialize};
@@ -106,6 +107,8 @@ pub struct CardsState {
     pub worker_pair: worker_pair::WorkerPairCards,
     #[serde(skip)]
     pub workspace_repo: workspace_repo::WorkspaceRepoCards,
+    #[serde(skip)]
+    pub machine_runs: machine_run::MachineRunCards,
     #[serde(skip)]
     pub terminal: terminal::TerminalCards,
     #[serde(skip)]
@@ -267,6 +270,9 @@ impl AppState {
             }
             CardsAction::WorkspaceRepo { card_id, action } => {
                 return self.apply_workspace_repo_card(&card_id, action)
+            }
+            CardsAction::MachineRun { task_id, action } => {
+                return self.apply_machine_run(&task_id, action)
             }
             CardsAction::Vault { card_id, action } => {
                 return self.apply_vault_card(&card_id, action)
@@ -442,6 +448,21 @@ impl AppState {
                     .into()
                 })
             }),
+            DeckCardKind::MachineRun => {
+                let run = self.task_by_id(&card.task_id)?.machine_run.as_ref()?;
+                let action = match run.phase {
+                    MachineRunPhase::Confirming => MachineRunAction::Start,
+                    MachineRunPhase::Started if self.machines_working(run) > 0 => return None,
+                    MachineRunPhase::Started => MachineRunAction::Close,
+                };
+                Some(
+                    CardsAction::MachineRun {
+                        task_id: card.task_id,
+                        action,
+                    }
+                    .into(),
+                )
+            }
             DeckCardKind::Failed => {
                 let offer = self
                     .task_by_id(&card.task_id)

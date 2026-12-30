@@ -9,6 +9,7 @@ mod deck;
 mod failed;
 pub(crate) mod head;
 mod hold;
+mod machine_run;
 mod mcp;
 mod note;
 mod paused;

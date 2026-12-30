@@ -15,6 +15,7 @@ pub mod handoff;
 pub mod home;
 pub mod linear_blockers;
 pub mod loop_runner;
+pub mod machine_runs;
 pub mod media_snapshot;
 pub mod model_changes;
 mod merge_gate;
