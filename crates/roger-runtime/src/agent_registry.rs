@@ -366,12 +366,12 @@ impl AgentRegistry {
             cmd.envs(CLAUDE_MCP_WAIT_ENV);
         }
         build_slots::forget_inherited_slot(&mut cmd);
-        if let Some(shims) = build_slots::shim_dir() {
-            cmd.env(
-                "PATH",
-                build_slots::path_with_shims(shims, env::var_os("PATH")),
-            );
-        }
+        let path = providers::cli::child_path();
+        let path = match build_slots::shim_dir() {
+            Some(shims) => build_slots::path_with_shims(shims, Some(path)),
+            None => path,
+        };
+        cmd.env("PATH", path);
         cmd
     }
 
@@ -385,20 +385,7 @@ impl AgentRegistry {
         if cfg.id == "mock" && cfg.command == "roger-mock-acp" {
             return resolve_mock_acp_binary();
         }
-        if let Some(p) = find_in_path(&cfg.command) {
-            return Some(p);
-        }
-        let mut fallbacks = Vec::new();
-        #[cfg(target_os = "macos")]
-        fallbacks.push(PathBuf::from("/opt/homebrew/bin").join(&cfg.command));
-        fallbacks.push(PathBuf::from("/usr/local/bin").join(&cfg.command));
-        fallbacks.push(PathBuf::from("/usr/bin").join(&cfg.command));
-        if let Some(home) = dirs::home_dir() {
-            fallbacks.push(home.join(".local/bin").join(&cfg.command));
-            fallbacks.push(home.join(".bun/bin").join(&cfg.command));
-            fallbacks.push(home.join(".cargo/bin").join(&cfg.command));
-        }
-        fallbacks.into_iter().find(|p| p.is_file())
+        providers::cli::find_installed(&cfg.command)
     }
 }
 

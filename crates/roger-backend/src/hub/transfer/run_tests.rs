@@ -37,6 +37,7 @@ struct FakeWorker {
     down: Arc<AtomicBool>,
     sessions: Sessions,
     os: String,
+    agents: Arc<Mutex<Option<Value>>>,
 }
 
 async fn gate(State(worker): State<FakeWorker>, request: Request, next: Next) -> Response {
@@ -66,7 +67,9 @@ async fn probe(State(worker): State<FakeWorker>) -> Json<Value> {
         "os": os,
         "arch": "aarch64",
         "commit": crate::hub::build_commit(),
-        "capabilities": { "agents": [{ "id": "claude", "available": true, "logged_in": true }] },
+        "capabilities": { "agents": worker.agents.lock().unwrap().clone().unwrap_or_else(
+            || json!([{ "id": "claude", "available": true, "logged_in": true }]),
+        ) },
         "telemetry": {},
     }))
 }
@@ -616,6 +619,35 @@ async fn a_linux_pi_passes_the_check() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unavailable_agent_is_reported_with_its_reason_and_fix() {
+    let world = pi_world(FOUR_GB_PI).await;
+    let cases = [
+        ("not_installed", "claude is not installed", "Install claude on Raspberry Pi 5."),
+        ("node_missing", "claude needs Node.js, which was not found", "Install Node.js on Raspberry Pi 5"),
+        ("failed_to_run", "claude failed to run (exec format error)", "Run `claude --version` on Raspberry Pi 5"),
+        ("signed_out", "claude is not signed in", "Run `claude auth login` on Raspberry Pi 5."),
+        ("from_a_newer_worker", "claude is unavailable", "Check claude on Raspberry Pi 5."),
+        ("", "claude is unavailable", "Update the worker on Raspberry Pi 5"),
+    ];
+    for (kind, reason, fix) in cases {
+        let mut agent = json!({ "id": "claude", "available": false, "logged_in": false });
+        if !kind.is_empty() {
+            agent["problem"] = json!({ "kind": kind, "detail": "exec format error" });
+        }
+        *world.mini.agents.lock().unwrap() = Some(json!([agent]));
+        let report = check(&world.state, MINI).await.unwrap();
+        let found = report.checks.iter().find(|c| c.name == "Agents signed in");
+        let found = found.expect("the check ran");
+        assert!(!found.ok, "{kind}: {found:?}");
+        assert!(found.detail.contains(reason), "{kind}: {found:?}");
+        assert!(
+            found.fix.as_deref().is_some_and(|f| f.starts_with(fix)),
+            "{kind}: {found:?}"
+        );
+    }
+}
+
 async fn passes(size: Size, check_name: &str) -> bool {
     let world = pi_world(size).await;
     let report = check(&world.state, MINI).await.unwrap();
@@ -685,7 +717,7 @@ async fn one_shared_agent_is_enough_and_the_rest_are_warned_about() {
             report
                 .warnings
                 .iter()
-                .any(|w| w.contains("Not signed in on Mac Mini: agy")),
+                .any(|w| w.contains("On Mac Mini: agy is unavailable")),
             passes,
             "{report:?}"
         );
