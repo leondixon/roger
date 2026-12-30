@@ -1,4 +1,4 @@
-use super::McpForm;
+use super::{FormError, McpForm};
 use crate::logic::integrations::model_presets::delete_custom_preset;
 use crate::{AppState, BackendEffect};
 use roger_core::UiCommand;
@@ -239,7 +239,7 @@ impl AppState {
         );
         if id.is_empty() || name.is_empty() || command.is_empty() {
             self.features.settings.draft.agent_error =
-                Some("ID, Name, and Command are required.".to_string());
+                Some(FormError::Invalid("ID, Name, and Command are required.".to_string()));
             return None;
         }
         self.features.settings.draft.agent_error = None;
@@ -313,7 +313,7 @@ impl AppState {
                 self.request(command)
             }
             Err(error) => {
-                self.features.settings.draft.mcp.error = Some(error);
+                self.features.settings.draft.mcp.error = Some(FormError::Invalid(error));
                 None
             }
         }
@@ -405,7 +405,9 @@ impl AppState {
         let query = self.form_text(field::MCP_CARD);
         let draft = &mut self.features.settings.draft;
         if query.is_empty() {
-            draft.card_error = Some("Enter the name of the service first.".to_string());
+            draft.card_error = Some(FormError::Invalid(
+                "Enter the name of the service first.".to_string(),
+            ));
             return None;
         }
         draft.card_error = None;
@@ -427,8 +429,9 @@ impl AppState {
             self.form_text(field::WORKER_TOKEN),
         );
         if name.is_empty() || tailscale_url.is_empty() || pairing_token.is_empty() {
-            self.features.settings.draft.pair_error =
-                Some("Name, Tailscale URL, and pairing token are required.".to_string());
+            self.features.settings.draft.pair_error = Some(FormError::Invalid(
+                "Name, Tailscale URL, and pairing token are required.".to_string(),
+            ));
             return None;
         }
         self.features.settings.draft.pair_error = None;

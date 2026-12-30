@@ -10,6 +10,7 @@ use roger_kit::{
     FieldProps, Interaction, MenuItem, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
+use roger_state::features::settings::FormError;
 use roger_state::AppState;
 
 pub(crate) struct View<'a> {
@@ -364,6 +365,15 @@ impl View<'_> {
 
     pub fn error(&self, text: &str) -> Element {
         self.banner_simple(Tone::Danger, text, None)
+    }
+
+    pub fn form_error(&self, form: &str, error: &FormError) -> Element {
+        match error {
+            FormError::Invalid(text) => {
+                self.error(text).with_test_id(format!("form-invalid-{form}"))
+            }
+            FormError::Failed(text) => self.error(text),
+        }
     }
 
     pub fn badge(&self, text: impl Into<String>, tone: Tone) -> Element {
