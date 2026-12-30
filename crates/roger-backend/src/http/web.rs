@@ -1,5 +1,5 @@
 use crate::app::ServerState;
-use super::devices::pair_device;
+use super::devices::{join_hub, pair_device};
 use axum::{
     extract::{Request, State},
     http::{header, HeaderName, HeaderValue, StatusCode},
@@ -155,6 +155,7 @@ pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/m", get(|| async { Redirect::permanent("/m/") }))
         .route("/m/pair", post(pair_device))
+        .route("/m/join", post(join_hub))
         .route("/m/", get(serve_web))
         .route("/m/{*rest}", get(serve_web))
         .layer(middleware::from_fn(web_headers))

@@ -1,4 +1,7 @@
-use roger_protocol::{SyncHubConfig, SyncState, SyncStatus, TransferState, TransferStatus};
+use roger_protocol::{
+    looks_like_pairing_code, JoinSyncHubRequest, SyncHubConfig, SyncState, SyncStatus,
+    TransferState, TransferStatus,
+};
 use roger_shell::keychain::{SecretStore, HUB_KEYCHAIN_SERVICE};
 use roger_state::client::hub::SyncApiOutcome;
 use roger_state::clock::now_ms;
@@ -309,6 +312,32 @@ impl HubManager {
                 let local_client = self.local_client.clone();
                 let sync_op_lock = Arc::clone(&self.sync_op_lock);
                 let handle = runtime.spawn(async move {
+                    let mut token = token;
+                    if let (Some(code), Some(client)) = (
+                        token.as_deref().filter(|t| looks_like_pairing_code(t)),
+                        local_client.as_ref(),
+                    ) {
+                        let request = JoinSyncHubRequest {
+                            address: address.clone(),
+                            code: code.to_string(),
+                        };
+                        match client.join_sync_hub(&request).await {
+                            Ok(joined) => token = Some(joined.token),
+                            Err(detail) => {
+                                send(HubMessage {
+                                    kind: HubEventKind::Connect,
+                                    generation,
+                                    event: HubEvent::ConnectFinished {
+                                        address,
+                                        outcome: HubProbeOutcome::Refused(detail),
+                                        saved_token: false,
+                                        at_ms: now_ms(),
+                                    },
+                                });
+                                return;
+                            }
+                        }
+                    }
                     let typed = token.clone();
                     let resolved = match resolve_token(Arc::clone(&secrets), account.clone(), token)
                         .await

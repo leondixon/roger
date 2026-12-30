@@ -256,6 +256,9 @@ pub(crate) fn device_route_allowed(method: &Method, path: &str) -> bool {
     if under(path, "/api/devices") {
         return *method == Method::GET && path == "/api/devices/me";
     }
+    if under(path, "/api/hub/devices") {
+        return false;
+    }
     if under(path, "/api/hub") {
         return *method == Method::GET;
     }
@@ -274,6 +277,10 @@ pub(crate) fn device_route_allowed(method: &Method, path: &str) -> bool {
         path,
         "/api/integrations/test" | "/api/integrations/browser/install"
     )
+}
+
+pub(crate) fn member_route_denied(path: &str) -> bool {
+    under(path, "/api/sync/hub") || under(path, "/api/hub/transfer")
 }
 
 pub(crate) fn device_needs_origin(method: &Method, path: &str) -> bool {

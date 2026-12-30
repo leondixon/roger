@@ -1,5 +1,6 @@
 mod agents;
 mod approvals;
+mod devices;
 mod general;
 mod integrations;
 mod mcp;

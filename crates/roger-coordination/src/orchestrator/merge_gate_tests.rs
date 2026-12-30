@@ -689,3 +689,131 @@ async fn a_merge_waits_for_a_worker_without_blocking_others() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn task_with_no_repo_id_uses_main_repo_checkout_on_real_worker() {
+    within_deadline(async {
+        let f = gated(RULES).await;
+        let worker_data = f.tmp.join("worker-data");
+        let worker_repo = f.tmp.join("worker-repo");
+        std::fs::create_dir_all(&worker_data).unwrap();
+        git(
+            &f.tmp,
+            &[
+                "clone",
+                "-q",
+                "--no-local",
+                &f.repo.to_string_lossy(),
+                &worker_repo.to_string_lossy(),
+            ],
+        );
+
+        let (addr, handle) = crate::worker::server::spawn_worker_server_for_test(
+            worker_data,
+            TOKEN.to_string(),
+            false,
+        )
+        .await
+        .unwrap();
+        let url = format!("http://{addr}");
+
+        let main_repo_id = f
+            .state
+            .db
+            .get_project(&f.project_id)
+            .unwrap()
+            .unwrap()
+            .main_repo()
+            .unwrap()
+            .repo_id
+            .clone();
+        assert_ne!(main_repo_id, f.project_id);
+
+        let linked = f
+            .client
+            .put(format!("{url}/worker/repos/{main_repo_id}/path"))
+            .bearer_auth(TOKEN)
+            .json(&json!({ "path": worker_repo.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(linked.status(), StatusCode::OK);
+
+        let head_sha = git(&f.repo, &["rev-parse", "HEAD"]);
+        let without_repo_id = WorkerExecReq {
+            exec_id: "exec_no_repo_id".to_string(),
+            project_id: f.project_id.clone(),
+            repo_id: None,
+            repo_slug: "lifecyclerepo".to_string(),
+            head_sha,
+            script: "true".to_string(),
+            timeout_secs: 30,
+            ..Default::default()
+        };
+        let missed = f
+            .client
+            .post(format!("{url}/worker/exec"))
+            .bearer_auth(TOKEN)
+            .json(&without_repo_id)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missed.status(), StatusCode::CONFLICT);
+        let missed_body: serde_json::Value = missed.json().await.unwrap();
+        assert_eq!(
+            missed_body["error"],
+            "This worker has no checkout of the repository"
+        );
+
+        pair(&f.state, &url);
+        run_no_project_work(&f.state);
+
+        let (task, dir) = ready(&f, "null repo_id test run").await;
+        assert!(task.repo_id.is_none());
+        std::fs::write(dir.join("probe.txt"), "from-hub\n").unwrap();
+
+        let runner = super::test_runner::TaskTestRunner::default();
+        runner
+            .start_run(
+                &f.state,
+                &task,
+                super::types::StartTaskTestRunReq {
+                    command: Some("grep -q from-hub probe.txt".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while runner.get_run(&task.id).is_some_and(|r| r.status != "exited") {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("remote test run should finish");
+        assert_eq!(runner.get_run(&task.id).unwrap().exit_code, Some(0));
+
+        handle.abort();
+        f.state.db.delete_worker_node("mini").unwrap();
+
+        let (fake_worker, fake_url) = FakeWorker::start(&f).await;
+        pair(&f.state, &fake_url);
+        let (ship_task, ship_dir) = ready(&f, "null repo_id ships").await;
+        assert!(ship_task.repo_id.is_none());
+        commit(&ship_dir, "user/src/lib.rs", PASSING);
+
+        let (status, body) = f.merge(&ship_task.id, None).await;
+        assert_eq!(status, 202, "{body}");
+
+        let merged = settled(&f, &ship_task.id).await;
+        assert!(merged.merged_at.is_some(), "{merged:?}");
+        assert_eq!(state_of(&merged), Some(MergeCheckState::Passed));
+        let execs = fake_worker.execs.lock().unwrap();
+        assert!(!execs.is_empty());
+        assert!(
+            execs.iter().all(|req| req.repo_id.as_deref() == Some(main_repo_id.as_str())),
+            "expected all WorkerExecReq to resolve main repo_id {main_repo_id}: {execs:?}"
+        );
+    })
+    .await;
+}

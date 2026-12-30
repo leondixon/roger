@@ -125,9 +125,10 @@ async fn open_route(
 async fn serve_for_member(
     State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
+    member: Option<Extension<crate::app::MemberDevice>>,
     Json(ask): Json<PhoneAppAsk>,
 ) -> Response {
-    if let Err(refused) = crate::sync::welcome(&state, &auth, &ask.caller) {
+    if let Err(refused) = crate::sync::welcome(&state, &auth, member.as_ref().map(|m| &m.0), &ask.caller) {
         return refused;
     }
     match serve_here(&state, ask.files).await {

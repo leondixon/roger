@@ -95,9 +95,10 @@ async fn ask_hub(link: &Link, ask: &StartAsk) -> Result<HubStart, SpawnTaskError
 pub(super) async fn take(
     State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
+    member: Option<Extension<crate::app::MemberDevice>>,
     Json(ask): Json<StartAsk>,
 ) -> Response {
-    if let Err(refused) = welcome(&state, &auth, &ask.caller) {
+    if let Err(refused) = welcome(&state, &auth, member.as_ref().map(|m| &m.0), &ask.caller) {
         return refused;
     }
     let work = tokio::spawn(async move {

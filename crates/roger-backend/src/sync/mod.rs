@@ -23,12 +23,12 @@ use crate::events::ServerEvent;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use catalog::CATALOG;
 use chrono::Utc;
 use link::{Link, LinkError};
-use roger_protocol::PhoneApp;
+use roger_protocol::{JoinHubRequest, JoinSyncHubRequest, PhoneApp};
 use roger_sync::{Applied, Journal};
 use serde::Deserialize;
 use serde_json::json;
@@ -441,6 +441,7 @@ pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/sync/status", get(get_status))
         .route("/api/sync/hub", put(connect).delete(disconnect))
+        .route("/api/sync/hub/join", post(join_hub))
         .merge(hub_side::router())
 }
 
@@ -492,6 +493,46 @@ async fn connect(
     get_status(State(state)).await
 }
 
+async fn join_hub(
+    State(state): State<ServerState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<JoinSyncHubRequest>,
+) -> Response {
+    if let Err(refused) = only_the_window(&auth) {
+        return refused;
+    }
+    if state.hub_identity.hub {
+        return refuse(StatusCode::CONFLICT, "This Roger is the hub.");
+    }
+    let ask = JoinHubRequest {
+        code: body.code,
+        device_name: state.hub_identity.name.clone(),
+        machine_id: state.sync.machine().to_string(),
+    };
+    let joined = match link::join(&body.address, &ask).await {
+        Ok(joined) => joined,
+        Err(e) => {
+            let status = match e {
+                link::JoinError::Address(_) => StatusCode::BAD_REQUEST,
+                link::JoinError::Unreachable => StatusCode::SERVICE_UNAVAILABLE,
+                link::JoinError::CodeRefused | link::JoinError::Other(_) => StatusCode::BAD_GATEWAY,
+            };
+            return refuse(status, e.text());
+        }
+    };
+    let link = match Link::new(&body.address, &joined.token) {
+        Ok(link) => link,
+        Err(e) => return refuse(StatusCode::BAD_REQUEST, e),
+    };
+    if let Err(e) = follow(&state, link).await {
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    match status(&state) {
+        Ok(status) => Json(json!({ "token": joined.token, "status": status })).into_response(),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 async fn follow(state: &ServerState, link: Link) -> Result<(), String> {
     turn_on(state)?;
     let _configuring = state.sync.configuring.lock().await;
@@ -521,6 +562,34 @@ pub(crate) async fn connect_to(state: &ServerState, address: &str, token: &str) 
 
 pub(crate) fn is_connected(state: &ServerState) -> bool {
     state.sync.link().is_some()
+}
+
+pub(crate) async fn forward_to_hub(
+    state: &ServerState,
+    method: reqwest::Method,
+    path: &str,
+) -> Response {
+    let Some(link) = state.sync.link() else {
+        return refuse(StatusCode::CONFLICT, "Connect this Mac to a hub first.");
+    };
+    let sent = link
+        .request(method, path)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await;
+    let Ok(response) = sent else {
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, "The hub can't be reached.");
+    };
+    let status = response.status().as_u16();
+    if matches!(status, 401 | 403) {
+        return refuse(StatusCode::BAD_GATEWAY, "The hub did not accept the token.");
+    }
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    if status == StatusCode::NO_CONTENT {
+        return status.into_response();
+    }
+    let body = response.json::<serde_json::Value>().await.unwrap_or_default();
+    (status, Json(body)).into_response()
 }
 
 impl SyncService {

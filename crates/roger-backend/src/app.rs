@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use crate::coordination::state::{ActiveStreamEntry, AppState, AuthContext};
+pub(crate) use crate::auth::MemberDevice;
 
 #[derive(Clone)]
 pub struct ServerState {

@@ -100,15 +100,18 @@ pub fn render_systemd_unit_with_path(
     path_env: &str,
 ) -> String {
     let env_line = format_environment_path(path_env);
+    // why: at boot the Tailscale address may not exist yet, so the service must keep retrying the bind.
     format!(
         "[Unit]\n\
          Description={description}\n\
          After=network-online.target\n\
+         StartLimitIntervalSec=0\n\
          \n\
          [Service]\n\
          ExecStart={exec_start}\n\
          {env_line}\n\
          Restart=on-failure\n\
+         RestartSec=5\n\
          RestartForceExitStatus=75\n\
          \n\
          [Install]\n\
@@ -352,11 +355,13 @@ mod tests {
         let expected = "[Unit]\n\
             Description=Roger worker\n\
             After=network-online.target\n\
+            StartLimitIntervalSec=0\n\
             \n\
             [Service]\n\
             ExecStart=/usr/local/bin/roger-backend worker serve --config /home/alice/.config/roger-worker/config.json\n\
             Environment=PATH=/home/alice/.local/bin:/usr/local/bin:/usr/bin:/bin\n\
             Restart=on-failure\n\
+            RestartSec=5\n\
             RestartForceExitStatus=75\n\
             \n\
             [Install]\n\
@@ -378,6 +383,8 @@ mod tests {
             "ExecStart=/usr/local/bin/roger-backend hub serve --config /home/alice/.config/roger-hub/config.json\n"
         ));
         assert!(unit.contains("Restart=on-failure\n"));
+        assert!(unit.contains("StartLimitIntervalSec=0\n\n[Service]\n"));
+        assert!(unit.contains("RestartSec=5\n"));
         assert!(unit.contains("RestartForceExitStatus=75\n"));
         assert!(unit.contains("WantedBy=default.target\n"));
     }

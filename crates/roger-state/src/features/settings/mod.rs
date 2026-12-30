@@ -34,7 +34,7 @@ use roger_core::{
     ShellAction, UiAction,
 };
 use roger_protocol::{
-    PhoneApp,
+    PairingCodeResponse, PhoneApp,
     AgentUpdateOutcome, AgentUpdatesStatusResponse, AntigravityUsageResponse, DiscoveredMcpServer,
     ExternalIntegrationsStatus, IntegrationCheck, IntegrationsModelsResponse,
     IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot, OrchRoutingFeedback,
@@ -82,6 +82,7 @@ pub struct SettingsState {
     pub worker_github_tokens: Vec<WorkerGithubTokenView>,
     pub hub: HubState,
     pub phone_app: Option<PhoneApp>,
+    pub mac_pairing: Option<PairingCodeResponse>,
     pub transfer: TransferView,
     pub draft: SettingsDraft,
     checking_update: bool,
@@ -390,6 +391,7 @@ impl AppState {
             SettingsSection::Workers => {
                 self.enqueue(WorkerCommand::List {});
                 self.enqueue(WorkerCommand::ListGithubTokens {});
+                self.load_hub_devices();
             }
             SettingsSection::Integrations => {
                 self.enqueue(SettingsCommand::ExternalStatus {});

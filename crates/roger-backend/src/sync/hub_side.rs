@@ -8,6 +8,7 @@ use super::wire::{
 };
 use super::{arrived, files, hold, link::LONG_POLL, only_the_window, refuse, requests, start};
 use crate::app::{ServerState, AuthContext};
+use crate::app::MemberDevice;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
@@ -42,11 +43,18 @@ pub fn router() -> Router<ServerState> {
 pub(crate) fn welcome(
     state: &ServerState,
     auth: &AuthContext,
+    member: Option<&MemberDevice>,
     caller: &Caller,
 ) -> Result<Arc<Journal>, Response> {
     only_the_window(auth)?;
     if !state.hub_identity.hub {
         return Err(refuse(StatusCode::CONFLICT, "That Roger is not a hub."));
+    }
+    if member.is_some_and(|member| member.machine != caller.machine) {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "This Mac's pairing belongs to another Mac. Pair it again.",
+        ));
     }
     let failed = |e: String| refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
     let journal = state.sync.journal().map_err(failed)?;
@@ -112,9 +120,10 @@ fn keeps_up(
 async fn pull(
     State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
+    member: Option<Extension<MemberDevice>>,
     Json(ask): Json<PullAsk>,
 ) -> Response {
-    let journal = match welcome(&state, &auth, &ask.caller) {
+    let journal = match welcome(&state, &auth, member.as_ref().map(|m| &m.0), &ask.caller) {
         Ok(journal) => journal,
         Err(refused) => return refused,
     };
@@ -205,9 +214,10 @@ async fn pull(
 async fn push(
     State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
+    member: Option<Extension<MemberDevice>>,
     Json(ask): Json<PushAsk>,
 ) -> Response {
-    let journal = match welcome(&state, &auth, &ask.caller) {
+    let journal = match welcome(&state, &auth, member.as_ref().map(|m| &m.0), &ask.caller) {
         Ok(journal) => journal,
         Err(refused) => return refused,
     };
@@ -272,9 +282,10 @@ async fn push(
 async fn run(
     State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
+    member: Option<Extension<MemberDevice>>,
     Json(ask): Json<RunAsk>,
 ) -> Response {
-    if let Err(refused) = welcome(&state, &auth, &ask.caller) {
+    if let Err(refused) = welcome(&state, &auth, member.as_ref().map(|m| &m.0), &ask.caller) {
         return refused;
     }
     if ask.request.from != ask.caller.machine
@@ -310,9 +321,10 @@ async fn run(
 async fn repo_updated(
     State(state): State<ServerState>,
     Extension(auth): Extension<AuthContext>,
+    member: Option<Extension<MemberDevice>>,
     Json(ask): Json<RepoUpdatedAsk>,
 ) -> Response {
-    if let Err(refused) = welcome(&state, &auth, &ask.caller) {
+    if let Err(refused) = welcome(&state, &auth, member.as_ref().map(|m| &m.0), &ask.caller) {
         return refused;
     }
     let project_id = ask.project_id.trim().to_string();

@@ -1,4 +1,4 @@
-use super::checkout_queue::resolve_task_repo_name;
+use super::checkout_queue::{resolve_task_repo, resolve_task_repo_name};
 use super::nodes::slugify_branch_hint;
 use super::types::OrchTask;
 use crate::state::AppState;
@@ -41,16 +41,19 @@ impl Job {
         timeout: Duration,
     ) -> Self {
         let project_id = task.project_id.clone().unwrap_or_default();
-        let repo_slug = state
-            .db
-            .get_project(&project_id)
-            .ok()
-            .flatten()
-            .map(|p| slugify_branch_hint(resolve_task_repo_name(&p, task.repo_id.as_deref())))
+        let project = state.db.get_project(&project_id).ok().flatten();
+        let repo_id = project
+            .as_ref()
+            .and_then(|p| resolve_task_repo(p, task.repo_id.as_deref()))
+            .map(|r| r.repo_id.clone())
+            .or_else(|| task.repo_id.clone());
+        let repo_slug = project
+            .as_ref()
+            .map(|p| slugify_branch_hint(resolve_task_repo_name(p, task.repo_id.as_deref())))
             .unwrap_or_default();
         Self {
             project_id,
-            repo_id: task.repo_id.clone(),
+            repo_id,
             repo_slug,
             preferred_node: task.node_id.clone(),
             repo_dir: repo_dir.to_path_buf(),

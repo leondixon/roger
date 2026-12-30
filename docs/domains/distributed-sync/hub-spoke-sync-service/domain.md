@@ -24,9 +24,10 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 | Event | Transport | Producer -> Consumer | Payload Summary |
 |---|---|---|---|
-| `POST /api/sync/{pull,push,run,repo-updated}`, `GET/PUT /api/sync/files/{name}` | Member HTTP -> Hub Axum | `sync/link.rs` -> `sync/hub_side.rs` (`AuthContext::UiClient` + schema fingerprint check) | `PullAsk`/`PushAsk`/`RunAsk`/`RepoUpdatedAsk` / raw attachment bytes |
+| `POST /api/sync/{pull,push,run,repo-updated}`, `GET/PUT /api/sync/files/{name}` | Member HTTP -> Hub Axum | `sync/link.rs` -> `sync/hub_side.rs` (`AuthContext::UiClient` + schema fingerprint check; a `member` device bearer must match `caller.machine`) | `PullAsk`/`PushAsk`/`RunAsk`/`RepoUpdatedAsk` / raw attachment bytes |
 | `POST /api/sync/start` | Member HTTP -> Hub Axum | `orchestrator/spawn.rs` -> `sync/start.rs` | `StartAsk { caller, id, thread }` -> `SpawnTaskOutcome`; a repeated `id` returns the first thread. Sent for new top-level threads left on Auto while the hub is reachable |
-| `PUT/DELETE /api/sync/hub`, `GET /api/sync/status`, `GET /api/hub` | UI HTTP -> Local Axum | `roger-state` (`client/hub.rs`) -> `sync/mod.rs`, `hub/mod.rs` | `{ address, token }`, `SyncStatus`, `HubIdentity` |
+| `PUT/DELETE /api/sync/hub`, `POST /api/sync/hub/join`, `GET /api/sync/status`, `GET /api/hub` | UI HTTP -> Local Axum | `roger-state` (`client/hub.rs`) -> `sync/mod.rs`, `hub/mod.rs` | `{ address, token }`, `JoinSyncHubRequest { address, code }` -> `JoinSyncHubResponse { token, status }`, `SyncStatus`, `HubIdentity` |
+| `POST /m/join` | Member backend -> Hub Axum (public, code-gated) | `sync/mod.rs` -> `http/devices.rs` | `JoinHubRequest { code, device_name, machine_id }` -> `JoinHubResponse { device_id, token }` |
 
 ### Internal & Wire Channels
 
