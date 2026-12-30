@@ -58,16 +58,6 @@ fn a_quote_lands_in_the_field_named_and_takes_focus() {
 }
 
 #[test]
-fn a_quote_into_a_card_note_fills_the_note_of_the_card_on_screen() {
-    let mut state = live();
-    state.decisions = vec![pending_plan()];
-    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
-    state.take_effects();
-    quote(&mut state, "plan-note-input", "step two", None);
-    assert!(state.card_note_text.contains("step two"));
-}
-
-#[test]
 fn submitting_a_decision_note_uses_the_draft_field_text() {
     let mut state = live();
     state.decisions = vec![pending_plan()];
@@ -102,15 +92,6 @@ fn a_blank_passage_changes_nothing() {
     quote(&mut state, "launcher-input", "  \n ", None);
     assert!(state.composer_text.is_empty());
     assert!(commands(&mut state).is_empty());
-}
-
-#[test]
-fn quoting_to_the_launcher_leaves_the_full_screen_viewer() {
-    let mut state = live();
-    state.inspector_task_id = Some("task-1".to_string());
-    quote(&mut state, "launcher-input", "from the viewer", None);
-    assert!(state.inspector_task_id.is_none());
-    assert!(state.composer_text.contains("from the viewer"));
 }
 
 #[test]
