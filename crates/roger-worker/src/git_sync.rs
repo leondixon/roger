@@ -403,22 +403,31 @@ pub async fn list_project_refs(
     })
 }
 
-async fn configure_origin_remote(bare: &Path, origin_url: &str) -> Result<(), String> {
-    if run_git_cmd(Some(bare), &["remote", "get-url", "origin"], 10)
+async fn git_config_is(bare: &Path, key: &str, value: &str) -> bool {
+    run_git_cmd(Some(bare), &["config", "--local", "--get-all", key], 10)
         .await
-        .is_ok()
-    {
-        run_git_cmd(Some(bare), &["remote", "set-url", "origin", origin_url], 10).await?;
-    } else {
-        run_git_cmd(Some(bare), &["remote", "add", "origin", origin_url], 10).await?;
+        .is_ok_and(|current| current.trim_end_matches('\n') == value)
+}
+
+// why: git rewrites the config file even for an unchanged value, which fails on a full disk and
+// would block a mirror that is otherwise ready to use.
+async fn set_git_config(bare: &Path, key: &str, value: &str) -> Result<(), String> {
+    if git_config_is(bare, key, value).await {
+        return Ok(());
     }
-    run_git_cmd(
-        Some(bare),
-        &["config", "remote.origin.fetch", ORIGIN_FETCH_REFSPEC],
-        10,
-    )
-    .await?;
+    run_git_cmd(Some(bare), &["config", key, value], 10).await?;
     Ok(())
+}
+
+async fn configure_origin_remote(bare: &Path, origin_url: &str) -> Result<(), String> {
+    if !git_config_is(bare, "remote.origin.url", origin_url).await {
+        let has_origin = run_git_cmd(Some(bare), &["remote", "get-url", "origin"], 10)
+            .await
+            .is_ok();
+        let action = if has_origin { "set-url" } else { "add" };
+        run_git_cmd(Some(bare), &["remote", action, "origin", origin_url], 10).await?;
+    }
+    set_git_config(bare, "remote.origin.fetch", ORIGIN_FETCH_REFSPEC).await
 }
 
 fn is_unreadable_ref(content: &[u8]) -> bool {
@@ -637,8 +646,7 @@ fn import_packs(from: &Path, to: &Path) -> Result<(), String> {
 // why: git does not fsync loose objects by default, so a crash soon after a small fetch or a
 // commit leaves them as empty files.
 async fn sync_loose_objects_to_disk(bare: &Path) -> Result<(), String> {
-    run_git_cmd(Some(bare), &["config", "core.fsync", "loose-object"], 10).await?;
-    Ok(())
+    set_git_config(bare, "core.fsync", "loose-object").await
 }
 
 fn classify_origin_error(error: String) -> OriginSync {
@@ -1815,6 +1823,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fetch_spec.trim(), ORIGIN_FETCH_REFSPEC);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn sync_origin_leaves_an_up_to_date_mirror_config_untouched() {
+        let root = std::env::temp_dir().join(format!("roger-gs-config-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let (origin_bare, _work, base_sha) = setup_fake_origin(&root).await;
+        let worker_data = root.join("worker");
+        let sync_req = |origin_url: String| WorkerRepoSyncReq {
+            origin_url,
+            base_branch: "main".to_string(),
+        };
+        let origin_url = origin_bare.to_string_lossy().to_string();
+        sync_origin(&worker_data, "proj1", sync_req(origin_url.clone()))
+            .await
+            .unwrap();
+
+        // why: git fails every config write while this lock exists, at the same step as a full disk.
+        let bare = repo_dir(&worker_data, "proj1").unwrap();
+        fs::write(bare.join("config.lock"), "").unwrap();
+
+        let again = sync_origin(&worker_data, "proj1", sync_req(origin_url.clone()))
+            .await
+            .unwrap();
+        assert_eq!(again.origin, OriginSync::UpToDate { sha: base_sha });
+
+        let moved = sync_origin(&worker_data, "proj1", sync_req(format!("{origin_url}/"))).await;
+        assert!(moved.unwrap_err().contains("could not lock config file"));
 
         let _ = fs::remove_dir_all(&root);
     }

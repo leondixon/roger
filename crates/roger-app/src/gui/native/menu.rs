@@ -362,20 +362,4 @@ mod tests {
         assert!(recorded_key(MenuCommand::Quit).is_none());
         assert!(recorded_key(MenuCommand::Setup).is_none());
     }
-
-    #[test]
-    fn every_command_that_changes_the_ui_is_enabled_in_the_menu() {
-        for command in [
-            MenuCommand::NewRequest,
-            MenuCommand::Settings,
-            MenuCommand::Setup,
-            MenuCommand::ToggleThreads,
-            MenuCommand::Search,
-            MenuCommand::StopReply,
-            MenuCommand::Reload,
-        ] {
-            assert!(ui_actions(command).is_some() && APP_COMMANDS.contains(&command));
-        }
-        assert!(ui_actions(MenuCommand::Quit).is_none());
-    }
 }

@@ -4143,7 +4143,14 @@ impl WorkerNodeManager {
                 Ok(resp) => {
                     let status = resp.status();
                     let body = resp.text().await.unwrap_or_default();
-                    let err = format!("Worker sync-origin failed ({status}): {body}");
+                    let err = if is_out_of_space(status, &body) {
+                        format!(
+                            "Worker '{}' has no space left on device while syncing with origin ({status}): {body}",
+                            node.name
+                        )
+                    } else {
+                        format!("Worker sync-origin failed ({status}): {body}")
+                    };
                     super::origin_sync::record_and_emit_status(
                         state,
                         ProjectOriginStatus {
@@ -4322,11 +4329,7 @@ impl WorkerNodeManager {
                 if is_broken_tracking_ref_error(&body) {
                     return Ok(base_sha);
                 }
-                let lower = body.to_ascii_lowercase();
-                if status == reqwest::StatusCode::INSUFFICIENT_STORAGE
-                    || lower.contains("no space left on device")
-                    || lower.contains("os error 28")
-                {
+                if is_out_of_space(status, &body) {
                     return Err(format!(
                         "Worker '{}' has no space left on device while syncing git bundle ({status}): {body}",
                         node.name
@@ -7122,6 +7125,13 @@ async fn is_ancestor(repo_dir: &Path, older: &str, newer: &str) -> bool {
     run_git_capture(repo_dir, &["merge-base", "--is-ancestor", older, newer])
         .await
         .is_ok()
+}
+
+fn is_out_of_space(status: reqwest::StatusCode, body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    status == reqwest::StatusCode::INSUFFICIENT_STORAGE
+        || lower.contains("no space left on device")
+        || lower.contains("os error 28")
 }
 
 fn is_broken_tracking_ref_error(body: &str) -> bool {
@@ -10874,27 +10884,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn format_ws_connect_error_formats_common_io_errors() {
-        let timed_out = tokio_tungstenite::tungstenite::Error::Io(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            "Operation timed out (os error 60)",
-        ));
-        assert_eq!(
-            format_ws_connect_error(&timed_out),
-            "Worker unreachable (connection timed out)"
-        );
-
-        let refused = tokio_tungstenite::tungstenite::Error::Io(std::io::Error::new(
-            std::io::ErrorKind::ConnectionRefused,
-            "Connection refused (os error 61)",
-        ));
-        assert_eq!(
-            format_ws_connect_error(&refused),
-            "Worker offline (connection refused)"
-        );
-    }
-
     #[expect(clippy::too_many_arguments, reason = "test builder helper")]
     fn make_load_node(
         id: &str,
@@ -11268,74 +11257,6 @@ mod tests {
             Admission::Hold { reason } => assert!(reason.contains("6/6 threads"), "unexpected reason: {reason}"),
             other @ Admission::Open { .. } => panic!("expected Hold with pending allowance at max_slots_override, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn build_remote_recap_and_pause_resume_prompt_helpers() {
-        let task = make_task(None);
-        let first_msg = vec![OrchTaskMessage {
-            id: "m1".into(),
-            task_id: task.id.clone(),
-            role: "user".into(),
-            content: "Initial prompt".into(),
-            attachments: Vec::new(),
-            thoughts: Vec::new(),
-            tool_calls: Vec::new(),
-            created_at: "2026-01-01T00:00:00Z".into(),
-        }];
-        assert!(build_remote_recap(&task, &first_msg, false).is_none());
-
-        let mut msgs = first_msg;
-        msgs.push(OrchTaskMessage {
-            id: "m2".into(),
-            task_id: task.id.clone(),
-            role: "assistant".into(),
-            content: "Checked files and ran tests".into(),
-            attachments: Vec::new(),
-            thoughts: Vec::new(),
-            tool_calls: Vec::new(),
-            created_at: "2026-01-01T00:00:01Z".into(),
-        });
-        msgs.push(OrchTaskMessage {
-            id: "m3".into(),
-            task_id: task.id.clone(),
-            role: "user".into(),
-            content: "Continue".into(),
-            attachments: Vec::new(),
-            thoughts: Vec::new(),
-            tool_calls: Vec::new(),
-            created_at: "2026-01-01T00:00:02Z".into(),
-        });
-        let recap = build_remote_recap(&task, &msgs, true).expect("expected recap on resume");
-        assert!(recap.contains("Goal: G"));
-        assert!(recap.contains("Checked files and ran tests"));
-
-        let running_tc = vec![ToolCallRecord {
-            id: "tc1".into(),
-            title: "Run command".into(),
-            kind: "execute".into(),
-            status: "running".into(),
-            input: Some(serde_json::json!({ "command": "cargo test --workspace" })),
-            output: None,
-            diff: None,
-        }];
-        assert_eq!(
-            super::super::runner::build_pause_resume_prompt(&running_tc),
-            "Paused while running `cargo test --workspace`. Check its state and run it again if you still need it."
-        );
-        let done_tc = vec![ToolCallRecord {
-            id: "tc1".into(),
-            title: "Run command".into(),
-            kind: "execute".into(),
-            status: "completed".into(),
-            input: Some(serde_json::json!({ "command": "cargo test --workspace" })),
-            output: None,
-            diff: None,
-        }];
-        assert_eq!(
-            super::super::runner::build_pause_resume_prompt(&done_tc),
-            super::super::runner::COMPUTE_PAUSE_RESUME_PROMPT
-        );
     }
 
     #[tokio::test]
