@@ -517,7 +517,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                         "items": { "type": "string" },
                         "description": "Linked source research thread IDs (or ticket IDs like R-244) whose summaries, sub-threads, and artifacts are seeded into the prompt and become readable via task_get_source."
                     },
-                    "requested_node_id": { "type": "string", "description": "Optional execution node target: 'auto', 'local', 'hub' (the always-on hub itself), or a paired worker node id ('node_...')." }
+                    "requested_node_id": { "type": "string", "description": "Optional execution node target: 'auto', 'local', 'hub' (the always-on hub itself), a paired worker node id ('node_...'), or 'every' to do one action without a repository on every machine, with one thread per machine and one card." }
                 },
                 "required": ["title"],
                 "additionalProperties": false
@@ -1417,6 +1417,10 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
         pending => arg_node.or(pending),
     };
     let requested_node_id = match requested_node_id {
+        Some(id) if roger_protocol::is_every_machine(&id) => {
+            state.workers.set_pending_launcher_node(Some(id));
+            return Err("Sub-threads can't run on every machine. Call task_spawn once with requested_node_id 'every' instead.".to_string());
+        }
         Some(id) if spawn::is_hub_node(&id) => {
             if !state.server.is_hub() {
                 return Err("A group of sub-threads can't be started on the hub from here. Start one thread on it with task_spawn, or pick another machine.".to_string());
@@ -2646,6 +2650,7 @@ async fn execute_tool(
                 requested_node_id: arg_str(&args, "requested_node_id"),
                 repo_id: None,
                 consume_pending_launcher_node: true,
+                started_from: None,
                 start: arg_bool(&args, "start").unwrap_or(true),
                 default_work_type: "bounded_feature",
             };
@@ -2657,7 +2662,15 @@ async fn execute_tool(
                         task.work_type.as_deref(),
                         &task.model,
                     );
-                    if outcome.blocked {
+                    if task.machine_run.is_some() && !outcome.started {
+                        ToolOutput::ok_json(&json!({
+                            "task": task,
+                            "started": false,
+                            "awaiting_confirmation": true,
+                            "note": "Nothing runs until the user confirms the machines on the card. Tell them that in one sentence.",
+                            "routing_display": routing_display
+                        }))
+                    } else if outcome.blocked {
                         ToolOutput::ok_json(&json!({
                             "task": task,
                             "started": false,

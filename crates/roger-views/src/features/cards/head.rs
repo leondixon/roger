@@ -7,7 +7,7 @@ use roger_core::{
 };
 use roger_kit::{button, hstack, menu, status_dot, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
-use roger_protocol::{HubWorkerView, NodeRoutingMode, OrchTask, WorkerNodeStatus};
+use roger_protocol::{is_every_machine, HubWorkerView, NodeRoutingMode, OrchTask, WorkerNodeStatus};
 use roger_state::features::settings::hub::{HubStatusTone, HUB_NODE};
 use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::provider_limits::with_standing_in_note;
@@ -268,6 +268,7 @@ pub(crate) fn node_label(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> String {
     {
         None => "Auto".to_string(),
         Some(id) if id.eq_ignore_ascii_case(LOCAL_NODE) => ctx.state.this_machine_label(),
+        Some(id) if is_every_machine(id) => "Every machine".to_string(),
         Some(HUB_NODE) => ctx
             .state
             .away_hub_label()

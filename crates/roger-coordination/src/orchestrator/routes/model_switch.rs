@@ -105,6 +105,9 @@ pub(super) async fn api_switch_task_model(
     if let Some(refusal) = super::super::blockers::refusal(&task).filter(|_| body.continue_last) {
         return err_resp(StatusCode::CONFLICT, refusal);
     }
+    if task.machine_run.is_some() && body.continue_last {
+        return err_resp(StatusCode::CONFLICT, super::super::machine_runs::TURN_REFUSAL);
+    }
     match switch(&state, task, body).await {
         Ok(response) => response,
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),

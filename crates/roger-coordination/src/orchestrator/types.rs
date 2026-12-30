@@ -375,6 +375,8 @@ pub struct OrchTask {
     pub node_name: Option<String>,
     #[serde(default)]
     pub vault_secret_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_run: Option<roger_protocol::MachineRun>,
     pub created_at: String,
     pub updated_at: String,
 }

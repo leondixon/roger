@@ -18,6 +18,7 @@ use tokio::process::Command;
 use uuid::Uuid;
 
 const PLAYWRIGHT_READY_MARKER: &str = ".chromium-ready";
+const PLAYWRIGHT_BROWSER_MISSING: &str = "Executable doesn't exist";
 const BROWSER_CAPTURE_CACHE_TTL: Duration = Duration::from_secs(60);
 
 static BROWSER_CAPTURE_AVAILABILITY_CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> =
@@ -675,6 +676,50 @@ fn find_playwright_binary(data_dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+async fn install_playwright_chromium(pw: &Path) -> Result<(), String> {
+    let mut cmd = Command::new(pw);
+    cmd.args(["install", "chromium"])
+        .env("PATH", augmented_path_os())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(300), cmd.output())
+        .await
+        .map_err(|_| "Timed out downloading Chromium for Playwright after 300s.".to_string())?
+        .map_err(|e| format!("Failed to run playwright install chromium: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(summarize_command_error("Playwright Chromium install", &out))
+    }
+}
+
+async fn run_playwright_screenshot(
+    pw: &Path,
+    url: &str,
+    dest: &Path,
+    options: &[&str],
+) -> Result<(), String> {
+    let mut cmd = Command::new(pw);
+    cmd.arg("screenshot")
+        .args(options)
+        .arg(url)
+        .arg(dest)
+        .env("PATH", augmented_path_os())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .map_err(|_| "playwright screenshot timed out after 30s".to_string())?
+        .map_err(|e| format!("failed to start playwright ({}): {e}", pw.display()))?;
+    if out.status.success() && dest.is_file() {
+        Ok(())
+    } else {
+        Err(summarize_command_error("playwright screenshot", &out))
+    }
+}
+
 struct AtomicFlagReset(Arc<AtomicBool>);
 impl Drop for AtomicFlagReset {
     fn drop(&mut self) {
@@ -685,11 +730,13 @@ impl Drop for AtomicFlagReset {
 fn summarize_command_error(label: &str, out: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let stdout = String::from_utf8_lossy(&out.stdout);
+    // why: Playwright ends its errors with a boxed hint, which would hide the error itself.
+    let is_detail = |l: &&str| !l.trim().is_empty() && !l.trim().starts_with(['╔', '║', '╚']);
     let detail = stderr
         .lines()
         .rev()
-        .find(|l| !l.trim().is_empty())
-        .or_else(|| stdout.lines().rev().find(|l| !l.trim().is_empty()))
+        .find(is_detail)
+        .or_else(|| stdout.lines().rev().find(is_detail))
         .map(str::trim)
         .unwrap_or("");
     if detail.is_empty() {
@@ -950,24 +997,7 @@ impl ExternalIntegrations {
             ));
         }
 
-        let mut browser_cmd = Command::new(&pw_bin);
-        browser_cmd
-            .args(["install", "chromium"])
-            .current_dir(&pw_dir)
-            .env("PATH", &aug_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let browser_out = tokio::time::timeout(Duration::from_secs(300), browser_cmd.output())
-            .await
-            .map_err(|_| "Timed out downloading Chromium for Playwright after 300s.".to_string())?
-            .map_err(|e| format!("Failed to run playwright install chromium: {e}"))?;
-        if !browser_out.status.success() {
-            return Err(summarize_command_error(
-                "Playwright Chromium install",
-                &browser_out,
-            ));
-        }
+        install_playwright_chromium(&pw_bin).await?;
 
         tokio::fs::write(&marker, format!("{}\n", Utc::now().to_rfc3339()))
             .await
@@ -1539,23 +1569,9 @@ impl ExternalIntegrations {
         let pw = self
             .find_playwright_binary()
             .ok_or_else(|| "Playwright is not installed".to_string())?;
-        let mut cmd = Command::new(&pw);
-        cmd.arg("screenshot")
-            .args(options)
-            .arg(url)
-            .arg(dest)
-            .env("PATH", augmented_path_os())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
-            .await
-            .map_err(|_| "playwright screenshot timed out after 30s".to_string())?
-            .map_err(|e| format!("failed to start playwright ({}): {e}", pw.display()))?;
-        if out.status.success() && dest.is_file() {
+        let Err(primary_err) = run_playwright_screenshot(&pw, url, dest, options).await else {
             return Ok(());
-        }
-        let primary_err = summarize_command_error("playwright screenshot", &out);
+        };
 
         #[cfg(target_os = "linux")]
         if let Some(chromium_path) = find_system_chromium() {
@@ -1565,6 +1581,16 @@ impl ExternalIntegrations {
             {
                 return Ok(());
             }
+        }
+
+        // why: The ready marker outlives the browser, which sits in a system cache that cleaners empty.
+        let managed = self
+            .data_dir
+            .as_deref()
+            .is_some_and(|dir| pw == managed_playwright_binary(dir));
+        if managed && primary_err.contains(PLAYWRIGHT_BROWSER_MISSING) {
+            install_playwright_chromium(&pw).await?;
+            return run_playwright_screenshot(&pw, url, dest, options).await;
         }
 
         Err(primary_err)
@@ -3034,6 +3060,60 @@ mod tests {
         assert!(err.contains("page did not load"), "{err}");
         assert_nothing_saved(&db);
         assert!(published.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(&tmp_data);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_screenshot_restores_a_managed_browser_deleted_after_install() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp_data = std::env::temp_dir().join(format!("roger-pw-gone-{}", Uuid::new_v4()));
+        let bin = managed_playwright_binary(&tmp_data);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(
+            managed_playwright_dir(&tmp_data).join(PLAYWRIGHT_READY_MARKER),
+            "ready\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+here=$(dirname "$0")
+if [ "$1" = install ]; then
+  [ -f "$here/offline" ] && { echo 'download failed' >&2; exit 1; }
+  touch "$here/chromium"
+  exit 0
+fi
+if [ ! -f "$here/chromium" ]; then
+  echo "Error: command.parse: Executable doesn't exist at /cache/chrome-headless-shell" >&2
+  echo '╔═════════════════════════════╗' >&2
+  echo '║ npx playwright install      ║' >&2
+  echo '╚═════════════════════════════╝' >&2
+  exit 1
+fi
+while [ $# -gt 1 ]; do shift; done
+echo picture > "$1"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ext = ExternalIntegrations::with_data_dir(tmp_data.clone());
+        let dest = tmp_data.join("shot.png");
+        let offline = bin.with_file_name("offline");
+
+        std::fs::write(&offline, "").unwrap();
+        let err = ext
+            .playwright_screenshot("https://example.com", &dest, &[])
+            .await
+            .unwrap_err();
+        assert!(err.contains("download failed"), "{err}");
+
+        std::fs::remove_file(&offline).unwrap();
+        ext.playwright_screenshot("https://example.com", &dest, &[])
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "picture\n");
         let _ = std::fs::remove_dir_all(&tmp_data);
     }
 
