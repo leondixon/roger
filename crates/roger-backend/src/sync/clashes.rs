@@ -257,6 +257,7 @@ fn option(id: &str, label: String, description: String, recommended: bool) -> Or
         description: Some(description).filter(|d| !d.is_empty()),
         recommended,
         terminal_command: None,
+        routing: None,
     }
 }
 

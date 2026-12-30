@@ -146,6 +146,7 @@ impl Mac {
             description: None,
             recommended: false,
             terminal_command: None,
+            routing: None,
         };
         store::create_decision(
             &self.state.db,
@@ -834,6 +835,7 @@ async fn only_a_person_picks_a_version() {
         None,
         false,
         vec![],
+        None,
         None,
         None,
     )

@@ -614,8 +614,8 @@ pub(super) fn agreed_changes(
     }))
 }
 
-/// Puts the Plan Card back when the agreed changes could not be handed to its thread.
-pub(super) fn reopen_plan(state: &AppState, decision_id: &str) -> Result<(), String> {
+/// why: a card whose outcome never reached its thread has to be answerable again.
+pub(super) fn reopen_card(state: &AppState, decision_id: &str) -> Result<(), String> {
     let Some(decision) = store::reopen_decision(&state.db, decision_id)? else {
         return Ok(());
     };
@@ -1285,6 +1285,7 @@ async fn send_agreed_changes(
         Some("revise"),
         true,
         Vec::new(),
+        None,
         None,
         None,
     )

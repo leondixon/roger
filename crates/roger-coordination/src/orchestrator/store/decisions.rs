@@ -77,6 +77,7 @@ fn sanitize_decision_options(raw: Vec<OrchDecisionOption>) -> Vec<OrchDecisionOp
                 recommended: opt.recommended,
                 terminal_command: opt_trimmed(opt.terminal_command.as_deref())
                     .map(|c| cap_text(&c, 200)),
+                routing: opt.routing,
             })
         })
         .collect()

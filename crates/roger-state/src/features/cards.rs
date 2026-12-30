@@ -886,6 +886,7 @@ impl AppState {
             attachments,
             model: build_model.as_ref().map(|choice| choice.model.clone()),
             agent_id: build_model.map(|choice| choice.agent),
+            routing: None,
         })
     }
 

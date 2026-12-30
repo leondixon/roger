@@ -463,6 +463,7 @@ async fn work_stage_follows_the_latest_plan_then_the_task_class() {
                     Vec::new(),
                     None,
                     None,
+                    None,
                 )
                 .await
                 .unwrap()

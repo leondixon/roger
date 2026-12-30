@@ -153,6 +153,7 @@ fn per_question_plan_attachments_queue_notes_validate_custom_and_merge_on_resolv
             description: None,
             recommended: true,
             terminal_command: None,
+            routing: None,
         }],
         allow_custom: true,
     }];

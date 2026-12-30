@@ -54,10 +54,7 @@ async fn continue_thread(state: &AppState, task: &OrchTask) -> Result<OrchTask, 
 
 async fn switch(state: &AppState, task: OrchTask, body: SwitchTaskModelBody) -> Result<Response, String> {
     let (agent, model, cause) = target(state, &task, &body);
-    if let Some(problem) = model_changes::limit_problem(&state.db, &agent, &model) {
-        return Ok(refuse(problem));
-    }
-    if let Some(problem) = model_changes::readiness_problem(state, &task, &agent, &model).await? {
+    if let Some(problem) = model_changes::provider_problem(state, &task, &agent, &model).await? {
         return Ok(refuse(problem));
     }
     let running = state.orchestrator.is_task_busy(&task.id).await;
@@ -89,15 +86,8 @@ pub(super) async fn api_switch_task_model(
         Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    let merging = task.status == OrchTaskStatus::Shipping
-        || task.merge_in_progress
-        || state.orchestrator.is_merge_active(&id).await;
-    if merging || task.status == OrchTaskStatus::Cancelled {
-        return refuse(ProviderProblem {
-            code: "shipping",
-            message: "The model can't be changed while a thread is shipping or after it is cancelled."
-                .to_string(),
-        });
+    if let Some(problem) = model_changes::shipping_problem(&state, &task).await {
+        return refuse(problem);
     }
     if let Err(e) = super::super::home::must_run_here(&state.db, &id) {
         return err_resp(StatusCode::CONFLICT, e);

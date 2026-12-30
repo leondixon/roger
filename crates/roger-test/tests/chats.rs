@@ -866,6 +866,7 @@ fn a_passage_on_a_plan_question_or_decision_card_quotes_into_its_floating_note()
                     description: None,
                     recommended: true,
                     terminal_command: None,
+                    routing: None,
                 },
                 OrchDecisionOption {
                     id: "o2".into(),
@@ -873,6 +874,7 @@ fn a_passage_on_a_plan_question_or_decision_card_quotes_into_its_floating_note()
                     description: None,
                     recommended: false,
                     terminal_command: None,
+                    routing: None,
                 },
             ],
             allow_custom: true,
@@ -913,6 +915,7 @@ fn a_passage_on_a_plan_question_or_decision_card_quotes_into_its_floating_note()
             description: Some("Survives closing the tab.".into()),
             recommended: true,
             terminal_command: None,
+            routing: None,
         }],
         ..Default::default()
     }];
@@ -1583,6 +1586,7 @@ fn decision_note_input_matches_flat_option_rows() {
                 description: Some("Survives closing the tab.".into()),
                 recommended: true,
                 terminal_command: None,
+                routing: None,
             },
             OrchDecisionOption {
                 id: "o2".into(),
@@ -1590,6 +1594,7 @@ fn decision_note_input_matches_flat_option_rows() {
                 description: Some("Clears when the tab closes.".into()),
                 recommended: false,
                 terminal_command: None,
+                routing: None,
             },
         ],
         ..Default::default()
@@ -1671,6 +1676,7 @@ fn decision_note_input_matches_flat_option_rows() {
                     description: Some("Flat fee added at checkout.".into()),
                     recommended: true,
                     terminal_command: None,
+                    routing: None,
                 },
                 OrchDecisionOption {
                     id: "o2".into(),
@@ -1678,6 +1684,7 @@ fn decision_note_input_matches_flat_option_rows() {
                     description: None,
                     recommended: false,
                     terminal_command: None,
+                    routing: None,
                 },
             ],
             allow_custom: true,

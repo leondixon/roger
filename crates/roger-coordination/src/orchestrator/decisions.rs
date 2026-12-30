@@ -1,19 +1,56 @@
 use super::artifacts::{append_new_attachments, build_plan_approval_artifact_context};
 use super::blockers;
 use super::bus::{infer_slot_for_task, resolve_agent_for_model_switch};
+use super::model_changes::{self, ProviderProblem};
 use super::plan_replies;
 use super::plan_side_chat;
+use super::presets::{self, ResolvedPick};
 use super::runner::{continue_task_turn, ensure_task_worktree};
 use super::settle::close_task;
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
 use super::task_lifecycle::cancel_task_impl;
 use super::types::{
-    DecisionTerminalAction, OrchDecision, OrchDecisionOption, OrchEvent, OrchTask, OrchTaskStatus,
+    DecisionTerminalAction, ModelChangeCause, OrchDecision, OrchDecisionOption, OrchEvent,
+    OrchTask, OrchTaskStatus,
 };
+use crate::db::Database;
 use crate::state::AppState;
 use crate::models::Attachment;
 use axum::http::StatusCode;
+use roger_protocol::RoutingPick;
+
+pub(super) struct ResolveRefusal {
+    pub status: StatusCode,
+    pub message: String,
+    pub code: Option<&'static str>,
+}
+
+impl From<(StatusCode, String)> for ResolveRefusal {
+    fn from((status, message): (StatusCode, String)) -> Self {
+        Self {
+            status,
+            message,
+            code: None,
+        }
+    }
+}
+
+impl From<ResolveRefusal> for (StatusCode, String) {
+    fn from(refusal: ResolveRefusal) -> Self {
+        (refusal.status, refusal.message)
+    }
+}
+
+impl From<ProviderProblem> for ResolveRefusal {
+    fn from(problem: ProviderProblem) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            message: problem.message,
+            code: Some(problem.code),
+        }
+    }
+}
 
 pub async fn auto_resolve_pending_decisions_for_task(
     state: &AppState,
@@ -59,6 +96,7 @@ pub async fn auto_resolve_pending_decisions_for_task(
             Vec::new(),
             None,
             None,
+            None,
         )
         .await?;
         resolved_ids.push(dec.id);
@@ -81,7 +119,37 @@ pub async fn resolve_decision_with_attachments(
     attachments: Vec<Attachment>,
     model: Option<&str>,
     agent_id: Option<&str>,
+    routing: Option<&RoutingPick>,
 ) -> Result<OrchDecision, (StatusCode, String)> {
+    resolve_card(
+        state,
+        decision_id,
+        answer,
+        option_id,
+        action,
+        resume,
+        attachments,
+        model,
+        agent_id,
+        routing,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
+pub(super) async fn resolve_card(
+    state: &AppState,
+    decision_id: &str,
+    answer: &str,
+    option_id: Option<&str>,
+    action: Option<&str>,
+    resume: bool,
+    attachments: Vec<Attachment>,
+    model: Option<&str>,
+    agent_id: Option<&str>,
+    routing: Option<&RoutingPick>,
+) -> Result<OrchDecision, ResolveRefusal> {
     let lock = state.orchestrator.plan_reply_lock_for(decision_id).await;
     let _guard = lock.lock().await;
     resolve_decision_locked(
@@ -94,6 +162,7 @@ pub async fn resolve_decision_with_attachments(
         attachments,
         model,
         agent_id,
+        routing,
     )
     .await
 }
@@ -111,7 +180,8 @@ pub(super) async fn resolve_decision_locked(
     mut attachments: Vec<Attachment>,
     model: Option<&str>,
     agent_id: Option<&str>,
-) -> Result<OrchDecision, (StatusCode, String)> {
+    routing: Option<&RoutingPick>,
+) -> Result<OrchDecision, ResolveRefusal> {
     let decision = store::get_decision(&state.db, decision_id)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Decision '{decision_id}' not found")))?;
@@ -119,26 +189,29 @@ pub(super) async fn resolve_decision_locked(
         return Err((
             StatusCode::CONFLICT,
             format!("Decision '{decision_id}' is already {}", decision.status),
-        ));
+        )
+            .into());
     }
     let blocked = store::get_task(&state.db, &decision.task_id)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         .and_then(|t| blockers::refusal(&t));
     if let Some(refusal) = blocked {
-        return Err((StatusCode::CONFLICT, refusal));
+        return Err((StatusCode::CONFLICT, refusal).into());
     }
 
     if decision.kind == "results" {
         return Err((
             StatusCode::CONFLICT,
             "The user picks results on the results card".to_string(),
-        ));
+        )
+            .into());
     }
     if decision.kind == super::types::VERSIONS_KIND {
         return Err((
             StatusCode::CONFLICT,
             "The user picks a version on its card".to_string(),
-        ));
+        )
+            .into());
     }
 
     let is_plan = decision.kind == "plan";
@@ -151,7 +224,8 @@ pub(super) async fn resolve_decision_locked(
                 return Err((
                     StatusCode::BAD_REQUEST,
                     format!("Invalid decision action '{other}': expected 'approve' or 'revise'"),
-                ));
+                )
+                    .into());
             }
         },
     };
@@ -172,10 +246,23 @@ pub(super) async fn resolve_decision_locked(
     } else if is_plan && !is_plan_revise {
         "Approved plan.".to_string()
     } else {
-        return Err((StatusCode::BAD_REQUEST, "answer is required".to_string()));
+        return Err((StatusCode::BAD_REQUEST, "answer is required".to_string()).into());
     };
 
     let is_node_routing = super::node_routing::is_node_routing_decision(&state.db, decision_id);
+
+    let card_task = store::get_task(&state.db, &decision.task_id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let switches_nothing = is_plan_revise
+        || is_node_routing
+        || !decision.takes_routing(card_task.as_ref().and_then(|t| t.work_key.as_deref()));
+    let picked = routing
+        .or_else(|| chosen_option_routing(&decision, option_id, &final_answer))
+        .filter(|_| !switches_nothing);
+    let switch = match (picked, &card_task) {
+        (Some(pick), Some(task)) => Some(checked_switch(state, task, pick, resume).await?),
+        _ => None,
+    };
 
     if resume && !is_node_routing {
         if let Some(t) = store::get_task(&state.db, &decision.task_id)
@@ -201,7 +288,8 @@ pub(super) async fn resolve_decision_locked(
             StatusCode::CONFLICT,
             "The thread is busy, so the agreed plan changes can't be sent yet. Try again when it stops."
                 .to_string(),
-        ));
+        )
+            .into());
     }
 
     if is_plan {
@@ -272,7 +360,10 @@ pub(super) async fn resolve_decision_locked(
         subthreads::close_open_subthreads_for_transition(state, &resolved.task_id)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        if let Some(requested_model) = model.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(requested_model) = model
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && switch.is_none())
+        {
             if let Some(ref t) = task {
                 if t.status != OrchTaskStatus::Cancelled {
                     let next_agent =
@@ -315,6 +406,14 @@ pub(super) async fn resolve_decision_locked(
                 }
             }
         }
+    }
+
+    if let (Some(switch), Some(t)) = (&switch, &task) {
+        task = Some(
+            apply_switch(state, t, switch)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?,
+        );
     }
 
     let opened_terminal = if !is_plan_revise {
@@ -392,6 +491,13 @@ pub(super) async fn resolve_decision_locked(
                         resolved.title, resolved.id, final_answer
                     )
                 };
+                let prompt = match &switch {
+                    Some(switch) => format!(
+                        "{prompt}\n\nThis thread is now running on `{}`.",
+                        switch.model
+                    ),
+                    None => prompt,
+                };
                 let prompt = match &opened_terminal {
                     Some(card) => {
                         let cmd_detail = match card.command.as_deref() {
@@ -414,13 +520,21 @@ pub(super) async fn resolve_decision_locked(
                 };
                 let sent =
                     continue_task_turn(state.clone(), t.id, prompt, attachments).await;
-                if let (Err(e), Some(_)) = (sent, &agreed) {
-                    plan_replies::reopen_plan(state, decision_id)
-                        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-                    return Err((
-                        StatusCode::CONFLICT,
-                        format!("Could not send the agreed plan changes to the thread: {e}"),
-                    ));
+                if let Err(e) = sent {
+                    let lost = if agreed.is_some() {
+                        Some("the agreed plan changes")
+                    } else {
+                        switch.is_some().then_some("your answer")
+                    };
+                    if let Some(lost) = lost {
+                        plan_replies::reopen_card(state, decision_id)
+                            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                        return Err((
+                            StatusCode::CONFLICT,
+                            format!("Could not send {lost} to the thread: {e}"),
+                        )
+                            .into());
+                    }
                 }
             }
         }
@@ -456,6 +570,147 @@ pub(super) async fn resolve_decision_locked(
     Ok(resolved)
 }
 
+
+pub fn check_replaceable(db: &Database, task_id: &str, decision_id: &str) -> Result<(), String> {
+    let card = store::get_decision(db, decision_id)?
+        .filter(|card| card.task_id == task_id)
+        .ok_or_else(|| format!("This thread has no card '{decision_id}' to replace"))?;
+    if card.kind != "decision" && card.kind != "plan" {
+        return Err(format!("A {} card can't be replaced", card.kind));
+    }
+    if card.status != "pending" {
+        return Err(format!(
+            "Card '{decision_id}' is already {}, so it can't be replaced",
+            card.status
+        ));
+    }
+    Ok(())
+}
+
+pub async fn close_replaced_card(state: &AppState, decision_id: &str) -> Result<(), String> {
+    let lock = state.orchestrator.plan_reply_lock_for(decision_id).await;
+    let _guard = lock.lock().await;
+    match store::get_decision(&state.db, decision_id)? {
+        Some(card) if card.status == "pending" => subthreads::dismiss(state, &card).await,
+        _ => Ok(()),
+    }
+}
+
+async fn checked_switch(
+    state: &AppState,
+    task: &OrchTask,
+    pick: &RoutingPick,
+    resume: bool,
+) -> Result<ResolvedPick, ResolveRefusal> {
+    let switch = presets::resolve_pick(&state.db, task, pick)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    if state.orchestrator.is_task_busy(&task.id).await {
+        return Err((
+            StatusCode::CONFLICT,
+            "The thread is busy, so its model can't be changed yet. Try again when it stops."
+                .to_string(),
+        )
+            .into());
+    }
+    if let Some(problem) = model_changes::shipping_problem(state, task).await {
+        return Err(problem.into());
+    }
+    super::home::must_run_here(&state.db, &task.id).map_err(|e| (StatusCode::CONFLICT, e))?;
+    if resume && task.machine_run.is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            super::machine_runs::TURN_REFUSAL.to_string(),
+        )
+            .into());
+    }
+    if (&switch.agent_id, &switch.model) != (&task.agent_id, &task.model) {
+        let problem = model_changes::provider_problem(state, task, &switch.agent_id, &switch.model)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if let Some(problem) = problem {
+            return Err(problem.into());
+        }
+    }
+    Ok(switch)
+}
+
+async fn apply_switch(
+    state: &AppState,
+    task: &OrchTask,
+    switch: &ResolvedPick,
+) -> Result<OrchTask, String> {
+    let slot = UpdateOrchTaskParams {
+        routing_slot: Some(Some(switch.slot)),
+        base_routing_slot: Some(Some(switch.slot)),
+        slot_escalation_reason: Some(None),
+        ..Default::default()
+    };
+    model_changes::apply_with(
+        state,
+        task,
+        &switch.agent_id,
+        &switch.model,
+        ModelChangeCause::User,
+        slot,
+    )
+    .await
+    .map(|(task, _)| task)
+}
+
+fn chosen_option_routing<'a>(
+    decision: &'a OrchDecision,
+    option_id: Option<&str>,
+    final_answer: &str,
+) -> Option<&'a RoutingPick> {
+    let option_id = option_id.map(str::trim).filter(|s| !s.is_empty());
+    let by_id = |o: &&OrchDecisionOption| Some(o.id.as_str()) == option_id;
+    if let Some(option) = decision.options.iter().find(by_id) {
+        return option.routing.as_ref();
+    }
+    let answered = decision.questions.iter().find_map(|q| {
+        q.options
+            .iter()
+            .filter(|o| answers_question(final_answer, q.prompt.trim(), o.label.trim()))
+            .find_map(|o| o.routing.as_ref())
+    });
+    if answered.is_some() {
+        return answered;
+    }
+    let mut named = decision.questions.iter().flat_map(|q| &q.options).filter(by_id);
+    if let Some(option) = named.next() {
+        return option.routing.as_ref().filter(|_| named.next().is_none());
+    }
+    let answer = final_answer.trim();
+    decision
+        .options
+        .iter()
+        .find(|o| {
+            answer.strip_prefix(o.label.trim()).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with("\n\nAdditional guidance:\n")
+            })
+        })
+        .and_then(|o| o.routing.as_ref())
+}
+
+fn answers_question(answer: &str, prompt: &str, label: &str) -> bool {
+    let auto = format!("- {prompt}: {label}");
+    if answer.lines().any(|line| line.trim() == auto) {
+        return true;
+    }
+    let settled = format!("Answer: {label}");
+    answer.match_indices(prompt).any(|(at, _)| {
+        let number = answer[..at].rsplit('\n').next().unwrap_or_default();
+        let numbered = number
+            .strip_suffix(". ")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        let Some((heading, rest)) = answer[at + prompt.len()..].split_once('\n') else {
+            return false;
+        };
+        numbered
+            && (heading.is_empty() || heading.starts_with(" [Section:"))
+            && rest.lines().next().is_some_and(|line| line.trim() == settled)
+    })
+}
 
 fn find_selected_terminal_option<'a>(
     decision: &'a OrchDecision,

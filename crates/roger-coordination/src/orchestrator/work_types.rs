@@ -14,7 +14,7 @@ use roger_protocol::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
-pub const EVOLUTION_WORK_KEY_PREFIX: &str = "work-type-evolve/";
+pub use roger_protocol::EVOLUTION_WORK_KEY_PREFIX;
 const DISMISS_COOLDOWN_HOURS: i64 = 24;
 const DEFAULT_EVOLUTION_SLUG: &str = "new_work_type";
 const INDEX_PROPOSAL_PREFIX: &str = "work_type_index_proposal:";
@@ -505,6 +505,7 @@ pub async fn maybe_propose_index_update_from_feedback(
             description: Some("Save this update to the Work Type Index.".to_string()),
             recommended: true,
             terminal_command: None,
+            routing: None,
         },
         OrchDecisionOption {
             id: "edit_index_change".to_string(),
@@ -515,6 +516,7 @@ pub async fn maybe_propose_index_update_from_feedback(
             ),
             recommended: false,
             terminal_command: None,
+            routing: None,
         },
         OrchDecisionOption {
             id: "dismiss".to_string(),
@@ -525,6 +527,7 @@ pub async fn maybe_propose_index_update_from_feedback(
             ),
             recommended: false,
             terminal_command: None,
+            routing: None,
         },
     ];
 
@@ -733,6 +736,7 @@ pub async fn maybe_spawn_evolution_thread(
         description: Some(reason.clone()),
         recommended: !has_neighbor,
         terminal_command: None,
+        routing: None,
     });
     for (idx, neighbor) in neighbors.iter().take(2).enumerate() {
         options.push(OrchDecisionOption {
@@ -745,6 +749,7 @@ pub async fn maybe_spawn_evolution_thread(
             )),
             recommended: idx == 0,
             terminal_command: None,
+            routing: None,
         });
     }
     options.push(OrchDecisionOption {
@@ -755,6 +760,7 @@ pub async fn maybe_spawn_evolution_thread(
         ),
         recommended: false,
         terminal_command: None,
+        routing: None,
     });
 
     let summary = format!(
@@ -869,6 +875,12 @@ fn resolve_selected_option(
         .iter()
         .find(|opt| opt.label.eq_ignore_ascii_case(clean_answer))
         .map(|opt| opt.id.clone())
+}
+
+pub fn is_evolution_thread(task: &OrchTask) -> bool {
+    task.work_key
+        .as_deref()
+        .is_some_and(|key| key.starts_with(EVOLUTION_WORK_KEY_PREFIX))
 }
 
 pub fn handle_evolution_decision_resolved(
