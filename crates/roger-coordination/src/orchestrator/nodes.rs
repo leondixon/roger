@@ -12653,6 +12653,24 @@ mod returning_worker_tests {
         .await;
         conn.catch_up().await;
         hub.until_idle(&id, UNSETTLED).await;
+        let project = hub
+            .state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Orchard".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        hub.state
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE orch_tasks SET project_id = ?2 WHERE id = ?1",
+                    rusqlite::params![id, project.id],
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
         store::update_task(
             &hub.state.db,
             &id,

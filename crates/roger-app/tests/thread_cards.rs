@@ -1684,7 +1684,7 @@ fn a_kept_worktree_is_a_quiet_line_until_it_goes() {
     }];
     state.apply_orch_event(
         serde_json::from_value(json!({
-            "type": "task_merge_completed",
+            "kind": "task_merge_completed",
             "task_id": "kept",
             "title": "Faster till",
             "merge": { "merged": true, "base_branch": "main", "worktree_kept": "a process is running in it" }
@@ -1699,7 +1699,13 @@ fn a_kept_worktree_is_a_quiet_line_until_it_goes() {
         &mut app,
         json!([{ "op": "assert_node", "test_id": "thread-worktree-kept", "label_contains": "Worktree kept after the merge: a process is running in it. Roger will try again." }]),
     );
-    app.state_mut().tasks[0].worktree_path = None;
+    let removed = OrchTask {
+        worktree_path: None,
+        ..app.state().history_tasks[0].clone()
+    };
+    app.state_mut()
+        .apply_orch_event(OrchEvent::TaskUpdated { task: removed });
+    assert_eq!(app.state().thread_card_task_id.as_deref(), Some("kept"));
     run(
         &mut app,
         json!([{ "op": "assert_absent", "test_id": "thread-worktree-kept" }]),
