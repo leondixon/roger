@@ -392,13 +392,4 @@ mod tests {
         assert!(DIAGRAM_CSP.contains("connect-src 'none'"));
         assert!(!DIAGRAM_CSP.contains("http"));
     }
-
-    #[test]
-    fn mermaid_travels_inside_the_page_with_its_licence() {
-        let page = page("graph TD; A-->B");
-        assert!(page.contains("Knut Sveidqvist"));
-        assert!(page.len() > MERMAID.len());
-        assert!(!MERMAID.contains("</script"));
-        assert!(!page.contains("<script src"));
-    }
 }

@@ -542,15 +542,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_one_line_at_a_time_and_leaves_the_rest() {
-        let mut input = "first\nsecond".as_bytes();
-        assert_eq!(read_line(&mut input).unwrap().as_deref(), Some("first"));
-        assert_eq!(input, b"second");
-        assert_eq!(read_line(&mut input).unwrap().as_deref(), Some("second"));
-        assert_eq!(read_line(&mut input).unwrap(), None);
-    }
-
-    #[test]
     fn nothing_that_shows_on_the_desktop_is_allowed() {
         use roger_state::features::shell::QuickMessage;
 

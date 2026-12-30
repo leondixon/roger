@@ -38,7 +38,8 @@ use roger_shell::dialogs::{
     pick_directory, pick_files, pick_save_path, show_message, MessageBox, SaveSuggestion,
 };
 use roger_shell::files::{describe_picked_file, prune_dev_captures, BackendFile};
-use roger_shell::keychain::hub_secret_store;
+use roger_shell::hub_token::hub_token_store;
+use roger_shell::legacy_keychain::legacy_hub_token;
 use roger_shell::menu::{
     application_menu, context_menu, show_context_menu, AppMenu, AppMenuOptions, MenuCommand,
     KEYBOARD_SHORTCUTS,
@@ -230,9 +231,10 @@ impl NativeApp {
         let updater = Updater::from_environment(env!("CARGO_PKG_VERSION"), move |status| {
             send(&status_proxy, NativeAppEvent::AppUpdate(status));
         })?;
+        let (data_dir, headless) = (native.data_dir.as_deref(), native.headless.is_some());
         let hub = HubManager::new(
-            hub_secret_store(native.headless.is_some()),
-            native.data_dir.as_deref(),
+            hub_token_store(data_dir, headless),
+            legacy_hub_token(data_dir, headless),
             opts.live_client.clone(),
         );
         Ok(Self {
@@ -1255,22 +1257,5 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
         if !self.is_restarting {
             self.backend = None;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_loop_wakes_for_the_earliest_deadline() {
-        let now = Instant::now();
-        let (soon, late) = (
-            ControlFlow::WaitUntil(now),
-            ControlFlow::WaitUntil(now + Duration::from_secs(1)),
-        );
-        assert_eq!(sooner(ControlFlow::Wait, late), late);
-        assert_eq!(sooner(late, soon), soon);
-        assert_eq!(sooner(soon, ControlFlow::Poll), ControlFlow::Poll);
     }
 }

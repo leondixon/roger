@@ -1,8 +1,11 @@
+mod saved_token;
+
 use roger_protocol::{
     looks_like_pairing_code, JoinSyncHubRequest, SyncHubConfig, SyncState, SyncStatus,
     TransferState, TransferStatus,
 };
-use roger_shell::keychain::{SecretStore, HUB_KEYCHAIN_SERVICE};
+use roger_shell::hub_token::HubTokenStore;
+use roger_shell::legacy_keychain::LegacyHubToken;
 use roger_state::client::hub::SyncApiOutcome;
 use roger_state::clock::now_ms;
 use roger_state::features::settings::hub::{
@@ -14,7 +17,7 @@ use roger_state::{
     probe_hub, validate_hub_address, BackendClient, HubEffect, HubEvent, HubProbeOutcome,
     HUB_PROBE_TIMEOUT,
 };
-use std::path::Path;
+use saved_token::SavedToken;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -45,8 +48,7 @@ pub(super) struct HubMessage {
 }
 
 pub(super) struct HubManager {
-    secrets: Arc<dyn SecretStore>,
-    account: String,
+    token: SavedToken,
     local_client: Option<BackendClient>,
     poll_generation: u64,
     test_generation: u64,
@@ -69,16 +71,6 @@ pub(super) struct HubManager {
     probe_timeout: Duration,
 }
 
-fn account_for_data_dir(data_dir: Option<&Path>) -> String {
-    let Some(dir) = data_dir else {
-        return "default".to_string();
-    };
-    std::fs::canonicalize(dir)
-        .unwrap_or_else(|_| dir.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
-}
-
 fn backoff_delay(base: Duration, max: Duration, consecutive_failures: u32) -> Duration {
     if consecutive_failures == 0 {
         return base;
@@ -89,13 +81,12 @@ fn backoff_delay(base: Duration, max: Duration, consecutive_failures: u32) -> Du
 
 impl HubManager {
     pub(super) fn new(
-        secrets: Arc<dyn SecretStore>,
-        data_dir: Option<&Path>,
+        store: Arc<dyn HubTokenStore>,
+        legacy: Option<Arc<dyn LegacyHubToken>>,
         local_client: Option<BackendClient>,
     ) -> Self {
         Self {
-            secrets,
-            account: account_for_data_dir(data_dir),
+            token: SavedToken::new(store, legacy),
             local_client,
             poll_generation: 0,
             test_generation: 0,
@@ -121,71 +112,31 @@ impl HubManager {
 
     #[cfg(test)]
     fn with_timing(
-        secrets: Arc<dyn SecretStore>,
-        account: impl Into<String>,
+        store: Arc<dyn HubTokenStore>,
         poll_base_interval: Duration,
         poll_max_backoff: Duration,
         probe_timeout: Duration,
     ) -> Self {
-        Self {
-            secrets,
-            account: account.into(),
-            local_client: None,
-            poll_generation: 0,
-            test_generation: 0,
-            action_task: None,
-            poll_task: None,
-            sync_config_task: None,
-            sync_poll_task: None,
-            sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
-            transfer_task: None,
-            finishing_transfer: false,
-            connected_address: None,
-            hub_visible: false,
-            backend_link: BackendLinkState::Initial,
-            pushed_successfully: false,
-            sync_unsupported: false,
-            poll_base_interval,
-            poll_max_backoff,
-            sync_visible_interval: Duration::from_secs(HUB_SYNC_VISIBLE_INTERVAL_SECS),
-            sync_background_interval: Duration::from_secs(HUB_SYNC_BACKGROUND_INTERVAL_SECS),
-            probe_timeout,
-        }
+        let mut manager = Self::new(store, None, None);
+        manager.poll_base_interval = poll_base_interval;
+        manager.poll_max_backoff = poll_max_backoff;
+        manager.probe_timeout = probe_timeout;
+        manager
     }
 
     #[cfg(test)]
     fn with_sync_timing(
-        secrets: Arc<dyn SecretStore>,
-        account: impl Into<String>,
+        store: Arc<dyn HubTokenStore>,
         local_client: Option<BackendClient>,
         sync_visible_interval: Duration,
         sync_background_interval: Duration,
         probe_timeout: Duration,
     ) -> Self {
-        Self {
-            secrets,
-            account: account.into(),
-            local_client,
-            poll_generation: 0,
-            test_generation: 0,
-            action_task: None,
-            poll_task: None,
-            sync_config_task: None,
-            sync_poll_task: None,
-            sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
-            transfer_task: None,
-            finishing_transfer: false,
-            connected_address: None,
-            hub_visible: false,
-            backend_link: BackendLinkState::Initial,
-            pushed_successfully: false,
-            sync_unsupported: false,
-            poll_base_interval: Duration::from_secs(HUB_CHECK_INTERVAL_SECS),
-            poll_max_backoff: Duration::from_secs(HUB_CHECK_MAX_BACKOFF_SECS),
-            sync_visible_interval,
-            sync_background_interval,
-            probe_timeout,
-        }
+        let mut manager = Self::new(store, None, local_client);
+        manager.sync_visible_interval = sync_visible_interval;
+        manager.sync_background_interval = sync_background_interval;
+        manager.probe_timeout = probe_timeout;
+        manager
     }
 
     pub(super) fn accept(&self, message: &HubMessage) -> bool {
@@ -207,19 +158,15 @@ impl HubManager {
     ) {
         let generation = self.poll_generation;
         if prefs.address.is_some() {
-            let secrets = Arc::clone(&self.secrets);
-            let account = self.account.clone();
+            self.token.ask_for_import();
+            let token = self.token.clone();
             let send_status = Arc::clone(&send);
             runtime.spawn(async move {
-                let read = tokio::task::spawn_blocking(move || {
-                    secrets.get(HUB_KEYCHAIN_SERVICE, &account)
-                })
-                .await;
-                let has_saved_token = matches!(read, Ok(Ok(Some(ref t))) if !t.trim().is_empty());
+                let saved = token.read().await.map(|token| token.is_some());
                 send_status(HubMessage {
                     kind: HubEventKind::TokenStatus,
                     generation,
-                    event: HubEvent::TokenStatus { has_saved_token },
+                    event: HubEvent::TokenStatus { saved },
                 });
             });
         }
@@ -255,19 +202,18 @@ impl HubManager {
                 }
                 self.test_generation += 1;
                 let generation = self.test_generation;
-                let secrets = Arc::clone(&self.secrets);
-                let account = self.account.clone();
+                let saved = self.token.clone();
                 let timeout = self.probe_timeout;
                 let handle = runtime.spawn(async move {
-                    let resolved = match resolve_token(secrets, account, token).await {
+                    let resolved = match resolve_token(&saved, token).await {
                         Ok(resolved) => resolved,
-                        Err(()) => {
+                        Err(message) => {
                             send(HubMessage {
                                 kind: HubEventKind::Test,
                                 generation,
                                 event: HubEvent::TestFinished {
                                     address,
-                                    outcome: HubProbeOutcome::KeychainError,
+                                    outcome: HubProbeOutcome::SecretStoreError(message),
                                     at_ms: now_ms(),
                                 },
                             });
@@ -306,8 +252,7 @@ impl HubManager {
                 self.pushed_successfully = false;
                 self.sync_unsupported = false;
                 let generation = self.poll_generation;
-                let secrets = Arc::clone(&self.secrets);
-                let account = self.account.clone();
+                let saved = self.token.clone();
                 let timeout = self.probe_timeout;
                 let local_client = self.local_client.clone();
                 let sync_op_lock = Arc::clone(&self.sync_op_lock);
@@ -339,17 +284,15 @@ impl HubManager {
                         }
                     }
                     let typed = token.clone();
-                    let resolved = match resolve_token(Arc::clone(&secrets), account.clone(), token)
-                        .await
-                    {
+                    let resolved = match resolve_token(&saved, token).await {
                         Ok(resolved) => resolved,
-                        Err(()) => {
+                        Err(message) => {
                             send(HubMessage {
                                 kind: HubEventKind::Connect,
                                 generation,
                                 event: HubEvent::ConnectFinished {
                                     address,
-                                    outcome: HubProbeOutcome::KeychainError,
+                                    outcome: HubProbeOutcome::SecretStoreError(message),
                                     saved_token: false,
                                     at_ms: now_ms(),
                                 },
@@ -383,26 +326,20 @@ impl HubManager {
                             return;
                         }
                         let saved_token = if let Some(new_token) = typed {
-                            let write = tokio::task::spawn_blocking(move || {
-                                secrets.set(HUB_KEYCHAIN_SERVICE, &account, &new_token)
-                            })
-                            .await;
-                            match write {
-                                Ok(Ok(())) => true,
-                                _ => {
-                                    send(HubMessage {
-                                        kind: HubEventKind::Connect,
-                                        generation,
-                                        event: HubEvent::ConnectFinished {
-                                            address,
-                                            outcome: HubProbeOutcome::KeychainError,
-                                            saved_token: false,
-                                            at_ms: now_ms(),
-                                        },
-                                    });
-                                    return;
-                                }
+                            if let Err(message) = saved.save(new_token).await {
+                                send(HubMessage {
+                                    kind: HubEventKind::Connect,
+                                    generation,
+                                    event: HubEvent::ConnectFinished {
+                                        address,
+                                        outcome: HubProbeOutcome::SecretStoreError(message),
+                                        saved_token: false,
+                                        at_ms: now_ms(),
+                                    },
+                                });
+                                return;
                             }
+                            true
                         } else {
                             resolved.is_some()
                         };
@@ -542,11 +479,10 @@ impl HubManager {
         if std::mem::replace(&mut self.finishing_transfer, true) {
             return;
         }
-        let secrets = Arc::clone(&self.secrets);
-        let account = self.account.clone();
+        let saved = self.token.clone();
         let timeout = self.probe_timeout;
         runtime.spawn(async move {
-            let event = save_transferred_hub(client, secrets, account, target, timeout).await;
+            let event = save_transferred_hub(client, saved, target, timeout).await;
             send(HubMessage {
                 kind: HubEventKind::Transfer,
                 generation: 0,
@@ -708,21 +644,13 @@ impl HubManager {
             return;
         };
         let generation = self.poll_generation;
-        let secrets = Arc::clone(&self.secrets);
-        let account = self.account.clone();
+        let saved = self.token.clone();
         let sync_op_lock = Arc::clone(&self.sync_op_lock);
         let handle = runtime.spawn(async move {
-            let token = match resolve_token(secrets, account, None).await {
+            let token = match saved.read().await {
                 Ok(token) => token,
-                Err(()) => {
-                    send(HubMessage {
-                        kind: HubEventKind::Poll,
-                        generation,
-                        event: HubEvent::HealthCheck {
-                            outcome: HubProbeOutcome::KeychainError,
-                            at_ms: now_ms(),
-                        },
-                    });
+                Err(message) => {
+                    emit_token_failure(message, generation, &send);
                     return;
                 }
             };
@@ -777,28 +705,31 @@ impl HubManager {
         } else {
             self.sync_background_interval
         };
-        let secrets = Arc::clone(&self.secrets);
-        let account = self.account.clone();
+        let saved = self.token.clone();
         let sync_op_lock = Arc::clone(&self.sync_op_lock);
         let handle = runtime.spawn(async move {
             if !immediate {
                 tokio::time::sleep(interval).await;
             }
             loop {
+                let token = match saved.read().await {
+                    Ok(token) => token,
+                    Err(message) => {
+                        emit_token_failure(message, generation, &send);
+                        tokio::time::sleep(interval).await;
+                        continue;
+                    }
+                };
                 let mut outcome = client.get_sync_status().await;
                 // why: if the local backend restarted silently and lost its in-memory token, re-send PUT once.
                 if let SyncApiOutcome::Status(ref status) = outcome {
                     if !status.on && status.state == SyncState::Off {
-                        if let Ok(token) =
-                            resolve_token(Arc::clone(&secrets), account.clone(), None).await
-                        {
-                            let _op = sync_op_lock.lock().await;
-                            let config = SyncHubConfig {
-                                address: address.clone(),
-                                token: token.unwrap_or_default(),
-                            };
-                            outcome = client.put_sync_hub(&config).await;
-                        }
+                        let _op = sync_op_lock.lock().await;
+                        let config = SyncHubConfig {
+                            address: address.clone(),
+                            token: token.unwrap_or_default(),
+                        };
+                        outcome = client.put_sync_hub(&config).await;
                     }
                 }
                 let stop = matches!(
@@ -836,8 +767,7 @@ impl HubManager {
     ) {
         self.stop_polling();
         let generation = self.poll_generation;
-        let secrets = Arc::clone(&self.secrets);
-        let account = self.account.clone();
+        let saved = self.token.clone();
         let base = self.poll_base_interval;
         let max = self.poll_max_backoff;
         let timeout = self.probe_timeout;
@@ -847,10 +777,9 @@ impl HubManager {
                 tokio::time::sleep(base).await;
             }
             loop {
-                let outcome = match resolve_token(Arc::clone(&secrets), account.clone(), None).await
-                {
+                let outcome = match saved.read().await {
                     Ok(token) => probe_hub(&address, token.as_deref(), timeout).await,
-                    Err(()) => HubProbeOutcome::KeychainError,
+                    Err(message) => HubProbeOutcome::SecretStoreError(message),
                 };
                 if matches!(outcome, HubProbeOutcome::Connected(_)) {
                     consecutive_failures = 0;
@@ -879,15 +808,10 @@ impl HubManager {
     }
 
     fn delete_saved_token(&self, runtime: &Runtime) {
-        let secrets = Arc::clone(&self.secrets);
-        let account = self.account.clone();
+        let saved = self.token.clone();
         runtime.spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                secrets.delete(HUB_KEYCHAIN_SERVICE, &account)
-            })
-            .await;
-            if let Ok(Err(error)) = result {
-                tracing::warn!(%error, "could not remove hub token from Keychain");
+            if let Err(error) = saved.clear().await {
+                tracing::warn!(%error, "could not remove the saved hub token");
             }
         });
     }
@@ -928,8 +852,7 @@ async fn start_transfer(client: &BackendClient, node_id: &str) -> Result<Transfe
 
 async fn save_transferred_hub(
     client: BackendClient,
-    secrets: Arc<dyn SecretStore>,
-    account: String,
+    saved: SavedToken,
     target: String,
     timeout: Duration,
 ) -> HubEvent {
@@ -942,14 +865,8 @@ async fn save_transferred_hub(
         Ok(address) => address,
         Err(message) => return HubEvent::TransferSaveFailed { message },
     };
-    let token = config.token.clone();
-    let write =
-        tokio::task::spawn_blocking(move || secrets.set(HUB_KEYCHAIN_SERVICE, &account, &token))
-            .await;
-    if !matches!(write, Ok(Ok(()))) {
-        return HubEvent::TransferSaveFailed {
-            message: "Couldn't access Keychain".to_string(),
-        };
+    if let Err(message) = saved.save(config.token.clone()).await {
+        return HubEvent::TransferSaveFailed { message };
     }
     // why: the connection is saved even if the new hub is slow to answer; polling catches up.
     let info = match probe_hub(&address, Some(&config.token), timeout).await {
@@ -989,31 +906,41 @@ fn emit_sync_outcome(
     });
 }
 
+fn emit_token_failure(
+    message: String,
+    generation: u64,
+    send: &Arc<dyn Fn(HubMessage) + Send + Sync>,
+) {
+    send(HubMessage {
+        kind: HubEventKind::Poll,
+        generation,
+        event: HubEvent::HealthCheck {
+            outcome: HubProbeOutcome::SecretStoreError(message),
+            at_ms: now_ms(),
+        },
+    });
+}
+
 async fn resolve_token(
-    secrets: Arc<dyn SecretStore>,
-    account: String,
+    saved: &SavedToken,
     typed: Option<String>,
-) -> Result<Option<String>, ()> {
-    if typed.is_some() {
-        return Ok(typed);
-    }
-    let result =
-        tokio::task::spawn_blocking(move || secrets.get(HUB_KEYCHAIN_SERVICE, &account)).await;
-    match result {
-        Ok(Ok(token)) => Ok(token.filter(|t| !t.trim().is_empty())),
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "could not read hub token from Keychain");
-            Err(())
-        }
-        Err(_) => Err(()),
+) -> Result<Option<String>, String> {
+    match typed {
+        Some(token) => Ok(Some(token)),
+        None => saved.read().await,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use roger_shell::keychain::MemorySecretStore;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use roger_shell::hub_token::{hub_token_store, MemoryHubTokenStore};
+    use roger_shell::legacy_keychain::LegacyKeychainError;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc::Receiver;
+    use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -1038,9 +965,9 @@ mod tests {
                     let current = mode.lock().unwrap().clone();
                     let response = match current.as_str() {
                         "ok" => {
-                            if req.contains("authorization: Bearer good-token")
-                                || req.contains("Authorization: Bearer good-token")
-                            {
+                            if ["good-token", "rgd_device-token"].iter().any(|token| {
+                                req.contains(&format!("authorization: Bearer {token}"))
+                            }) {
                                 concat!(
                                     "HTTP/1.1 200 OK\r\n",
                                     "Content-Type: application/json\r\n",
@@ -1072,16 +999,17 @@ mod tests {
     }
 
     #[test]
-    fn connect_saves_token_polls_with_backoff_and_disconnect_stops_polling() {
+    fn connect_replaces_the_token_file_polls_with_backoff_and_disconnect_removes_it() {
         let rt = Runtime::new().unwrap();
         let mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
         let hits = Arc::new(AtomicUsize::new(0));
         let url = rt.block_on(spawn_mock_hub(Arc::clone(&mode), Arc::clone(&hits)));
 
-        let store = Arc::new(MemorySecretStore::default());
+        let dir = tempfile::tempdir().unwrap();
+        write_token_file(dir.path(), b"old-token", 0o644);
+        let store = hub_token_store(Some(dir.path()), false);
         let mut manager = HubManager::with_timing(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
-            "test-acct",
+            Arc::clone(&store),
             Duration::from_millis(50),
             Duration::from_millis(200),
             Duration::from_millis(150),
@@ -1110,10 +1038,7 @@ mod tests {
                 ..
             } if info.name == "Mac Mini"
         ));
-        assert_eq!(
-            store.get(HUB_KEYCHAIN_SERVICE, "test-acct").unwrap().as_deref(),
-            Some("good-token")
-        );
+        assert_saved(dir.path(), "good-token");
 
         manager.start_polling(&rt, url.clone(), false, Arc::clone(&send));
         let poll1 = rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1141,10 +1066,7 @@ mod tests {
         let after_disconnect = hits.load(Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(180));
         assert_eq!(hits.load(Ordering::SeqCst), after_disconnect);
-        assert_eq!(
-            store.get(HUB_KEYCHAIN_SERVICE, "test-acct").unwrap(),
-            None
-        );
+        assert!(!token_file(dir.path()).exists());
     }
 
     #[test]
@@ -1154,10 +1076,9 @@ mod tests {
         let hits = Arc::new(AtomicUsize::new(0));
         let url = rt.block_on(spawn_mock_hub(Arc::clone(&mode), Arc::clone(&hits)));
 
-        let store = Arc::new(MemorySecretStore::default());
+        let store = Arc::new(MemoryHubTokenStore::default());
         let mut manager = HubManager::with_timing(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
-            "test-acct",
+            Arc::clone(&store) as Arc<dyn HubTokenStore>,
             Duration::from_secs(30),
             Duration::from_secs(300),
             Duration::from_millis(120),
@@ -1195,7 +1116,7 @@ mod tests {
                 other => panic!("unexpected: {other:?}"),
             }
         }
-        assert_eq!(store.get(HUB_KEYCHAIN_SERVICE, "test-acct").unwrap(), None);
+        assert_eq!(store.get().unwrap(), None);
     }
 
     async fn read_http_request(stream: &mut tokio::net::TcpStream) -> String {
@@ -1250,7 +1171,12 @@ mod tests {
                     let req = read_http_request(&mut stream).await;
                     requests.lock().unwrap().push(req.clone());
                     let current = mode.lock().unwrap().clone();
-                    let (status, body) = if current == "404" {
+                    let (status, body) = if req.starts_with("POST /api/sync/hub/join ") {
+                        (
+                            "200 OK",
+                            r#"{"token":"rgd_device-token","status":{"on":false,"hub_name":null,"state":"off","detail":null,"waiting":0,"last_synced_at":null,"clashes":0,"machines":[]}}"#,
+                        )
+                    } else if current == "404" {
                         ("404 Not Found", "")
                     } else if !(req.contains("authorization: Bearer local-secret")
                         || req.contains("Authorization: Bearer local-secret"))
@@ -1306,11 +1232,10 @@ mod tests {
             Arc::clone(&local_reqs),
         ));
 
-        let store = Arc::new(MemorySecretStore::default());
+        let store = Arc::new(MemoryHubTokenStore::default());
         let client = BackendClient::new(local_url, Some("local-secret".into()));
         let mut manager = HubManager::with_sync_timing(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
-            "test-acct",
+            Arc::clone(&store) as Arc<dyn HubTokenStore>,
             Some(client),
             Duration::from_millis(40),
             Duration::from_secs(60),
@@ -1391,14 +1316,11 @@ mod tests {
             Arc::clone(&local_reqs),
         ));
 
-        let store = Arc::new(MemorySecretStore::default());
-        store
-            .set(HUB_KEYCHAIN_SERVICE, "test-acct", "saved-hub-token")
-            .unwrap();
+        let store = Arc::new(MemoryHubTokenStore::default());
+        store.set("saved-hub-token").unwrap();
         let client = BackendClient::new(local_url, Some("local-secret".into()));
         let mut manager = HubManager::with_sync_timing(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
-            "test-acct",
+            Arc::clone(&store) as Arc<dyn HubTokenStore>,
             Some(client),
             Duration::from_millis(40),
             Duration::from_secs(60),
@@ -1467,11 +1389,10 @@ mod tests {
             Arc::clone(&local_reqs),
         ));
 
-        let store = Arc::new(MemorySecretStore::default());
+        let store = Arc::new(MemoryHubTokenStore::default());
         let client = BackendClient::new(local_url, Some("local-secret".into()));
         let mut manager = HubManager::with_sync_timing(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
-            "test-acct",
+            Arc::clone(&store) as Arc<dyn HubTokenStore>,
             Some(client),
             Duration::from_millis(30),
             Duration::from_millis(30),
@@ -1503,8 +1424,7 @@ mod tests {
         let non_loopback =
             BackendClient::new("http://100.64.1.2:47821", Some("local-secret".into()));
         let mut manager2 = HubManager::with_sync_timing(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
-            "test-acct-2",
+            Arc::new(MemoryHubTokenStore::default()),
             Some(non_loopback),
             Duration::from_millis(30),
             Duration::from_millis(30),
@@ -1543,11 +1463,10 @@ mod tests {
             Arc::clone(&local_reqs),
         ));
 
-        let store = Arc::new(MemorySecretStore::default());
+        let store = Arc::new(MemoryHubTokenStore::default());
         let client = BackendClient::new(local_url, Some("local-secret".into()));
         let mut manager = HubManager::with_sync_timing(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
-            "test-acct",
+            Arc::clone(&store) as Arc<dyn HubTokenStore>,
             Some(client),
             Duration::from_secs(5),
             Duration::from_secs(60),
@@ -1622,11 +1541,10 @@ mod tests {
             Arc::clone(&local_reqs),
         ));
 
-        let store = Arc::new(MemorySecretStore::default());
+        let store = Arc::new(MemoryHubTokenStore::default());
         let client = BackendClient::new(local_url, Some("local-secret".into()));
         let mut manager = HubManager::with_sync_timing(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
-            "test-acct",
+            Arc::clone(&store) as Arc<dyn HubTokenStore>,
             Some(client),
             Duration::from_millis(30),
             Duration::from_millis(30),
@@ -1697,11 +1615,10 @@ mod tests {
             Arc::clone(&local_reqs),
         ));
 
-        let store = Arc::new(MemorySecretStore::default());
+        let store = Arc::new(MemoryHubTokenStore::default());
         let client = BackendClient::new(local_url, Some("local-secret".into()));
         let mut manager = HubManager::with_sync_timing(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
-            "test-acct",
+            Arc::clone(&store) as Arc<dyn HubTokenStore>,
             Some(client),
             Duration::from_secs(5),
             Duration::from_secs(60),
@@ -1749,11 +1666,10 @@ mod tests {
             Arc::clone(&local_reqs),
         ));
 
-        let store = Arc::new(MemorySecretStore::default());
+        let store = Arc::new(MemoryHubTokenStore::default());
         let client = BackendClient::new(local_url, Some("local-secret".into()));
         let mut manager = HubManager::with_sync_timing(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
-            "test-acct",
+            Arc::clone(&store) as Arc<dyn HubTokenStore>,
             Some(client),
             Duration::from_millis(30),
             Duration::from_millis(30),
@@ -1786,7 +1702,7 @@ mod tests {
             msg.event
         );
         manager.after_event(&rt, &msg.event, Arc::clone(&send));
-        assert_eq!(store.get(HUB_KEYCHAIN_SERVICE, "test-acct").unwrap(), None);
+        assert_eq!(store.get().unwrap(), None);
 
         std::thread::sleep(Duration::from_millis(120));
         let reqs = local_reqs.lock().unwrap();
@@ -1855,7 +1771,7 @@ mod tests {
     }
 
     #[test]
-    fn a_transfer_finished_while_closed_is_saved_to_keychain_pushed_and_acknowledged() {
+    fn a_transfer_finished_while_closed_is_saved_to_the_file_pushed_and_acknowledged() {
         let rt = Runtime::new().unwrap();
         let hub_mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
         let hub_url = rt.block_on(spawn_mock_hub(hub_mode, Arc::new(AtomicUsize::new(0))));
@@ -1864,10 +1780,11 @@ mod tests {
             hub_url.clone(),
             Arc::clone(&requests),
         ));
-        let store = Arc::new(MemorySecretStore::default());
+        let dir = tempfile::tempdir().unwrap();
+        let store = hub_token_store(Some(dir.path()), false);
+        store.set("token-of-the-old-hub").unwrap();
         let mut manager = HubManager::with_sync_timing(
-            Arc::clone(&store) as Arc<dyn SecretStore>,
-            "test-acct",
+            Arc::clone(&store),
             Some(BackendClient::new(local_url, Some("local-secret".into()))),
             Duration::from_secs(5),
             Duration::from_secs(60),
@@ -1896,10 +1813,7 @@ mod tests {
             adopted.event,
             HubEvent::TransferAdopted { ref address, info: Some(_), .. } if *address == hub_url
         ));
-        assert_eq!(
-            store.get(HUB_KEYCHAIN_SERVICE, "test-acct").unwrap().as_deref(),
-            Some("good-token")
-        );
+        assert_saved(dir.path(), "good-token");
         manager.after_event(&rt, &adopted.event, Arc::clone(&send));
         assert!(matches!(next().event, HubEvent::SyncStatusUpdated { .. }));
 
@@ -1929,5 +1843,386 @@ mod tests {
         assert!(seen
             .iter()
             .any(|r| r.starts_with("PUT /api/sync/hub ") && r.contains("good-token")));
+    }
+
+    const IMPORT_FAILED: &str = "Roger couldn't move the hub token out of the Keychain";
+
+    #[derive(Default)]
+    struct FakeKeychain {
+        item: Mutex<Option<String>>,
+        read_status: Option<i32>,
+        delete_fails: AtomicBool,
+        reads: AtomicUsize,
+    }
+
+    impl FakeKeychain {
+        fn holding(token: &str) -> Arc<Self> {
+            Arc::new(Self {
+                item: Mutex::new(Some(token.to_string())),
+                ..Self::default()
+            })
+        }
+
+        fn item(&self) -> Option<String> {
+            self.item.lock().unwrap().clone()
+        }
+    }
+
+    impl LegacyHubToken for FakeKeychain {
+        fn read(&self) -> Result<Option<String>, LegacyKeychainError> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            match self.read_status {
+                Some(status) => Err(LegacyKeychainError(status)),
+                None => Ok(self.item()),
+            }
+        }
+
+        fn delete(&self) -> Result<(), LegacyKeychainError> {
+            if self.delete_fails.load(Ordering::SeqCst) {
+                return Err(LegacyKeychainError(-128));
+            }
+            let mut item = self.item.lock().map_err(|_| LegacyKeychainError(-1))?;
+            *item = None;
+            Ok(())
+        }
+    }
+
+    fn token_file(dir: &Path) -> PathBuf {
+        dir.join("hub_token")
+    }
+
+    fn write_token_file(dir: &Path, bytes: &[u8], mode: u32) {
+        std::fs::write(token_file(dir), bytes).unwrap();
+        std::fs::set_permissions(token_file(dir), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn assert_saved(dir: &Path, token: &str) {
+        assert_eq!(std::fs::read_to_string(token_file(dir)).unwrap(), token);
+        let mode = std::fs::metadata(token_file(dir)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    struct Window {
+        manager: HubManager,
+        send: Arc<dyn Fn(HubMessage) + Send + Sync>,
+        messages: Receiver<HubMessage>,
+    }
+
+    impl Window {
+        fn open(
+            dir: &Path,
+            keychain: Option<&Arc<FakeKeychain>>,
+            local_client: Option<BackendClient>,
+        ) -> Self {
+            let mut manager = HubManager::new(
+                hub_token_store(Some(dir), false),
+                keychain.map(|keychain| Arc::clone(keychain) as Arc<dyn LegacyHubToken>),
+                local_client,
+            );
+            manager.sync_visible_interval = Duration::from_millis(30);
+            manager.sync_background_interval = Duration::from_millis(30);
+            manager.probe_timeout = Duration::from_secs(1);
+            let (tx, messages) = std::sync::mpsc::channel::<HubMessage>();
+            let send: Arc<dyn Fn(HubMessage) + Send + Sync> = Arc::new(move |message| {
+                let _ = tx.send(message);
+            });
+            Self {
+                manager,
+                send,
+                messages,
+            }
+        }
+
+        fn start(&mut self, rt: &Runtime, address: &str, connected: bool) {
+            let prefs = HubPrefs {
+                address: Some(address.to_string()),
+                connected,
+                hub_name: Some("Mac Mini".into()),
+                last_seen_ms: None,
+                dismissed_transfer: None,
+            };
+            self.manager
+                .start_from_prefs(rt, &prefs, Arc::clone(&self.send));
+        }
+
+        fn handle(&mut self, rt: &Runtime, effect: HubEffect) {
+            self.manager.handle(rt, effect, Arc::clone(&self.send));
+        }
+
+        fn wait_for(&self, wanted: impl Fn(&HubEvent) -> bool) -> HubEvent {
+            loop {
+                let message = self.messages.recv_timeout(Duration::from_secs(5)).unwrap();
+                if self.manager.accept(&message) && wanted(&message.event) {
+                    return message.event;
+                }
+            }
+        }
+
+        fn token_status(&self) -> Result<bool, String> {
+            loop {
+                let event = self.wait_for(|event| matches!(event, HubEvent::TokenStatus { .. }));
+                if let HubEvent::TokenStatus { saved } = event {
+                    break saved;
+                }
+            }
+        }
+
+        fn connect(&mut self, rt: &Runtime, address: &str, token: Option<&str>) -> HubProbeOutcome {
+            self.handle(
+                rt,
+                HubEffect::Connect {
+                    address: address.to_string(),
+                    token: token.map(str::to_string),
+                },
+            );
+            match self.wait_for(|event| matches!(event, HubEvent::ConnectFinished { .. })) {
+                HubEvent::ConnectFinished { outcome, .. } => outcome,
+                other => panic!("unexpected: {other:?}"),
+            }
+        }
+    }
+
+    struct Backends {
+        rt: Runtime,
+        hub: String,
+        hub_hits: Arc<AtomicUsize>,
+        local: String,
+        local_requests: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Backends {
+        fn start() -> Self {
+            let rt = Runtime::new().unwrap();
+            let hub_hits = Arc::new(AtomicUsize::new(0));
+            let hub = rt.block_on(spawn_mock_hub(
+                Arc::new(Mutex::new("ok".to_string())),
+                Arc::clone(&hub_hits),
+            ));
+            let local_requests = Arc::new(Mutex::new(Vec::new()));
+            let local = rt.block_on(spawn_mock_local_sync(
+                Arc::new(Mutex::new("off".to_string())),
+                Arc::clone(&local_requests),
+            ));
+            Self {
+                rt,
+                hub,
+                hub_hits,
+                local,
+                local_requests,
+            }
+        }
+
+        fn client(&self) -> Option<BackendClient> {
+            Some(BackendClient::new(
+                self.local.clone(),
+                Some("local-secret".into()),
+            ))
+        }
+
+        fn pushes(&self) -> Vec<String> {
+            self.local_requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|request| request.starts_with("PUT /api/sync/hub "))
+                .cloned()
+                .collect()
+        }
+
+        fn wait_for_push(&self, token: &str) {
+            let wanted = format!(r#""token":"{token}""#);
+            for _ in 0..200 {
+                if self.pushes().iter().any(|push| push.contains(&wanted)) {
+                    assert!(self.pushes().iter().all(|push| push.contains(&wanted)));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the token was never sent to the local backend");
+        }
+    }
+
+    #[test]
+    fn pairing_saves_the_device_token_in_a_private_file_and_a_restart_reconnects_with_it() {
+        let backends = Backends::start();
+        let dir = tempfile::tempdir().unwrap();
+
+        let mut window = Window::open(dir.path(), None, backends.client());
+        let outcome = window.connect(&backends.rt, &backends.hub, Some("ABCD-EFGH"));
+        assert!(matches!(outcome, HubProbeOutcome::Connected(_)), "{outcome:?}");
+        assert_saved(dir.path(), "rgd_device-token");
+        drop(window);
+
+        let mut restarted = Window::open(dir.path(), None, None);
+        restarted.start(&backends.rt, &backends.hub, true);
+        let health = restarted.wait_for(|event| matches!(event, HubEvent::HealthCheck { .. }));
+        assert!(
+            matches!(
+                health,
+                HubEvent::HealthCheck {
+                    outcome: HubProbeOutcome::Connected(_),
+                    ..
+                }
+            ),
+            "{health:?}"
+        );
+    }
+
+    #[test]
+    fn start_moves_the_old_keychain_item_into_the_file_before_anything_uses_it() {
+        let backends = Backends::start();
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = FakeKeychain::holding("good-token");
+
+        let mut window = Window::open(dir.path(), Some(&keychain), backends.client());
+        window.start(&backends.rt, &backends.hub, true);
+        assert_eq!(window.token_status(), Ok(true));
+        backends.wait_for_push("good-token");
+        assert_saved(dir.path(), "good-token");
+        assert_eq!(keychain.item(), None);
+        assert_eq!(keychain.reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_refused_import_says_so_and_a_pasted_token_recovers_without_the_keychain() {
+        let backends = Backends::start();
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = Arc::new(FakeKeychain {
+            item: Mutex::new(Some("old-token".to_string())),
+            read_status: Some(-128),
+            ..FakeKeychain::default()
+        });
+
+        let mut window = Window::open(dir.path(), Some(&keychain), backends.client());
+        window.start(&backends.rt, &backends.hub, true);
+        let message = window.token_status().unwrap_err();
+        assert!(message.starts_with(IMPORT_FAILED), "{message}");
+        assert!(message.ends_with("Paste the hub token or pair again."), "{message}");
+        window
+            .manager
+            .on_backend_reconnected(&backends.rt, Arc::clone(&window.send));
+        window.wait_for(|event| {
+            matches!(
+                event,
+                HubEvent::HealthCheck {
+                    outcome: HubProbeOutcome::SecretStoreError(error),
+                    ..
+                } if *error == message
+            )
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(backends.hub_hits.load(Ordering::SeqCst), 0);
+        assert!(backends.local_requests.lock().unwrap().is_empty());
+        assert_eq!(keychain.reads.load(Ordering::SeqCst), 1);
+        assert!(!token_file(dir.path()).exists());
+
+        let outcome = window.connect(&backends.rt, &backends.hub, Some("good-token"));
+        assert!(matches!(outcome, HubProbeOutcome::Connected(_)), "{outcome:?}");
+        assert_saved(dir.path(), "good-token");
+        backends.wait_for_push("good-token");
+        assert_eq!(keychain.reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_import_stopped_before_the_delete_finishes_on_the_next_start() {
+        let backends = Backends::start();
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = FakeKeychain::holding("good-token");
+        keychain.delete_fails.store(true, Ordering::SeqCst);
+
+        let mut window = Window::open(dir.path(), Some(&keychain), backends.client());
+        window.start(&backends.rt, &backends.hub, true);
+        assert_eq!(window.token_status(), Ok(true));
+        assert_saved(dir.path(), "good-token");
+        assert_eq!(keychain.item().as_deref(), Some("good-token"));
+        drop(window);
+
+        keychain.delete_fails.store(false, Ordering::SeqCst);
+        let mut restarted = Window::open(dir.path(), Some(&keychain), backends.client());
+        restarted.start(&backends.rt, &backends.hub, true);
+        assert_eq!(restarted.token_status(), Ok(true));
+        assert_eq!(keychain.item(), None);
+        assert_saved(dir.path(), "good-token");
+        assert_eq!(keychain.reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn clearing_the_token_removes_the_old_keychain_item_so_a_restart_stays_cleared() {
+        let backends = Backends::start();
+        for effect in [HubEffect::ClearToken, HubEffect::Disconnect] {
+            let dir = tempfile::tempdir().unwrap();
+            let keychain = FakeKeychain::holding("old-token");
+            let mut window = Window::open(dir.path(), Some(&keychain), None);
+            let outcome = window.connect(&backends.rt, &backends.hub, Some("good-token"));
+            assert!(matches!(outcome, HubProbeOutcome::Connected(_)), "{outcome:?}");
+
+            window.handle(&backends.rt, effect);
+            for _ in 0..200 {
+                if keychain.item().is_none() && !token_file(dir.path()).exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(keychain.item(), None);
+            assert!(!token_file(dir.path()).exists());
+            drop(window);
+
+            let mut restarted = Window::open(dir.path(), Some(&keychain), None);
+            restarted.start(&backends.rt, &backends.hub, false);
+            assert_eq!(restarted.token_status(), Ok(false));
+            assert!(!token_file(dir.path()).exists());
+        }
+    }
+
+    #[test]
+    fn a_damaged_token_file_is_reported_nothing_is_sent_and_a_new_token_replaces_it() {
+        let cases: [(&[u8], u32, &str); 5] = [
+            (b"", 0o600, "is empty"),
+            (b" \n", 0o600, "is empty"),
+            (&[0xff, 0xfe], 0o600, "isn't text"),
+            (b"good-token", 0o644, "Run: chmod 600 '"),
+            (b"good-token", 0o000, "couldn't read the hub token"),
+        ];
+        for (bytes, mode, expected) in cases {
+            let backends = Backends::start();
+            let dir = tempfile::tempdir().unwrap();
+            write_token_file(dir.path(), bytes, mode);
+            let keychain = FakeKeychain::holding("old-token");
+
+            let mut window = Window::open(dir.path(), Some(&keychain), backends.client());
+            window.start(&backends.rt, &backends.hub, true);
+            let message = window.token_status().unwrap_err();
+            let path = token_file(dir.path()).display().to_string();
+            assert!(message.contains(expected), "{message}");
+            assert!(message.contains(&path), "{message}");
+            let failed = HubProbeOutcome::SecretStoreError(message.clone());
+            assert_eq!(window.connect(&backends.rt, &backends.hub, None), failed);
+            window.handle(
+                &backends.rt,
+                HubEffect::Test {
+                    address: backends.hub.clone(),
+                    token: None,
+                },
+            );
+            window.wait_for(|event| {
+                matches!(event, HubEvent::TestFinished { outcome, .. } if *outcome == failed)
+            });
+
+            let mut remote = Window::open(dir.path(), None, None);
+            remote.start(&backends.rt, &backends.hub, true);
+            remote.wait_for(|event| {
+                matches!(event, HubEvent::HealthCheck { outcome, .. } if *outcome == failed)
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(backends.hub_hits.load(Ordering::SeqCst), 0);
+            assert!(backends.local_requests.lock().unwrap().is_empty());
+            assert_eq!(keychain.item().as_deref(), Some("old-token"));
+            drop(remote);
+
+            let outcome = window.connect(&backends.rt, &backends.hub, Some("good-token"));
+            assert!(matches!(outcome, HubProbeOutcome::Connected(_)), "{outcome:?}");
+            assert_saved(dir.path(), "good-token");
+        }
     }
 }

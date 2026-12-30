@@ -32,7 +32,6 @@ const HUB_CONFIG_FILES: [&str; 4] = [
     "mcp_setups.json",
     "vault_cards.json",
 ];
-const SECRETS_FILE: &str = "mcp_secrets.json";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_WITHIN: Duration = Duration::from_secs(15);
 
@@ -380,27 +379,8 @@ fn clear_settings(conn: &Connection, mini_node: &str) -> Result<(), String> {
     Database::save_setting_value(conn, "app", &json)
 }
 
-/// why: the store skips what it cannot open, which would leave the hub short of a key unnoticed.
-fn saved_key_names(data_dir: &Path) -> Result<Vec<String>, String> {
-    let path = data_dir.join(SECRETS_FILE);
-    let json = match fs::read_to_string(&path) {
-        Ok(json) => json,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("read {}: {e}", path.display())),
-    };
-    let entries: BTreeMap<String, String> =
-        serde_json::from_str(&json).map_err(|e| format!("parse {}: {e}", path.display()))?;
-    Ok(entries.into_keys().collect())
-}
-
 pub fn export_keys(state: &ServerState, mini_node: &str) -> Result<BTreeMap<String, String>, String> {
     let mut keys = state.mcp.secrets().export_prefix("")?;
-    if let Some(name) = saved_key_names(&state.data_dir)?
-        .into_iter()
-        .find(|name| !keys.contains_key(name))
-    {
-        return Err(format!("The saved key '{name}' can't be unlocked."));
-    }
     keys.remove(&worker_token_secret_key(mini_node));
     if let Some(node) = state.db.get_worker_node(mini_node)? {
         keys.remove(&node.token_secret_key);

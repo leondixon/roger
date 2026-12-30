@@ -1,6 +1,6 @@
 # MCP & Integrations — Domain
 
-Built-in stateless MCP HTTP servers, external MCP registry with AES-256-GCM Keychain secret relay and OAuth 2.1 PKCE, guided MCP setup cards, human-in-the-loop `ApprovalGate`, and Linear/Slack/Browser Capture clients.
+Built-in stateless MCP HTTP servers, external MCP registry with AES-256-GCM secret relay and OAuth 2.1 PKCE, guided MCP setup cards, human-in-the-loop `ApprovalGate`, and Linear/Slack/Browser Capture clients.
 
 Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
@@ -9,14 +9,14 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 - `crates/roger-mcp/src/` — `registry.rs`, `secrets.rs`, `client.rs`, `oauth.rs`, `sign_in.rs`, `vault/`, `server/protocol.rs`, `setup/types.rs`
 - `crates/roger-backend/src/mcp/` — `relay.rs`, `server/{mod,orchestrator,integrations}.rs` (request handlers), `setup/{mod,routes,tool,flow,background,catalog,guard,command_line,backend}.rs`
 - `crates/roger-integrations/src/` — `lib.rs`, `approval_gate.rs`, `external.rs`, `slack.rs`, `path_env.rs` *(re-exported as `crate::integrations` in `roger-backend`; REST routes mounted by `crates/roger-backend/src/http/integrations.rs`)*
-- **Persisted state**: `<data_dir>/{mcp_servers.json, mcp_secrets.json (0o600), mcp_setups.json (0o600), trusted_workspaces.json}`, macOS Keychain (`service = "Roger MCP secrets"`, `account = <canonical data_dir>`), SQLite `approval_requests` & `screenshots` tables
+- **Persisted state**: `<data_dir>/{mcp_servers.json, mcp_secrets.json (0o600), mcp_setups.json (0o600), trusted_workspaces.json}`, key files (`0600`): macOS `~/.config/roger/keys/<sha256 of canonical data_dir>.key`, Linux `~/.config/roger/mcp_secrets.key`, SQLite `approval_requests` & `screenshots` tables
 
 ## Sub-Domains
 
 | Sub-Domain | Responsibility |
 |---|---|
 | [**Built-in MCP Servers**](built-in-mcp-servers/domain.md) | Stateless Streamable HTTP JSON-RPC 2.0 (`POST` only; `GET`/`DELETE` -> `405 Allow: POST`) on `/mcp/orchestrator` (`?role=orchestrator` 23 tools, `?role=task-worker` 13 tools) and `/mcp/integrations` (8 tools); protocol negotiation `2025-11-25`..`2024-11-05` (default `2025-03-26`); enforces role auth and away-Mac forwarding via `sync::away_tool` |
-| [**External MCP Registry & Secret Relay**](external-mcp-registry-secret-relay/domain.md) | Persists external servers & workspace `.mcp.json` trust (30s/256-entry cache); implements `McpServerProvider` for ACP injection; seals secrets in AES-256-GCM (`ring::aead`, AAD = secret name) with Keychain master key; runs OAuth 2.1 PKCE (`S256`) + RFC 9728/DCR (`/oauth/mcp/callback`, 10m pending TTL, 60s refresh window); relays `/mcp/external/{id}` injecting credentials; probes stdio/HTTP tools (`client.rs`, 90s/30s timeouts) and workspace Claude OAuth elicitations (`sign_in.rs`, 11m probe TTL) |
+| [**External MCP Registry & Secret Relay**](external-mcp-registry-secret-relay/domain.md) | Persists external servers & workspace `.mcp.json` trust (30s/256-entry cache); implements `McpServerProvider` for ACP injection; seals secrets in AES-256-GCM (`ring::aead`, AAD = secret name) with a local key file; runs OAuth 2.1 PKCE (`S256`) + RFC 9728/DCR (`/oauth/mcp/callback`, 10m pending TTL, 60s refresh window); relays `/mcp/external/{id}` injecting credentials; probes stdio/HTTP tools (`client.rs`, 90s/30s timeouts) and workspace Claude OAuth elicitations (`sign_in.rs`, 11m probe TTL) |
 | [**MCP Setup Cards**](mcp-setup-cards/domain.md) | Guided add/edit/remove setup cards (no secrets ever persisted or broadcast on cards); searches local Claude/Antigravity configs + `registry.modelcontextprotocol.io`; validates HTTPS/shell-free commands and rejects key-like strings (`guard`, `command_line`); enforces `UiOnly` on `/api/mcp/setups*` and verbatim user-message address check on `mcp_setup_open`; promotes draft OAuth grants and auto-opens re-auth cards on server grant expiry |
 | [**Approval Gate**](approval-gate/domain.md) | Pauses mutating external actions (`linear.comment`, `linear.update`, `slack.post`) and `slack.dm_access` for human approve (with optional payload edit) or reject; unbounded wait via `oneshot`; sync `CancelOnDrop` rejects dropped/aborted callers; Turbo refusal hook short-circuits unattended threads |
 | [**External Integrations**](external-integrations/domain.md) | **Linear GraphQL**: issue/workspace queries, 60s open/assigned cache (max 50×40 pages), mutations, identifier batch lookup; **Slack Web API**: user-over-bot token precedence, `SlackCache` (1h auth/users/groups, 60s conversations/failures), per-chat DM approval gate (`dm_locks`), `<@ID>` <-> `@Name` mention rewriting; **Browser Capture**: Playwright/Chromium lookup (`path_env`, 60s cache) & PNG capture/ingest to `screenshots` table |
@@ -47,7 +47,8 @@ UI (/api/ws approval:respond | POST /api/approvals/{id}/respond) ──► Appro
 - **Enforced boundaries (`scripts/lint-boundaries.py`)**:
   - Crate layer: `roger-integrations` -> `{roger-protocol, roger-backend-models, roger-workspace, roger-db}` only (no `roger-runtime`, `roger-sync`, or `roger-backend`; publishes via `CoreEventPublisher`).
   - `roger-mcp` sits below `roger-worker` and `roger-coordination`, and never uses `roger-backend`. Tracked legacy exception: `mcp -> sync` (1) in `roger-backend`.
-- **Key store:** the server asks for the macOS Keychain with `secrets::use_system_key()`; without that call the key is a file in the data folder, so tests never touch the Keychain.
+- **Key store:** the server asks for the key files outside the data folder with `secrets::use_system_key()`; without that call the key is a file in the data folder, so tests never touch the real key or the Keychain. `secrets/legacy_keychain.rs` moves an old macOS Keychain key into the key file once, then deletes the item; nothing writes to the Keychain.
+- **Key failures:** a missing, damaged or wrong key, or a file other users can open, is an error that names the file, and saved entries are never overwritten. `roger-backend secrets reset [--data-dir <dir>] [--force]` moves unreadable saved keys aside.
 
 ### Links
 

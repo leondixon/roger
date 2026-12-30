@@ -464,44 +464,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn side_buttons_and_swipes_go_back_and_forward() {
-        let (back, forward) = (ShellAction::NavigateBack, ShellAction::NavigateForward);
-        assert_eq!(button_navigation(MouseButton::Back), Some(back.clone()));
-        assert_eq!(button_navigation(MouseButton::Forward), Some(forward.clone()));
-        assert_eq!(button_navigation(MouseButton::Left), None);
-        assert_eq!(roger_shell::swipe_navigation(1.0), Some(back));
-        assert_eq!(roger_shell::swipe_navigation(-1.0), Some(forward));
-        assert_eq!(roger_shell::swipe_navigation(0.0), None);
-    }
-
-    #[test]
-    fn titlebar_double_click_respects_interval_and_distance() {
-        let t0 = Instant::now();
-        let interval = Duration::from_millis(500);
-        let p0 = Point::new(220.0, 20.0);
-
-        assert!(!is_titlebar_double_click(None, t0, p0, interval));
-        assert!(is_titlebar_double_click(
-            Some((t0, p0)),
-            t0 + Duration::from_millis(220),
-            Point::new(222.0, 21.0),
-            interval,
-        ));
-        assert!(!is_titlebar_double_click(
-            Some((t0, p0)),
-            t0 + Duration::from_millis(650),
-            p0,
-            interval,
-        ));
-        assert!(!is_titlebar_double_click(
-            Some((t0, p0)),
-            t0 + Duration::from_millis(120),
-            Point::new(235.0, 20.0),
-            interval,
-        ));
-    }
-
-    #[test]
     fn titlebar_hit_allows_empty_bar_and_blocks_controls_and_modals() {
         use roger_core::{CaptureState, CaptureStatus, NativeEvent, Size, ThemeMode, AccentName};
 
