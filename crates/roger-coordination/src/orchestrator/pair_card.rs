@@ -729,6 +729,7 @@ fn to_protocol_capabilities(caps: WorkerCapabilities) -> ProtoWorkerCapabilities
                 available: a.available,
                 version: a.version,
                 logged_in: a.logged_in,
+                problem: a.problem,
             })
             .collect(),
         max_concurrent_tasks: caps.max_concurrent_tasks,
@@ -878,6 +879,7 @@ mod tests {
                                 available: true,
                                 version: Some("1.0.0".into()),
                                 logged_in: true,
+                                problem: None,
                             }],
                             max_concurrent_tasks: 4,
                             max_heavy_commands: 2,

@@ -38,7 +38,7 @@ pub use rich::markdown_view;
 pub use selection::{Selected, SelectionContext};
 pub use scroll::{
     pannable, quiet_scroll_area, quiet_virtual_list, scroll_area, scroll_axis, scroll_into_view,
-    scroll_into_view_smooth, scroll_scope, steady_scrollbar, stick_to_end, virtual_list,
+    scroll_into_view_smooth, scroll_memory, scroll_scope, steady_scrollbar, stick_to_end, virtual_list,
     virtual_list_around,
 };
 pub use surfaces::{card, orbit_banner, pill_surface, text_input};

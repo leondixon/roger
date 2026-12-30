@@ -1,5 +1,5 @@
 pub use roger_protocol::{
-    Admission, LoadCaps, LoadStage, WorkerHubBuildInfo, WorkerLoad, WorkerMismatchKind,
+    Admission, AgentProblem, AgentProblemKind, LoadCaps, LoadStage, WorkerHubBuildInfo, WorkerLoad, WorkerMismatchKind,
     WorkerUpdateState, WorkerUpdateStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,8 @@ pub struct WorkerAgentCapability {
     pub version: Option<String>,
     #[serde(default)]
     pub logged_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<AgentProblem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]

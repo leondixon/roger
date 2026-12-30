@@ -239,6 +239,7 @@ pub async fn run_claude_oneshot(
     timeout: Duration,
 ) -> Result<String, String> {
     let mut cmd = Command::new(bin);
+    cmd.env("PATH", providers::cli::child_path());
     strip_integration_credentials(cmd.as_std_mut());
     cmd.env_remove("ANTHROPIC_API_KEY")
         .env_remove("ANTHROPIC_AUTH_TOKEN");

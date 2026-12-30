@@ -14,6 +14,57 @@ pub enum WorkerNodeStatus {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentProblemKind {
+    NotInstalled,
+    NodeMissing,
+    FailedToRun,
+    SignedOut,
+    #[serde(other)]
+    Unknown,
+}
+
+impl AgentProblemKind {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::NotInstalled => "is not installed",
+            Self::NodeMissing => "needs Node.js, which was not found",
+            Self::FailedToRun => "failed to run",
+            Self::SignedOut => "is not signed in",
+            Self::Unknown => "is unavailable",
+        }
+    }
+
+    pub fn fix(self, agent: &str, machine: &str) -> String {
+        match self {
+            Self::NotInstalled => format!("Install {agent} on {machine}."),
+            Self::NodeMissing => {
+                format!("Install Node.js on {machine} so that `npx` is available.")
+            }
+            Self::FailedToRun => {
+                format!("Run `{agent} --version` on {machine} to see why it fails.")
+            }
+            Self::SignedOut => {
+                let login = match agent {
+                    "claude" => "claude auth login",
+                    "agy" => "agy acp --login",
+                    _ => return format!("Sign in to {agent} on {machine}."),
+                };
+                format!("Run `{login}` on {machine}.")
+            }
+            Self::Unknown => format!("Check {agent} on {machine}."),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentProblem {
+    pub kind: AgentProblemKind,
+    #[serde(default)]
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct WorkerAgentCapability {
     pub id: String,
@@ -23,6 +74,8 @@ pub struct WorkerAgentCapability {
     pub version: Option<String>,
     #[serde(default)]
     pub logged_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<AgentProblem>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

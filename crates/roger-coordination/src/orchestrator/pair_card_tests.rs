@@ -115,6 +115,7 @@ async fn spawn_mock_worker(
                                 available: true,
                                 version: Some("1.0.0".into()),
                                 logged_in: true,
+                                problem: None,
                             }],
                             max_concurrent_tasks: 4,
                             max_heavy_commands: 2,

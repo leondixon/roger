@@ -2,6 +2,7 @@ use roger_backend_models::models::{AppSettings, ProviderPermissionModeOption};
 use crate::acp_transport::strip_integration_credentials;
 use serde_json::Value;
 use std::env;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -31,6 +32,94 @@ pub fn find_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
+fn latest_nvm_bin(home: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(home.join(".nvm/versions/node"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let version = name
+                .to_str()?
+                .strip_prefix('v')?
+                .split('.')
+                .map(|part| part.parse::<u32>().ok())
+                .collect::<Option<Vec<_>>>()?;
+            Some((version, entry.path().join("bin")))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, bin)| bin)
+}
+
+/// why: a worker service starts with a fixed `PATH` that no shell profile has added Node to.
+fn node_manager_bin_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = latest_nvm_bin(home).into_iter().collect();
+    dirs.extend(
+        [
+            ".local/share/fnm/aliases/default/bin",
+            ".fnm/aliases/default/bin",
+            "Library/Application Support/fnm/aliases/default/bin",
+            ".volta/bin",
+            ".asdf/shims",
+            ".local/share/mise/shims",
+            "n/bin",
+            ".npm-global/bin",
+        ]
+        .map(|dir| home.join(dir)),
+    );
+    dirs.retain(|dir| dir.is_dir());
+    dirs
+}
+
+/// why: `npx` is a `#!/usr/bin/env node` script, so finding it is not enough to run it.
+fn path_with_node_dirs(home: &Path, base: Option<OsString>) -> OsString {
+    let base = base.unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = env::split_paths(&base)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .collect();
+    for dir in node_manager_bin_dirs(home) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    env::join_paths(dirs).unwrap_or_else(|e| {
+        eprintln!("[providers] cannot add Node folders to PATH: {e}");
+        base
+    })
+}
+
+pub(crate) fn child_path() -> OsString {
+    let base = env::var_os("PATH");
+    match dirs::home_dir() {
+        Some(home) => path_with_node_dirs(&home, base),
+        None => base.unwrap_or_default(),
+    }
+}
+
+fn find_in_home(home: &Path, name: &str) -> Option<PathBuf> {
+    [".local/bin", ".bun/bin", ".cargo/bin"]
+        .map(|dir| home.join(dir))
+        .into_iter()
+        .chain(node_manager_bin_dirs(home))
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+pub(crate) fn find_installed(name: &str) -> Option<PathBuf> {
+    if let Some(p) = find_in_path(name) {
+        return Some(p);
+    }
+    let system: &[&str] = if cfg!(target_os = "macos") {
+        &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+    } else {
+        &["/usr/local/bin", "/usr/bin"]
+    };
+    system
+        .iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|candidate| candidate.is_file())
+        .or_else(|| find_in_home(&dirs::home_dir()?, name))
+}
+
 pub fn resolve_antigravity_cli(settings: &AppSettings) -> Option<PathBuf> {
     let custom = settings.antigravity_cli_path.trim();
     let bin_name = if custom.is_empty() { "agy" } else { custom };
@@ -55,7 +144,8 @@ pub fn resolve_antigravity_cli(settings: &AppSettings) -> Option<PathBuf> {
 pub async fn run_version_check(bin: &Path) -> Result<String, String> {
     let mut cmd = Command::new(bin);
     strip_integration_credentials(cmd.as_std_mut());
-    cmd.arg("--version")
+    cmd.env("PATH", child_path())
+        .arg("--version")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -97,21 +187,10 @@ pub(super) const CLAUDE_API_BILLING_ENV_VARS: [&str; 2] = ["ANTHROPIC_API_KEY", 
 pub fn resolve_claude_cli(settings: &AppSettings) -> Option<PathBuf> {
     let custom = settings.claude_cli_path.trim();
     let bin_name = if custom.is_empty() { "claude" } else { custom };
-    if let Some(p) = find_in_path(bin_name) {
-        return Some(p);
-    }
-    let mut fallbacks = Vec::new();
-    #[cfg(target_os = "macos")]
-    fallbacks.push(PathBuf::from("/opt/homebrew/bin/claude"));
-    fallbacks.push(PathBuf::from("/usr/local/bin/claude"));
-    fallbacks.push(PathBuf::from("/usr/bin/claude"));
-    if let Some(home) = dirs::home_dir() {
-        fallbacks.push(home.join(".local/bin/claude"));
-        fallbacks.push(home.join(".bun/bin/claude"));
-        fallbacks.push(home.join(".cargo/bin/claude"));
-        fallbacks.push(home.join(".claude/local/claude"));
-    }
-    fallbacks.into_iter().find(|c| c.is_file())
+    find_installed(bin_name).or_else(|| {
+        let local = dirs::home_dir()?.join(".claude/local/claude");
+        local.is_file().then_some(local)
+    })
 }
 
 pub fn resolve_claude_code_executable_env(settings: &AppSettings) -> Option<PathBuf> {
@@ -130,6 +209,7 @@ pub(super) fn claude_command(bin: &Path) -> Command {
     for var in CLAUDE_API_BILLING_ENV_VARS {
         cmd.env_remove(var);
     }
+    cmd.env("PATH", child_path());
     cmd
 }
 
@@ -138,6 +218,7 @@ pub(super) fn apply_claude_acp_env(cmd: &mut Command, settings: &AppSettings) {
     for var in CLAUDE_API_BILLING_ENV_VARS {
         cmd.env_remove(var);
     }
+    cmd.env("PATH", child_path());
     if let Some(claude_bin) = resolve_claude_code_executable_env(settings) {
         cmd.env("CLAUDE_CODE_EXECUTABLE", claude_bin);
     }
@@ -257,24 +338,7 @@ pub(super) async fn read_acp_response(
 
 
 pub(super) fn resolve_claude_acp_command() -> Option<(PathBuf, Vec<String>)> {
-    let find_bin = |name: &str| -> Option<PathBuf> {
-        if let Some(p) = find_in_path(name) {
-            return Some(p);
-        }
-        let mut fallbacks = Vec::new();
-        #[cfg(target_os = "macos")]
-        fallbacks.push(PathBuf::from("/opt/homebrew/bin").join(name));
-        fallbacks.push(PathBuf::from("/usr/local/bin").join(name));
-        fallbacks.push(PathBuf::from("/usr/bin").join(name));
-        if let Some(home) = dirs::home_dir() {
-            fallbacks.push(home.join(".local/bin").join(name));
-            fallbacks.push(home.join(".bun/bin").join(name));
-            fallbacks.push(home.join(".cargo/bin").join(name));
-        }
-        fallbacks.into_iter().find(|p| p.is_file())
-    };
-
-    if let Some(npx) = find_bin("npx") {
+    if let Some(npx) = find_installed("npx") {
         return Some((
             npx,
             vec![
@@ -283,7 +347,7 @@ pub(super) fn resolve_claude_acp_command() -> Option<(PathBuf, Vec<String>)> {
             ],
         ));
     }
-    if let Some(bunx) = find_bin("bunx") {
+    if let Some(bunx) = find_installed("bunx") {
         return Some((
             bunx,
             vec!["@agentclientprotocol/claude-agent-acp".to_string()],
@@ -292,3 +356,35 @@ pub(super) fn resolve_claude_acp_command() -> Option<(PathBuf, Vec<String>)> {
     None
 }
 
+#[cfg(all(test, unix))]
+#[expect(clippy::unwrap_used, reason = "test setup")]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn script(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn npx_installed_with_nvm_is_found_and_runs_from_a_service_path() {
+        let home = env::temp_dir().join(format!("roger_runtime_nvm_{}", uuid::Uuid::new_v4()));
+        for version in ["v9.11.2", "v22.12.1"] {
+            let bin = home.join(".nvm/versions/node").join(version).join("bin");
+            script(&bin.join("node"), &format!("#!/bin/sh\necho {version}\n"));
+            script(&bin.join("npx"), "#!/usr/bin/env node\n");
+        }
+
+        let npx = find_in_home(&home, "npx").unwrap();
+        let out = std::process::Command::new(&npx)
+            .env("PATH", path_with_node_dirs(&home, Some("/usr/bin:/bin".into())))
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+
+        assert!(npx.ends_with(".nvm/versions/node/v22.12.1/bin/npx"));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "v22.12.1");
+    }
+}

@@ -1571,6 +1571,29 @@ pub(super) fn render_inline_diff_blocks(
     stack
 }
 
+pub(super) fn plan_document_scope(
+    ctx: &RenderCtx<'_>,
+    card_id: &str,
+    decision_id: &str,
+) -> (String, Option<&'static str>) {
+    let reading = ctx.state.plan_reading(decision_id);
+    let view = ctx.state.features.cards.plan_view.as_ref();
+    let section = view.and_then(|view| {
+        let first = ctx.state.plan_default_section(decision_id, view);
+        ctx.state
+            .plan_open_section(decision_id, view)
+            .filter(|open| Some(open) != first.as_ref())
+    });
+    match section {
+        _ if reading.all_sections => (format!("{card_id}:all"), Some("plan-section-tabs")),
+        Some(section) => (
+            format!("{card_id}:section:{section}"),
+            reading.chose_section().then_some("plan-section-tabs"),
+        ),
+        None => (card_id.to_string(), None),
+    }
+}
+
 pub(crate) fn plan_sections(
     ctx: &RenderCtx<'_>,
     decision_id: &str,

@@ -2403,10 +2403,91 @@ fn the_plan_section_pager_stays_above_the_note_bar_while_the_plan_scrolls() {
             { "op": "assert_node", "test_id": "plan-section-previous", "label_contains": "Totals" }
         ]),
     );
+    shots(&mut app, "plan-pager-short-section");
+    app.scroll("plan-document", 0.0, 100_000.0).unwrap();
     let note = bounds(&mut app, "plan-note-dock");
     let short = painted_text(&mut app, "Pennies count.").unwrap();
     assert!(short.y + short.height <= bounds(&mut app, "plan-section-next").y);
     assert!(bounds(&mut app, "plan-section-next").y >= note.y);
+}
+
+fn scrolled(app: &mut TestHarness<impl ViewRenderer>, id: &str) -> f32 {
+    let frame = app.render_frame().unwrap();
+    frame.interaction.scroll(id).unwrap().offset.y
+}
+
+#[test]
+fn plan_steps_open_at_their_top_and_keep_the_place_they_were_left_at() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let lines = "Round once, at the end of the sale.\n\n".repeat(60);
+    state.artifacts = vec![OrchArtifact {
+        id: "spec".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        content: Some(format!(
+            "## Totals\n\n{lines}## Coins\n\n{lines}## Refunds\n\n{lines}"
+        )),
+        ..Default::default()
+    }];
+    for question in &mut state.decisions[0].questions {
+        question.prompt = "Where should rounding live, and why there?\n\n".repeat(40);
+    }
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    let click = |app: &mut TestHarness<_>, id: &str| {
+        run(app, json!([{ "op": "click", "test_id": id }]));
+    };
+    let assert_at_section_top = |app: &mut TestHarness<_>, heading: &str| {
+        let body = bounds(app, "plan-document");
+        let tabs = bounds(app, "plan-section-tabs");
+        assert!((tabs.y - body.y).abs() < 1.0, "{heading}: {tabs:?} {body:?}");
+        let title = painted_text(app, "Round once").unwrap();
+        assert!(title.y > tabs.y && title.y < body.y + 120.0, "{heading}: {title:?}");
+    };
+
+    assert_eq!(scrolled(&mut app, "plan-document"), 0.0);
+    app.scroll("plan-document", 0.0, 100_000.0).unwrap();
+    let totals = scrolled(&mut app, "plan-document");
+    assert!(totals > 500.0, "{totals}");
+
+    click(&mut app, "plan-section-next");
+    assert_at_section_top(&mut app, "Coins");
+    shots(&mut app, "plan-step-top");
+    app.scroll("plan-document", 0.0, 300.0).unwrap();
+    let coins = scrolled(&mut app, "plan-document");
+
+    click(&mut app, "plan-section-next");
+    assert_at_section_top(&mut app, "Refunds");
+    app.scroll("plan-document", 0.0, 150.0).unwrap();
+    let refunds = scrolled(&mut app, "plan-document");
+    assert_ne!(refunds, coins);
+
+    click(&mut app, "plan-section-previous");
+    assert_eq!(scrolled(&mut app, "plan-document"), coins);
+    click(&mut app, "plan-section-previous");
+    assert_eq!(scrolled(&mut app, "plan-document"), totals);
+    click(&mut app, "plan-section-next");
+    assert_eq!(scrolled(&mut app, "plan-document"), coins);
+
+    click(&mut app, "decision-next-step");
+    assert_eq!(scrolled(&mut app, "plan-decision-body"), 0.0);
+    app.scroll("plan-decision-body", 0.0, 120.0).unwrap();
+    let first = scrolled(&mut app, "plan-decision-body");
+    assert!(first > 0.0);
+    click(&mut app, "decision-next-step");
+    assert_eq!(scrolled(&mut app, "plan-decision-body"), 0.0);
+    app.scroll("plan-decision-body", 0.0, 60.0).unwrap();
+    let second = scrolled(&mut app, "plan-decision-body");
+    assert_ne!(first, second);
+    click(&mut app, "plan-step-back");
+    assert_eq!(scrolled(&mut app, "plan-decision-body"), first);
+    click(&mut app, "decision-next-step");
+    assert_eq!(scrolled(&mut app, "plan-decision-body"), second);
+    click(&mut app, "plan-step-back");
+    click(&mut app, "plan-step-back");
+    assert_eq!(scrolled(&mut app, "plan-document"), coins);
 }
 
 fn note_bar_paint(app: &mut TestHarness<impl ViewRenderer>, dock: &str) -> Vec<String> {
