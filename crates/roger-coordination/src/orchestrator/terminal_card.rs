@@ -26,7 +26,7 @@ use crate::worker::protocol::{
     WorkerTerminalBlock, WorkerTerminalFolder,
 };
 use crate::models::Project;
-use crate::workspace::terminal::{CreateTerminalReq, PendingBlock};
+use crate::workspace::terminal::{ActionProgram, CreateTerminalReq, PendingBlock};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, FromRequestParts, Path as AxumPath, State},
@@ -36,7 +36,10 @@ use axum::{
     Json, Router,
 };
 use chrono::Utc;
-use roger_protocol::{delivery_for, validate_block, BlockDelivery, BlockRun};
+use roger_protocol::{
+    delivery_for, terminal_title_from, validate_block, ActionState, BlockDelivery, BlockRun,
+    TerminalAction,
+};
 use roger_protocol::{
     CloseTerminalCardReq, CreateTerminalCardReq, HandOverTerminalEnvReq, RenameTerminalCardReq,
     StartTerminalCardReq, TerminalBufferResponse, TerminalCard, TerminalCardCloseOutcome,
@@ -51,7 +54,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
 const MAX_BODY: usize = 64 * 1024;
@@ -211,6 +214,26 @@ pub struct NewTerminalCard {
     pub source_task_id: Option<String>,
     pub source_title: Option<String>,
     pub expected_keys: Vec<String>,
+    pub title: Option<String>,
+    pub action: Option<TerminalAction>,
+}
+
+const DONE_SHOWN_FOR: Duration = Duration::from_secs(2);
+
+fn settle_action(
+    card: &mut TerminalCard,
+    reason: TerminalEndReason,
+    exit_code: Option<i32>,
+) -> bool {
+    if !card.action_state.is_some_and(ActionState::is_running) {
+        return false;
+    }
+    let ended = match reason {
+        TerminalEndReason::Exited => ActionState::from_exit(exit_code),
+        _ => ActionState::Failed { exit_code },
+    };
+    card.action_state = Some(ended);
+    ended == ActionState::Succeeded
 }
 
 #[derive(Clone)]
@@ -247,10 +270,13 @@ impl TerminalCards {
                 Some(terminal_id) => TerminalCardStatus::Reconnecting {
                     terminal_id: terminal_id.to_string(),
                 },
-                None => TerminalCardStatus::Ended {
-                    reason: TerminalEndReason::RogerRestarted,
-                    exit_code: None,
-                },
+                None => {
+                    settle_action(card, TerminalEndReason::RogerRestarted, None);
+                    TerminalCardStatus::Ended {
+                        reason: TerminalEndReason::RogerRestarted,
+                        exit_code: None,
+                    }
+                }
             };
             card.updated_at = now.clone();
             changed = true;
@@ -515,13 +541,17 @@ impl TerminalCards {
                 return;
             }
             card.state = TerminalCardStatus::Ended { reason, exit_code };
+            let succeeded = settle_action(card, reason, exit_code);
             card.updated_at = Utc::now().to_rfc3339();
             let snapshot = card.clone();
             let _ = self.persist(&cards);
-            Some(snapshot)
+            Some((snapshot, succeeded))
         };
-        if let Some(card) = updated {
+        if let Some((card, succeeded)) = updated {
             Self::publish(state, card_id, Some(card));
+            if succeeded {
+                self.finish_action(state, card_id);
+            }
         }
     }
 
@@ -543,15 +573,64 @@ impl TerminalCards {
                 reason: TerminalEndReason::Exited,
                 exit_code,
             };
+            let succeeded = settle_action(card, TerminalEndReason::Exited, exit_code);
             card.updated_at = Utc::now().to_rfc3339();
             let snapshot = card.clone();
             let _ = self.persist(&cards);
-            Some(snapshot)
+            Some((snapshot, succeeded))
         };
-        if let Some(card) = updated {
+        if let Some((card, succeeded)) = updated {
             let card_id = card.id.clone();
             Self::publish(state, &card_id, Some(card));
+            if succeeded {
+                self.finish_action(state, &card_id);
+            }
         }
+    }
+
+    pub(crate) fn on_action_state(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        terminal_id: &str,
+        action_state: ActionState,
+    ) {
+        let mut succeeded = false;
+        self.update_card(state, card_id, |card| {
+            let is_current = card.action_terminal_id.as_deref() == Some(terminal_id)
+                && card.action_state.is_some_and(ActionState::is_running);
+            if is_current {
+                card.action_state = Some(action_state);
+                succeeded = action_state == ActionState::Succeeded;
+            }
+        });
+        if succeeded {
+            self.finish_action(state, card_id);
+        }
+    }
+
+    fn finish_action(&self, state: &AppState, card_id: &str) {
+        let (cards, state, card_id) = (self.clone(), state.clone(), card_id.to_string());
+        tokio::spawn(async move {
+            let action = cards
+                .lock()
+                .iter()
+                .find(|c| c.id == card_id)
+                .and_then(|c| Some((c.target.clone(), c.action.clone()?)));
+            let continued = async {
+                if let Some((target, action)) = action {
+                    if let TerminalAction::InstallTool { tool, then, .. } = *action {
+                        super::tool_install::carry_on(&state, &target, tool, then).await;
+                    }
+                }
+            };
+            tokio::join!(continued, tokio::time::sleep(DONE_SHOWN_FOR));
+            let req = CloseTerminalCardReq {
+                outcome: TerminalCardCloseOutcome::Done,
+            };
+            // why: the user may have closed it already.
+            let _ = cards.close_card(&state, &card_id, req).await;
+        });
     }
 
     fn validate_worker_target(
@@ -632,7 +711,8 @@ impl TerminalCards {
                 ensure_machine_has_room(&cards, &target, &machine_name)?;
             }
             let title = (origin == TerminalCardOrigin::User)
-                .then(|| next_shell_title(&cards, &target));
+                .then(|| next_shell_title(&cards, &target))
+                .or(new.title);
             let card = TerminalCard {
                 id: format!("tcard-{}", Uuid::new_v4()),
                 target,
@@ -653,6 +733,9 @@ impl TerminalCards {
                 origin,
                 block,
                 folder: None,
+                action: new.action.map(Box::new),
+                action_state: None,
+                action_terminal_id: None,
             };
             cards.push(card.clone());
             self.persist(&cards)?;
@@ -674,6 +757,12 @@ impl TerminalCards {
             .filter(|s| !s.is_empty())
             .unwrap_or("Interactive terminal")
             .to_string();
+        let title = req
+            .title
+            .as_deref()
+            .map(validate_title)
+            .transpose()
+            .map_err(TerminalCardError::Invalid)?;
         let mut command = req.command;
         let block = match req.block {
             Some(block) => {
@@ -726,6 +815,11 @@ impl TerminalCards {
                 }
             }
         }
+        let action = if req.open_in_deck {
+            self.command_action(state, &req.target, command.as_deref())
+        } else {
+            None
+        };
         let card = self.insert_card(
             state,
             NewTerminalCard {
@@ -735,6 +829,8 @@ impl TerminalCards {
                 source_task_id: source.as_ref().map(|task| task.id.clone()),
                 source_title: source.map(|task| task.title),
                 expected_keys: Vec::new(),
+                title,
+                action,
             },
             block,
             origin,
@@ -772,6 +868,107 @@ impl TerminalCards {
                     )
             })
             .cloned()
+    }
+
+    fn command_action(
+        &self,
+        state: &AppState,
+        target: &TerminalTarget,
+        command: Option<&str>,
+    ) -> Option<TerminalAction> {
+        command.filter(|command| !command.trim().is_empty())?;
+        let understood = match target {
+            TerminalTarget::Worker { node_id } => state
+                .workers
+                .lookup_worker_for_terminal(state, node_id)
+                .is_ok_and(|(_, _, view)| view.capabilities.supports_tool_install),
+            _ => true,
+        };
+        understood.then_some(TerminalAction::Command)
+    }
+
+    pub(super) async fn run_install(
+        &self,
+        state: &AppState,
+        target: TerminalTarget,
+        source: Option<&OrchTask>,
+        action: TerminalAction,
+        size: StartTerminalCardReq,
+    ) -> Result<TerminalCard, TerminalCardError> {
+        let TerminalAction::InstallTool {
+            tool,
+            install,
+            then,
+        } = &action
+        else {
+            return Err(TerminalCardError::Invalid("That isn't an install.".into()));
+        };
+        let known = {
+            let mut cards = self.lock();
+            let known = cards.iter_mut().find(|card| {
+                card.target == target
+                    && matches!(
+                        card.action.as_deref(),
+                        Some(TerminalAction::InstallTool { tool: known, .. }) if known == tool
+                    )
+                    && card.action_state != Some(ActionState::Succeeded)
+            });
+            let known = known.map(|card| {
+                let running = is_running(&card.state);
+                if let Some(TerminalAction::InstallTool {
+                    install: known_install,
+                    then: known_then,
+                    ..
+                }) = card.action.as_deref_mut()
+                {
+                    if running {
+                        for next in then {
+                            if !known_then.contains(next) {
+                                known_then.push(next.clone());
+                            }
+                        }
+                    } else {
+                        *known_install = install.clone();
+                        *known_then = then.clone();
+                    }
+                }
+                if !running {
+                    card.command = Some(install.command_text());
+                    card.source_task_id = source.map(|task| task.id.clone());
+                    card.source_title = source.map(|task| task.title.clone());
+                }
+                card.clone()
+            });
+            if known.is_some() {
+                self.persist(&cards)?;
+            }
+            known
+        };
+        if let Some(card) = known {
+            Self::publish(state, &card.id, Some(card.clone()));
+            if is_running(&card.state) {
+                return Ok(card);
+            }
+            return self.start_card(state, &card.id, size).await;
+        }
+        let name = tool.name();
+        let card = self.insert_card(
+            state,
+            NewTerminalCard {
+                target,
+                reason: format!("Install {name}"),
+                command: Some(install.command_text()),
+                source_task_id: source.map(|task| task.id.clone()),
+                source_title: source.map(|task| task.title.clone()),
+                expected_keys: Vec::new(),
+                title: Some(format!("Install {name}")),
+                action: Some(action),
+            },
+            None,
+            TerminalCardOrigin::Agent,
+            true,
+        )?;
+        self.start_card(state, &card.id, size).await
     }
 
     pub async fn open_for_decision_option(
@@ -816,10 +1013,13 @@ impl TerminalCards {
             None => TerminalTarget::Local,
         };
 
+        let action = self.command_action(state, &target, clean_cmd.as_deref());
         let card = self.insert_card(
             state,
             NewTerminalCard {
                 target,
+                title: Some(terminal_title_from(&reason)).filter(|title| !title.is_empty()),
+                action,
                 reason,
                 command: clean_cmd,
                 source_task_id: Some(task.id.clone()),
@@ -872,7 +1072,7 @@ impl TerminalCards {
     ) -> Result<TerminalCard, TerminalCardError> {
         self.ensure_sandbox_allowed()?;
 
-        let (target, command, block, source_task_id, expected_keys, origin) = {
+        let (target, command, block, source_task_id, expected_keys, origin, action, old_output) = {
             let mut cards = self.lock();
             let idx = cards
                 .iter()
@@ -905,6 +1105,8 @@ impl TerminalCards {
             cards[idx].state = TerminalCardStatus::Connecting;
             cards[idx].error = None;
             cards[idx].passed_keys.clear();
+            cards[idx].action_state = cards[idx].action.is_some().then_some(ActionState::Running);
+            let old_output = cards[idx].action_terminal_id.take();
             cards[idx].updated_at = Utc::now().to_rfc3339();
             self.persist(&cards)?;
             let snapshot = cards[idx].clone();
@@ -916,8 +1118,13 @@ impl TerminalCards {
                 snapshot.source_task_id,
                 snapshot.expected_keys,
                 snapshot.origin,
+                snapshot.action.map(|action| *action),
+                old_output,
             )
         };
+        if let Some(terminal_id) = old_output {
+            self.stop_session(state, &target, &terminal_id).await;
+        }
 
         let cols = req.cols.unwrap_or(80).clamp(10, 500);
         let rows = req.rows.unwrap_or(24).clamp(2, 200);
@@ -948,7 +1155,7 @@ impl TerminalCards {
         };
         let key_files = run.as_ref().map(|run| run.env.clone()).unwrap_or_default();
         let started = self
-            .open_session(state, card_id, target.clone(), command, block, source_task_id, origin, key_files, (cols, rows))
+            .open_session(state, card_id, target.clone(), command, block, source_task_id, origin, action, key_files, (cols, rows))
             .await;
         if let Some(run) = run {
             if started.is_ok() {
@@ -970,6 +1177,7 @@ impl TerminalCards {
         block: Option<Box<BlockRun>>,
         source_task_id: Option<String>,
         origin: TerminalCardOrigin,
+        action: Option<TerminalAction>,
         key_files: BTreeMap<String, String>,
         (cols, rows): (u16, u16),
     ) -> Result<TerminalCard, TerminalCardError> {
@@ -988,6 +1196,12 @@ impl TerminalCards {
                     .iter()
                     .map(|(name, path)| (name.as_str(), path.as_str()))
                     .collect();
+                let program = action.and_then(|action| match action {
+                    TerminalAction::InstallTool { install, .. } => {
+                        Some(ActionProgram::Install(install))
+                    }
+                    TerminalAction::Command => command.clone().map(ActionProgram::Shell),
+                });
                 let req = CreateTerminalReq {
                     chat_id: source_task_id,
                     cwd,
@@ -995,21 +1209,45 @@ impl TerminalCards {
                     cols: Some(cols),
                     rows: Some(rows),
                 };
-                let opened = match block {
-                    Some(block) => {
+                let mut follow = None;
+                let opened = match (program, block) {
+                    (Some(program), _) => {
+                        let (tx, rx) = mpsc::unbounded_channel();
+                        follow = Some(rx);
+                        let on_state = Arc::new(move |state| {
+                            let _ = tx.send(state);
+                        });
+                        state
+                            .terminals
+                            .create_action_session(req, program, &env, on_state)
+                            .await
+                    }
+                    (None, Some(block)) => {
                         let block = PendingBlock {
                             code: block.code,
                             delivery: block.delivery,
                         };
                         state.terminals.create_block_session(req, block).await
                     }
-                    None => state.terminals.create_session_with_env(req, &env).await,
+                    (None, None) => state.terminals.create_session_with_env(req, &env).await,
                 };
                 match opened {
                     Ok(info) => {
                         let account = local_account_name();
-                        self.mark_live(state, card_id, &TerminalTarget::Local, info.id, account)
-                            .await
+                        let terminal_id = info.id.clone();
+                        let live = self
+                            .mark_live(state, card_id, &TerminalTarget::Local, info.id, account)
+                            .await;
+                        if let (Ok(_), Some(mut states)) = (&live, follow) {
+                            let (cards, state) = (self.clone(), state.clone());
+                            let card_id = card_id.to_string();
+                            tokio::spawn(async move {
+                                while let Some(action) = states.recv().await {
+                                    cards.on_action_state(&state, &card_id, &terminal_id, action);
+                                }
+                            });
+                        }
+                        live
                     }
                     Err(err) => {
                         self.mark_failed(state, card_id, &err);
@@ -1036,14 +1274,25 @@ impl TerminalCards {
                 let folder = block
                     .as_ref()
                     .and_then(|_| worker_block_folder(state, source_task_id.as_deref()));
+                let installs = matches!(action, Some(TerminalAction::InstallTool { .. }));
+                if action.is_some() {
+                    self.update_card(state, card_id, |card| {
+                        card.action_terminal_id = Some(terminal_id.clone());
+                    });
+                }
                 let payload = WorkerCreateTerminalReq {
                     id: terminal_id.clone(),
-                    command,
+                    command: command.filter(|_| !installs),
                     cols,
                     rows,
                     key_files,
                     idle_timeout_secs: (origin == TerminalCardOrigin::User)
                         .then_some(USER_TERMINAL_IDLE_SECS),
+                    run_as_action: matches!(action, Some(TerminalAction::Command)),
+                    install: match action {
+                        Some(TerminalAction::InstallTool { install, .. }) => Some(install),
+                        _ => None,
+                    },
                     block: block.map(|block| WorkerTerminalBlock {
                         lang: block.lang,
                         code: block.code,
@@ -1247,6 +1496,9 @@ impl TerminalCards {
                         if account.is_some() {
                             cards[idx].account = account;
                         }
+                        if cards[idx].action.is_some() {
+                            cards[idx].action_terminal_id = Some(terminal_id.clone());
+                        }
                         if connecting {
                             cards[idx].state = TerminalCardStatus::Live { terminal_id };
                         }
@@ -1278,6 +1530,7 @@ impl TerminalCards {
                 reason: TerminalEndReason::Failed,
                 exit_code: None,
             };
+            settle_action(card, TerminalEndReason::Failed, None);
             card.error = Some(error.to_string());
             card.updated_at = Utc::now().to_rfc3339();
             let snapshot = card.clone();
@@ -1306,6 +1559,7 @@ impl TerminalCards {
                 reason: TerminalEndReason::EndedByUser,
                 exit_code: None,
             };
+            settle_action(&mut cards[idx], TerminalEndReason::EndedByUser, None);
             cards[idx].error = None;
             cards[idx].updated_at = Utc::now().to_rfc3339();
             self.persist(&cards)?;
@@ -1341,7 +1595,9 @@ impl TerminalCards {
             card
         };
 
-        if let Some(terminal_id) = active_terminal_id(&removed.state) {
+        let terminal_id =
+            active_terminal_id(&removed.state).or(removed.action_terminal_id.as_deref());
+        if let Some(terminal_id) = terminal_id {
             self.stop_session(state, &removed.target, terminal_id).await;
         }
 
@@ -1350,7 +1606,11 @@ impl TerminalCards {
         Self::publish(state, card_id, None);
 
         let already_told = !removed.passed_keys.is_empty() && removed.handed_over_keys.is_empty();
-        let notify = !already_told && removed.block.is_none();
+        let installs = matches!(
+            removed.action.as_deref(),
+            Some(TerminalAction::InstallTool { .. })
+        );
+        let notify = !already_told && removed.block.is_none() && !installs;
         if let Some(task_id) = removed.source_task_id.clone().filter(|_| notify) {
             let note = format_close_notification(req.outcome, &removed);
             let _ = send_or_queue_task_message(state.clone(), task_id, note, Vec::new()).await;
@@ -1470,6 +1730,7 @@ impl TerminalCards {
         self.ensure_sandbox_allowed()
             .map_err(|e| e.message().to_string())?;
 
+        let title = validate_title(&arg_required_str(args, &["title"])?)?;
         let reason = arg_required_str(args, &["reason"])?;
         let command = arg_str(args, "command");
         let machine = arg_str(args, "machine");
@@ -1543,6 +1804,8 @@ impl TerminalCards {
                     source_task_id,
                     source_title,
                     expected_keys,
+                    title: Some(title),
+                    action: None,
                 },
             )
             .map_err(|e| e.message().to_string())?;
@@ -1972,12 +2235,15 @@ mod tests {
             source_task_id: None,
             source_title: None,
             expected_keys: Vec::new(),
+            title: None,
+            action: None,
         }
     }
 
     fn ui_request(target: TerminalTarget, start_immediately: bool) -> CreateTerminalCardReq {
         CreateTerminalCardReq {
             target,
+            title: None,
             reason: None,
             command: None,
             block: None,
@@ -2118,6 +2384,9 @@ mod tests {
             updated_at: now.clone(),
             block: None,
             folder: None,
+            action: None,
+            action_state: None,
+            action_terminal_id: None,
         };
         let mk_worker = |id: &str, state: TerminalCardStatus| TerminalCard {
             target: worker_target(),
@@ -2239,7 +2508,7 @@ mod tests {
         let out = fx.state.terminal_cards.open_tool(
             &fx.state,
             &auth,
-            &json!({ "reason": "Sign in to gh" }),
+            &json!({ "title": "Sign in", "reason": "Sign in to gh" }),
         );
         match out {
             ToolOutput::Error(msg) => {
@@ -2665,12 +2934,12 @@ mod tests {
         let out = fx.state.terminal_cards.open_tool(
             &fx.state,
             &auth,
-            &json!({ "reason": "Sign in", "origin": "user" }),
+            &json!({ "title": "Sign in", "reason": "Sign in", "origin": "user" }),
         );
         assert!(matches!(out, ToolOutput::Json(_)));
         let agent = fx.state.terminal_cards.list().pop().unwrap();
         assert_eq!(agent.origin, TerminalCardOrigin::Agent);
-        assert_eq!(agent.title, None);
+        assert_eq!(agent.title.as_deref(), Some("Sign in"));
 
         fx.state
             .terminal_cards
@@ -2894,7 +3163,7 @@ mod tests {
         let opened = match cards.open_tool(
             &fx.state,
             auth,
-            &json!({ "reason": "Sign in", "command": command, "keys": ["DEMO_SESSION"] }),
+            &json!({ "title": "Sign in", "reason": "Sign in", "command": command, "keys": ["DEMO_SESSION"] }),
         ) {
             ToolOutput::Json(value) => value,
             ToolOutput::Error(err) => panic!("{err}"),
@@ -3052,7 +3321,7 @@ mod tests {
             let out = fx.state.terminal_cards.open_tool(
                 &fx.state,
                 &auth,
-                &json!({ "reason": "Sign in", "command": command, "keys": keys }),
+                &json!({ "title": "Sign in", "reason": "Sign in", "command": command, "keys": keys }),
             );
             assert!(matches!(out, ToolOutput::Error(_)), "{keys} with {command}");
         }
@@ -3345,6 +3614,8 @@ mod tests {
             rows: 24,
             key_files: Default::default(),
             idle_timeout_secs: None,
+            install: None,
+            run_as_action: false,
             block: Some(block("echo hi")),
             folder: None,
         };
@@ -3499,6 +3770,7 @@ mod tests {
         let dedup_resp = post_card(
             &fx,
             &CreateTerminalCardReq {
+                title: None,
                 target: worker_target(),
                 reason: Some("Run `echo vercel-login-ok` in my terminal".into()),
                 command: Some("echo vercel-login-ok".into()),

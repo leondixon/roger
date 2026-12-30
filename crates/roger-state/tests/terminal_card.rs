@@ -311,6 +311,7 @@ fn running_a_block_sends_one_request_until_it_is_answered() {
         *body,
         CreateTerminalCardReq {
             target: TerminalTarget::Local,
+            title: None,
             reason: Some("Run a code block".into()),
             command: None,
             block: Some(Box::new(BlockRun {

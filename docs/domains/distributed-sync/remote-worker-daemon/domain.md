@@ -28,3 +28,7 @@ The worker records the last commit the hub took from each thread (`exported_sha`
 |---|---|---|---|
 | `WorkerToHubFrame` — telemetry & turns | WS `/worker/session` JSON (v2) | `worker/server.rs` -> `WorkerNodeManager` (`nodes.rs`) | `worker:heartbeat` (3s), `task:progress` (200ms), `task:permission_requested`, `task:turn_finished`, return report and recovered turns (answered by the hub's catch-up frame) |
 | `WorkerToHubFrame` — RPC & MCP | WS `/worker/session` JSON (v2) | `worker/server.rs` -> `WorkerNodeManager` (`nodes.rs`) | `task:{diff,file,image,cleanup}_response`, `worktree:cleanup_response`, `config:sync_response`, `mcp:http_request` (`StagedMediaFile[]`) |
+
+## Tools on a Worker
+
+The hub sends tool names (`WorkerCreateTerminalReq.install`), never a command; the worker builds the command from its own program and list. `supports_tool_install` says the worker can do this and `missing_tools` what it lacks. Both need terminals to be allowed on the worker. The state travels back as the `action` message on the terminal stream, before `exit`.

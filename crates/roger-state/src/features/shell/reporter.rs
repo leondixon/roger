@@ -144,6 +144,16 @@ impl AppState {
             .collect();
         *seen = showing.into_iter().collect();
         for alert in new {
+            // why: a card with an install button leaves out the words that mark a setup problem.
+            let setup_problem = alert
+                .task_id
+                .as_deref()
+                .and_then(|id| self.task_by_id(id))
+                .and_then(|task| task.error.as_deref())
+                .is_some_and(needs_setup);
+            if setup_problem {
+                continue;
+            }
             self.report_problem(ErrorSignal {
                 source: DevErrorSource::Alert,
                 message: alert.message,

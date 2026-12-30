@@ -331,13 +331,29 @@ async fn start(job: &Job, worker: Worker) -> Result<Result<Started, String>, Str
     Ok(Err(refusal))
 }
 
-/// why: waits as long as it takes for a worker that can; `note` hears why nothing is running yet.
+pub(super) struct RanOn {
+    pub node_id: String,
+    pub name: String,
+}
+
 pub(super) async fn run(
     state: &AppState,
     job: &Job,
     note: &mut (dyn FnMut(Option<String>) + Send),
     waiting: &str,
 ) -> Result<WorkerExecStatus, String> {
+    run_somewhere(state, job, note, waiting)
+        .await
+        .map(|(status, _)| status)
+}
+
+/// why: waits as long as it takes for a worker that can; `note` hears why nothing is running yet.
+pub(super) async fn run_somewhere(
+    state: &AppState,
+    job: &Job,
+    note: &mut (dyn FnMut(Option<String>) + Send),
+    waiting: &str,
+) -> Result<(WorkerExecStatus, RanOn), String> {
     let mut lost = HashSet::new();
     loop {
         let mut refusals = Vec::new();
@@ -358,7 +374,13 @@ pub(super) async fn run(
                 Ok(started) => {
                     note(None);
                     match started.finish().await {
-                        Some(status) => return Ok(status),
+                        Some(status) => {
+                            let ran_on = RanOn {
+                                node_id: node.id,
+                                name: node.name,
+                            };
+                            return Ok((status, ran_on));
+                        }
                         None => {
                             lost.insert(node.id);
                             break;

@@ -38,8 +38,18 @@ struct LinkInner {
     scrollback: Vec<u8>,
     status: String,
     exit_code: Option<i32>,
+    keeps_output: bool,
     outbound_tx: mpsc::UnboundedSender<OutboundCmd>,
     stop_tx: watch::Sender<bool>,
+}
+
+impl LinkInner {
+    fn forget_output(&mut self) {
+        if !self.keeps_output {
+            self.scrollback.clear();
+            self.scrollback.shrink_to_fit();
+        }
+    }
 }
 
 type LinkMap = Arc<Mutex<HashMap<String, Arc<Mutex<LinkInner>>>>>;
@@ -200,6 +210,7 @@ impl RemoteTerminalRelay {
             scrollback: Vec::with_capacity(8192),
             status: "running".to_string(),
             exit_code: None,
+            keeps_output: false,
             outbound_tx,
             stop_tx,
         }));
@@ -394,11 +405,22 @@ impl RemoteTerminalRelay {
                                                 &params.terminal_id,
                                             );
                                         }
+                                        WorkerTerminalWorkerMsg::Action { state: action } => {
+                                            inner
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .keeps_output = true;
+                                            state.terminal_cards.on_action_state(
+                                                &state,
+                                                &params.card_id,
+                                                &params.terminal_id,
+                                                action,
+                                            );
+                                        }
                                         WorkerTerminalWorkerMsg::Exit { exit_code, reason } => {
                                             {
                                                 let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                                                guard.scrollback.clear();
-                                                guard.scrollback.shrink_to_fit();
+                                                guard.forget_output();
                                                 guard.status = "exited".to_string();
                                                 guard.exit_code = exit_code;
                                             }
@@ -451,7 +473,13 @@ impl RemoteTerminalRelay {
             backoff = (backoff * 2).min(RECONNECT_MAX_BACKOFF);
         }
 
-        self.remove_and_wipe(&self.links, &params.terminal_id);
+        let keeps_output = {
+            let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.keeps_output && guard.status == "exited" && !*stop_rx.borrow()
+        };
+        if !keeps_output {
+            self.remove_and_wipe(&self.links, &params.terminal_id);
+        }
     }
 
     fn handle_output_bytes(
@@ -488,8 +516,7 @@ impl RemoteTerminalRelay {
     ) {
         {
             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.scrollback.clear();
-            guard.scrollback.shrink_to_fit();
+            guard.forget_output();
             guard.status = "exited".to_string();
             guard.exit_code = None;
         }

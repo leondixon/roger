@@ -382,6 +382,12 @@ impl AppState {
         } else if let Some(blocker) = &task.merge_blocker {
             let view = describe_merge_blocker(blocker, &facts.base_branch);
             let fixing = self.review_card(&id).is_some_and(|c| c.fixing_manually);
+            let install = self
+                .merge_tool_offer(task)
+                .and_then(|offer| offer.primary_action());
+            if install.is_some() {
+                return install;
+            }
             match (view.can_resolve_conflicts, fixing) {
                 _ if view.can_fix_checks => merge(MergeChoice::FixChecks),
                 (true, true) => ReviewAction::CheckAgain(id.clone()),
