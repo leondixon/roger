@@ -145,16 +145,24 @@ impl AppState {
 
     pub fn preview_target_node(&self, project_id: Option<&str>) -> String {
         const LOCAL_HEADROOM_BIAS: f32 = 0.08;
-        if let Some(default_node) = project_id
+        let default_node = project_id
             .and_then(|id| self.projects.iter().find(|p| p.id == id))
             .and_then(|p| p.default_node_id.as_deref())
             .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
-        {
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+        if self.this_machine.hub {
+            let worker = default_node.filter(|id| !self.is_hub_node(id));
+            return worker.unwrap_or("auto").to_string();
+        }
+        if let Some(default_node) = default_node {
             if default_node.eq_ignore_ascii_case("local") {
                 return "local".to_string();
             }
             return default_node.to_string();
+        }
+        let hub = &self.features.settings.hub;
+        if hub.connected && !hub.is_unreachable() {
+            return "auto".to_string();
         }
 
         let settings = self.settings.as_ref();
@@ -274,12 +282,32 @@ impl AppState {
     }
 
     pub(crate) fn toggle_autonomy(&mut self, task_id: String) -> Option<BackendEffect> {
-        let autonomous = !self.is_autonomous(&task_id);
-        let mode = if autonomous {
-            AutonomyMode::Full
-        } else {
+        let mode = if self.is_autonomous(&task_id) {
             AutonomyMode::Off
+        } else {
+            AutonomyMode::Full
         };
+        self.set_autonomy(task_id, mode)
+    }
+
+    pub fn can_lead_turbo(&self, task_id: &str) -> bool {
+        self.task_by_id(task_id)
+            .is_some_and(|task| task.parent_task_id.is_none())
+    }
+
+    pub(crate) fn toggle_turbo(&mut self, task_id: String) -> Option<BackendEffect> {
+        if !self.can_lead_turbo(&task_id) {
+            return None;
+        }
+        let mode = if self.is_turbo(&task_id) {
+            AutonomyMode::Off
+        } else {
+            AutonomyMode::Turbo
+        };
+        self.set_autonomy(task_id, mode)
+    }
+
+    fn set_autonomy(&mut self, task_id: String, mode: AutonomyMode) -> Option<BackendEffect> {
         let command = TaskCommand::SetAutonomy {
             task_id: task_id.clone(),
             autonomy_mode: mode,
@@ -290,7 +318,7 @@ impl AppState {
         let effect = self.request(command);
         if effect.is_some() || self.connection.is_demo() {
             self.edit_task(&task_id, |task| task.autonomy_mode = mode);
-            self.card_autonomy_overrides.insert(task_id, autonomous);
+            self.card_autonomy_overrides.insert(task_id, mode.is_autonomous());
         }
         effect
     }

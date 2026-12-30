@@ -639,6 +639,11 @@ async fn chat_context_block(
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
         {
+            let pin = if state.server.is_hub() && pin.eq_ignore_ascii_case("local") {
+                "hub"
+            } else {
+                pin
+            };
             primary.push_str(&format!(
                 "\n\nNote: The user explicitly pinned execution to `{pin}` in the launcher for this turn."
             ));

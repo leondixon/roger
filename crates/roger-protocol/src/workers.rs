@@ -125,6 +125,8 @@ pub struct WorkerCapabilities {
     #[serde(default)]
     pub supports_projectless_tasks: bool,
     #[serde(default)]
+    pub supports_turbo_leads: bool,
+    #[serde(default)]
     pub supports_terminal: bool,
     #[serde(default)]
     pub supports_block_run: bool,

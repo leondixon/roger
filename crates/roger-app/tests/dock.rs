@@ -3,7 +3,9 @@ use roger_core::{ResolvedTokens, Size, TextMeasurer, ThemeMode, UiAction, ViewMo
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::client::ApiError;
-use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_state::{
+    AppState, BackendEffect, ConnectionStatus, HubEvent, HubProbeOutcome, DEFAULT_BACKEND_URL,
+};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -734,6 +736,34 @@ fn shift_click_turns_turbo_on_and_any_click_turns_it_off() {
 }
 
 #[test]
+fn a_thread_that_already_exists_can_switch_to_turbo_and_back() {
+    let mut state = loaded();
+    let task_id = state
+        .tasks
+        .iter()
+        .find(|t| t.parent_task_id.is_none() && t.status == roger_protocol::OrchTaskStatus::Running)
+        .unwrap()
+        .id
+        .clone();
+    state.inspector_task_id = Some(task_id.clone());
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "shift_click", "test_id": "inspector-autonomy" },
+            { "op": "assert_node", "test_id": "inspector-autonomy", "label_contains": "Turbo", "checked": true }
+        ]),
+    );
+    shots(&mut app, "thread-turbo");
+    assert!(app.state_mut().is_turbo(&task_id));
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "inspector-autonomy" }]),
+    );
+    assert!(!app.state_mut().is_autonomous(&task_id));
+}
+
+#[test]
 fn a_turbo_request_tells_the_orchestrator_so_once() {
     let mut state = loaded();
     state.chat = AppState::demo().chat;
@@ -1420,22 +1450,138 @@ fn thread_open_entry_points_route_to_card_deck_instead_of_inspector() {
     assert_eq!(app.state().selected_task_id.as_deref(), Some("t_src"));
 }
 
-#[test]
-fn a_new_thread_can_be_pinned_to_the_hub_from_another_mac() {
+const HUB_TOOLTIP: &str = "Runs on the hub itself. Only used when you pick it.";
+
+fn beside_a_hub() -> AppState {
     let mut state = live();
     state.settings = Some(roger_protocol::AppSettings::default());
-    state.workers.clear();
+    state.chat = Some(roger_protocol::Chat {
+        id: "c1".into(),
+        ..Default::default()
+    });
+    state.workers = vec![WorkerNodeView {
+        id: "w1".into(),
+        name: "Mac Studio".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Online,
+        ..Default::default()
+    }];
     state.features.settings.hub.connected = true;
     state.features.settings.hub.hub_name = Some("mini-hub".into());
-    let mut app = harness(state);
+    state
+}
+
+fn on_the_hub(excluded: &[&str]) -> AppState {
+    let mut state = beside_a_hub();
+    state.features.settings.hub = Default::default();
+    state.settings = Some(roger_protocol::AppSettings {
+        node_routing_excluded_nodes: excluded.iter().map(|id| id.to_string()).collect(),
+        ..Default::default()
+    });
+    state.this_machine = roger_protocol::HubInfo {
+        hub: true,
+        name: "mini-hub".into(),
+        ..Default::default()
+    };
+    state
+}
+
+fn health(app: &mut TestHarness<impl ViewRenderer>, outcome: HubProbeOutcome) {
+    app.state_mut().apply_hub_event(HubEvent::HealthCheck {
+        outcome,
+        at_ms: NOW_MS,
+    });
+}
+
+fn hub_answers(no_project_work: bool) -> HubProbeOutcome {
+    HubProbeOutcome::Connected(roger_protocol::HubInfo {
+        hub: true,
+        name: "mini-hub".into(),
+        no_project_work,
+        ..Default::default()
+    })
+}
+
+fn send_from_launcher(
+    app: &mut TestHarness<impl ViewRenderer>,
+    text: &str,
+) -> Option<String> {
+    run(
+        app,
+        json!([
+            { "op": "click", "test_id": "launcher-input" },
+            { "op": "type_text", "text": text },
+            { "op": "press_key", "key": "Enter" }
+        ]),
+    );
+    let mut sent: Vec<Option<String>> = app
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Stream(command) => match *command {
+                StreamCommand::Orchestrator { body, .. } => Some(body.requested_node_id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 1, "the message was sent once");
+    sent.remove(0)
+}
+
+fn end_reply(app: &mut TestHarness<impl ViewRenderer>, error: Option<&str>) {
+    let target = StreamTarget::Orchestrator {
+        chat_id: "c1".into(),
+    };
+    if let Some(error) = error {
+        app.state_mut()
+            .apply_stream_event(&target, StreamEvent::Error(error.into()));
+    }
+    app.state_mut().apply_stream_end(&target, Ok(()));
+    app.take_effects();
+}
+
+fn top_of(app: &mut TestHarness<impl ViewRenderer>, test_id: &str) -> f32 {
+    let frame = app.render_frame().unwrap();
+    frame
+        .hit_regions
+        .iter()
+        .rev()
+        .find(|region| region.test_id.as_deref() == Some(test_id))
+        .unwrap_or_else(|| panic!("no region {test_id}"))
+        .bounds
+        .y
+}
+
+fn assert_listed_in_order(app: &mut TestHarness<impl ViewRenderer>, ids: &[&str]) {
+    let tops: Vec<f32> = ids.iter().map(|id| top_of(app, id)).collect();
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{ids:?} at {tops:?}");
+}
+
+#[test]
+fn a_new_thread_can_be_pinned_to_the_hub_from_another_mac() {
+    let mut app = harness(beside_a_hub());
 
     run(
         &mut app,
         json!([
             { "op": "click", "test_id": "launcher-node" },
             { "op": "assert_node", "test_id": "launcher-node-local", "label_contains": "This Mac" },
-            { "op": "assert_node", "test_id": "launcher-node-hub", "label_contains": "mini-hub (hub)" }
+            { "op": "assert_node", "test_id": "launcher-node-hub", "label_contains": "mini-hub (hub)" },
+            { "op": "assert_absent", "test_id": "launcher-node-hub-badge" },
+            { "op": "hover", "test_id": "launcher-node-hub" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "tooltip", "label_contains": HUB_TOOLTIP }
         ]),
+    );
+    assert_listed_in_order(
+        &mut app,
+        &[
+            "launcher-node-auto",
+            "launcher-node-local",
+            "launcher-node-hub",
+            "launcher-node-w1",
+        ],
     );
     shots(&mut app, "hub-picker");
     run(
@@ -1449,23 +1595,177 @@ fn a_new_thread_can_be_pinned_to_the_hub_from_another_mac() {
 }
 
 #[test]
-fn a_window_on_the_hub_calls_it_by_name() {
-    let mut state = live();
-    state.settings = Some(roger_protocol::AppSettings::default());
-    state.workers.clear();
-    state.this_machine = roger_protocol::HubInfo {
-        hub: true,
-        name: "mini-hub".into(),
-        ..Default::default()
-    };
-    let mut app = harness(state);
+fn a_hub_pick_covers_one_thread_and_returns_with_a_message_that_was_not_sent() {
+    let mut app = harness(beside_a_hub());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "click", "test_id": "launcher-node-hub" }
+        ]),
+    );
+
+    assert_eq!(send_from_launcher(&mut app, "Ship it").as_deref(), Some("hub"));
+    assert_eq!(app.state().features.composer.node_id, None);
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "launcher-node", "label_contains": "Auto" }]),
+    );
+
+    end_reply(&mut app, Some("The hub refused it"));
+    assert_eq!(app.state().composer_text, "Ship it");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "launcher-node", "label_contains": "mini-hub (hub)" }]),
+    );
+
+    app.state_mut().composer_text.clear();
+    assert_eq!(send_from_launcher(&mut app, "Again").as_deref(), Some("hub"));
+    end_reply(&mut app, None);
+    assert_eq!(send_from_launcher(&mut app, "And this"), None);
+}
+
+#[test]
+fn a_worker_pick_outlasts_a_send() {
+    let mut app = harness(beside_a_hub());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "click", "test_id": "launcher-node-w1" }
+        ]),
+    );
+
+    assert_eq!(send_from_launcher(&mut app, "Ship it").as_deref(), Some("w1"));
+    assert_eq!(app.state().features.composer.node_id.as_deref(), Some("w1"));
+}
+
+#[test]
+fn an_unreachable_hub_says_offline_and_can_still_be_picked() {
+    let mut app = harness(beside_a_hub());
+    app.state_mut().apply_hub_event(HubEvent::SyncStatusUpdated {
+        status: SyncStatus {
+            on: true,
+            state: SyncState::Syncing,
+            ..Default::default()
+        },
+    });
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "assert_absent", "test_id": "launcher-node-hub-badge" }
+        ]),
+    );
+
+    health(&mut app, HubProbeOutcome::Unreachable);
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "launcher-node-hub-badge", "label_contains": "Offline" }]),
+    );
+    shots(&mut app, "hub-picker-offline");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "launcher-node-hub" }]),
+    );
+    assert_eq!(app.state().features.composer.node_id.as_deref(), Some("hub"));
+}
+
+#[test]
+fn a_hub_that_takes_no_project_work_is_not_offered() {
+    let mut app = harness(beside_a_hub());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "click", "test_id": "launcher-node-hub" }
+        ]),
+    );
+
+    health(&mut app, hub_answers(true));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "launcher-node", "label_contains": "Auto" },
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "assert_node", "test_id": "launcher-node-local" },
+            { "op": "assert_absent", "test_id": "launcher-node-hub" },
+            { "op": "press_key", "key": "Escape" }
+        ]),
+    );
+    assert_eq!(send_from_launcher(&mut app, "Ship it"), None);
+    assert_eq!(app.state().features.composer.node_id, None);
+
+    health(&mut app, hub_answers(false));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "assert_node", "test_id": "launcher-node-hub" }
+        ]),
+    );
+}
+
+#[test]
+fn a_window_on_the_hub_lists_it_once_by_name_with_nothing_to_exclude() {
+    let mut app = harness(on_the_hub(&["local"]));
+    requests(&mut app);
 
     run(
         &mut app,
         json!([
             { "op": "click", "test_id": "launcher-node" },
             { "op": "assert_node", "test_id": "launcher-node-local", "label_contains": "mini-hub (hub)" },
-            { "op": "assert_absent", "test_id": "launcher-node-hub" }
+            { "op": "assert_absent", "test_id": "launcher-node-local-badge" },
+            { "op": "assert_absent", "test_id": "launcher-node-hub" },
+            { "op": "hover", "test_id": "launcher-node-local" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "tooltip", "label_contains": HUB_TOOLTIP },
+            { "op": "right_click", "test_id": "launcher-node-local" }
+        ]),
+    );
+    assert!(requests(&mut app).is_empty());
+    assert_listed_in_order(
+        &mut app,
+        &["launcher-node-auto", "launcher-node-local", "launcher-node-w1"],
+    );
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "launcher-node-local" }]),
+    );
+    assert_eq!(app.state().features.composer.node_id.as_deref(), Some("local"));
+
+    assert_eq!(send_from_launcher(&mut app, "Ship it").as_deref(), Some("local"));
+    assert_eq!(app.state().features.composer.node_id, None);
+}
+
+#[test]
+fn a_hub_window_with_project_work_off_offers_the_hub_nowhere() {
+    let mut state = on_the_hub(&[]);
+    state.tasks = vec![thread("t1", "Retry failed uploads", OrchTaskStatus::Completed)];
+    state.features.composer.node_id = Some("local".into());
+    if let Some(settings) = state.settings.as_mut() {
+        settings.local_no_project_work = true;
+    }
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "launcher-node", "label_contains": "Auto" },
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "assert_node", "test_id": "launcher-node-w1" },
+            { "op": "assert_absent", "test_id": "launcher-node-local" },
+            { "op": "press_key", "key": "Escape" }
+        ]),
+    );
+    app.state_mut()
+        .apply_action(UiAction::OpenThreadCard("t1".into()));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "card-node-chip" },
+            { "op": "assert_node", "test_id": "card-node-opt-w1" },
+            { "op": "assert_absent", "test_id": "card-node-opt-local" }
         ]),
     );
 }

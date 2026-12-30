@@ -6,6 +6,7 @@ use crate::coordination::orchestrator::domain_context;
 use crate::coordination::orchestrator::fallback;
 use crate::coordination::orchestrator::handoff;
 use crate::coordination::orchestrator::loop_runner;
+use crate::coordination::orchestrator::nodes::refuse_hub_pick;
 use crate::coordination::orchestrator::presets;
 use crate::coordination::orchestrator::routes::{
     capture_task_git_diff, discard_unstarted_task, read_artifact_text, read_safe_workspace_text,
@@ -13,7 +14,6 @@ use crate::coordination::orchestrator::routes::{
 };
 use crate::coordination::orchestrator::runner::{
     ensure_task_worktree, promote_task_worktree, refuse_if_excluded, resolve_task_workspace,
-    send_or_queue_task_message,
 };
 use crate::coordination::orchestrator::settle::{has_unmerged_changes, settle_finished_task};
 use crate::coordination::orchestrator::spawn::{self, SpawnTaskRequest};
@@ -517,7 +517,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                         "items": { "type": "string" },
                         "description": "Linked source research thread IDs (or ticket IDs like R-244) whose summaries, sub-threads, and artifacts are seeded into the prompt and become readable via task_get_source."
                     },
-                    "requested_node_id": { "type": "string", "description": "Optional execution node target: 'auto', 'local', 'hub' (the always-on hub itself), or a paired worker node id ('node_...')." }
+                    "requested_node_id": { "type": "string", "description": "Optional execution node target: 'auto', 'local', 'hub', or a paired worker node id ('node_...'). Use 'hub' only when the user names the hub (its machine name counts), never because of a routing rule, and check the machine list in your context for what is enabled. On the hub, 'local' means 'auto'." }
                 },
                 "required": ["title"],
                 "additionalProperties": false
@@ -539,7 +539,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "unclassified_reason": { "type": "string" },
                     "routing_slot": { "type": "string", "enum": worker_slot_enum_json() },
                     "parent_task_id": { "type": "string", "description": "Existing thread to add the sub-threads to, instead of title, goal and project_id." },
-                    "requested_node_id": { "type": "string", "description": "Optional execution node target for the parent and its sub-threads: 'auto', 'local', or a paired worker node id ('node_...')." },
+                    "requested_node_id": { "type": "string", "description": "Optional execution node target for the parent and its sub-threads: 'auto', 'local', or a paired worker node id ('node_...'). On the hub, 'local' means 'auto'; use 'hub' only when the user names the hub." },
                     "items": subthread_items_schema()
                 },
                 "required": ["items"],
@@ -1379,6 +1379,14 @@ fn load_task(db: &Database, id: &str) -> Result<OrchTask, String> {
     store::get_task(db, id)?.ok_or_else(|| format!("Task '{id}' not found"))
 }
 
+/// why: on the hub an agent writing `local` means nowhere in particular; only `hub` names it.
+fn agent_node_arg(state: &AppState, args: &Value) -> Option<String> {
+    arg_str(args, "requested_node_id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .filter(|s| !(state.server.is_hub() && s.eq_ignore_ascii_case("local")))
+}
+
 async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<Value, String> {
     if let Some(parent_id) = arg_str(args, "parent_task_id") {
         return spawn_own_subthreads(state, &parent_id, args).await;
@@ -1409,9 +1417,7 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
         .take_pending_launcher_node()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let arg_node = arg_str(args, "requested_node_id")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let arg_node = agent_node_arg(state, args);
     let requested_node_id = match pending_launcher_node {
         Some(pin) if !pin.eq_ignore_ascii_case("auto") => Some(pin),
         pending => arg_node.or(pending),
@@ -1425,6 +1431,7 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
         }
         other => other,
     };
+    refuse_hub_pick(state, requested_node_id.as_deref())?;
     if requested_node_id.is_some() {
         refuse_if_excluded(state, requested_node_id.as_deref())?;
     }
@@ -2643,7 +2650,7 @@ async fn execute_tool(
                 block_note: arg_str_raw(&args, "block_note"),
                 autonomy_mode,
                 loop_config,
-                requested_node_id: arg_str(&args, "requested_node_id"),
+                requested_node_id: agent_node_arg(state, &args),
                 repo_id: None,
                 consume_pending_launcher_node: true,
                 start: arg_bool(&args, "start").unwrap_or(true),
@@ -2897,7 +2904,14 @@ async fn execute_tool(
                 }
                 Err(e) => return ToolOutput::err(e),
             }
-            match send_or_queue_task_message(state.app.clone(), task_id, content, Vec::new()).await {
+            match crate::coordination::orchestrator::ticket_manager::send_message(
+                &state.app,
+                &task_id,
+                content,
+                Vec::new(),
+            )
+            .await
+            {
                 Ok((task, queued)) => ToolOutput::ok_json(&json!({
                     "task": task,
                     "started": !queued,

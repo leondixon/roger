@@ -8,6 +8,8 @@ pub struct HubInfo {
     pub machine_id: String,
     pub version: String,
     pub commit: Option<String>,
+    #[serde(default)]
+    pub no_project_work: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -736,6 +736,7 @@ fn to_protocol_capabilities(caps: WorkerCapabilities) -> ProtoWorkerCapabilities
         cached_project_ids: caps.cached_project_ids,
         supports_browser_capture: caps.supports_browser_capture,
         supports_projectless_tasks: caps.supports_projectless_tasks,
+        supports_turbo_leads: caps.supports_turbo_leads,
         supports_terminal: caps.supports_terminal,
         worker_version: caps.worker_version,
         hostname: caps.hostname,

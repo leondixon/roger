@@ -3,8 +3,9 @@ use super::super::activity_summary;
 use super::super::blockers;
 use super::super::bus::has_remaining_pending_gates;
 use super::super::decisions::auto_resolve_pending_decisions_for_task;
+use super::super::nodes::refuse_hub_pick;
 use super::super::runner::{
-    continue_task_turn, drain_queued_messages, refuse_if_excluded, send_or_queue_task_message,
+    continue_task_turn, drain_queued_messages, refuse_if_excluded,
     EXCLUDED_NODE_MARKER, OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING,
 };
 use super::super::store::{self, UpdateOrchTaskParams};
@@ -295,6 +296,24 @@ pub(super) async fn api_resume_task(
         .unwrap_or(DEFAULT_RESUME_PROMPT)
         .to_string();
 
+    match super::super::ticket_manager::unplaced_on_hub(&state, &id).await {
+        Ok(Some(task)) => {
+            return match super::super::ticket_manager::place_follow_up(
+                &state,
+                &task,
+                &prompt,
+                Vec::new(),
+            )
+            .await
+            {
+                Ok(placed) => Json(placed).into_response(),
+                Err(e) => err_resp(turn_start_error_status(&e), e),
+            };
+        }
+        Ok(None) => {}
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+
     match super::super::ticket_manager::retry_checkout_for_resume(&state, &id, &prompt).await {
         Ok(Some(queued)) => return Json(queued).into_response(),
         Ok(None) => {}
@@ -359,20 +378,24 @@ pub(super) async fn api_send_task_message(
     if let Some(ref refusal) = blockers::refusal(&task) {
         return err_resp(StatusCode::CONFLICT, refusal.clone());
     }
-    if let Some(ref req_node) = body.requested_node_id {
-        if let Err(refusal) = refuse_if_excluded(&state, Some(req_node)) {
+    if let Some(req_node) = body.requested_node_id.as_deref() {
+        let req_node = as_this_machine(&state, req_node.to_string());
+        if let Err(refusal) = refuse_hub_pick(&state, Some(&req_node)) {
+            return err_resp(StatusCode::CONFLICT, refusal);
+        }
+        if let Err(refusal) = refuse_if_excluded(&state, Some(&req_node)) {
             return err_resp(StatusCode::CONFLICT, refusal);
         }
         let _ = store::update_task(
             &state.db,
             &id,
             UpdateOrchTaskParams {
-                requested_node_id: Some(Some(req_node.clone())),
+                requested_node_id: Some(Some(req_node)),
                 ..Default::default()
             },
         );
     }
-    match send_or_queue_task_message(state, id, content, body.attachments).await {
+    match super::super::ticket_manager::send_message(&state, &id, content, body.attachments).await {
         Ok((task, _queued)) => Json(task).into_response(),
         Err(e) => err_resp(turn_start_error_status(&e), e),
     }
@@ -650,9 +673,9 @@ pub(super) async fn api_set_task_autonomy(
     }
     if mode == AutonomyMode::Turbo && !task.is_turbo_lead() && task.parent_task_id.is_none() {
         if let Some(refusal) =
-            super::super::turbo::lead_refusal(&state.db, task.project_id.as_deref())
+            super::super::turbo::switch_refusal(&state, &task)
         {
-            return Err((StatusCode::CONFLICT, refusal.to_string()));
+            return Err((StatusCode::CONFLICT, refusal));
         }
     }
     let updated = store::update_task(
@@ -683,6 +706,15 @@ pub(super) async fn api_set_task_autonomy(
 }
 
 
+fn as_this_machine(state: &AppState, node_id: String) -> String {
+    if state.server.is_hub() && super::super::spawn::is_hub_node(&node_id) {
+        "local".to_string()
+    } else {
+        node_id
+    }
+}
+
+
 fn normalize_requested_node_id(raw: Option<&str>) -> Option<String> {
     let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
     if trimmed.eq_ignore_ascii_case("auto") {
@@ -709,7 +741,10 @@ pub(super) async fn api_set_task_node(
             format!("Task '{id}' is cancelled and cannot change execution machine"),
         ));
     }
-    let normalized = normalize_requested_node_id(body.requested_node_id.as_deref());
+    let normalized = normalize_requested_node_id(body.requested_node_id.as_deref())
+        .map(|node_id| as_this_machine(&state, node_id));
+    refuse_hub_pick(&state, normalized.as_deref())
+        .map_err(|refusal| (StatusCode::CONFLICT, refusal))?;
     if normalized.is_some() {
         refuse_if_excluded(&state, normalized.as_deref())
             .map_err(|refusal| (StatusCode::CONFLICT, refusal))?;

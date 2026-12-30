@@ -4,7 +4,7 @@ use super::wire::StartAsk;
 use super::{caller, files, refuse, SyncService};
 use crate::app::{ServerState, AuthContext};
 use crate::coordination::orchestrator::spawn::{
-    spawn_orchestrator_task, HubStart, SpawnTaskError, SpawnTaskRequest,
+    spawn_for_member, HubStart, SpawnTaskError, SpawnTaskRequest,
 };
 use crate::coordination::orchestrator::store;
 use axum::extract::State;
@@ -110,7 +110,7 @@ pub(super) async fn take(
             consume_pending_launcher_node: false,
             ..ask.thread
         };
-        let outcome = spawn_orchestrator_task(&state, thread).await?;
+        let outcome = spawn_for_member(&state, thread).await?;
         started.insert(ask.id, outcome.clone());
         state.sync.nudge();
         Ok::<_, SpawnTaskError>(outcome)

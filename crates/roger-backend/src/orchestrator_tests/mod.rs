@@ -10,6 +10,7 @@ mod autonomy_tests;
 mod blocker_tests;
 mod fallback_tests;
 mod handoff_tests;
+mod hub_placement_tests;
 mod lifecycle_tests;
 mod queued_messages_tests;
 mod repo_card_tests;

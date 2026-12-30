@@ -10,6 +10,10 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 `WorkerNodeManager`, `LocalNodeState`, `NodePlacement` (`Local`/`Remote`/`WaitForNode`), `RemoteTurnEvent`, `WorkerNodeStatus`, `WorkerUpdateState`, `WorkerMismatchKind`, `NodeRoutingDecisionMeta`, `StackProposal`, `WorkerPairCards`, `AwayHome`
 
+## The Hub Is Never Automatic
+
+When `hub_identity.hub` is set, `Local` is not a candidate unless the thread is pinned to `local` or already ran there. This holds for every routing mode, Start now and local-only threads. The worker offline card may list the hub, never recommended, when it is not excluded and project work is on. With project work off, a hub pick is refused.
+
 ## Events
 
 ### Produced

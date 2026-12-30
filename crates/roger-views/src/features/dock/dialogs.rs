@@ -76,6 +76,16 @@ fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
             )
             .icon(IconKind::Bolt),
         );
+        if ctx.state.can_lead_turbo(&task.id) && !ctx.state.is_turbo(&task.id) {
+            items.push(
+                item(
+                    "menu-turbo",
+                    "Switch to Turbo",
+                    UiAction::ToggleCardTurbo(task.id.clone()),
+                )
+                .icon(IconKind::Layers),
+            );
+        }
     }
     if describe_task_loop_badge(task).is_some_and(|badge| badge.active) {
         let stopping = task

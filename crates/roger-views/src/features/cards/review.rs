@@ -504,14 +504,14 @@ impl<'a, 'c> Card<'a, 'c> {
             || task.merged_at.is_some()
             || task.acknowledged_at.is_some();
         if !settled {
-            right = right.child(mode_toggle(
+            right = right.child(crate::features::cards::head::with_turbo_click(ctx, mode_toggle(
                 "card-autonomy-toggle",
                 ctx.state.autonomy_tag(&task.id),
                 ctx.state.is_autonomous(&task.id),
                 UiAction::ToggleCardAutonomy(task.id.clone()),
                 ctx.is_hovered("card-autonomy-toggle"),
                 tokens,
-            ));
+            ), &task.id));
         }
         let pos_text = format!("{} / {total}", index + 1);
         right = right.child(

@@ -933,6 +933,7 @@ impl WorkerServerState {
             cached_project_ids,
             supports_browser_capture: roger_integrations::external::is_browser_capture_available(),
             supports_projectless_tasks: true,
+            supports_turbo_leads: true,
             supports_terminal: self.allow_terminals,
             worker_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             hostname: Some(hostname),
@@ -2489,6 +2490,21 @@ async fn handle_hub_frame(
     }
 }
 
+async fn take_merged_work(
+    state: &WorkerServerState,
+    dispatch: &RemoteTurnDispatch,
+    wt_path: &Path,
+) -> Result<(), String> {
+    let mirror = git_sync::repo_dir(&state.data_dir, &dispatch.project_id)?;
+    for branch in &dispatch.unmerged {
+        git_sync::take_branch(wt_path, &mirror, &branch.branch, &branch.sha).await?;
+    }
+    match dispatch.branch_sha.as_deref() {
+        Some(sha) => git_sync::catch_up_worktree(wt_path, &mirror, sha).await,
+        None => Ok(()),
+    }
+}
+
 async fn run_remote_turn(
     state: WorkerServerState,
     tx: mpsc::UnboundedSender<WorkerToHubFrame>,
@@ -2565,7 +2581,7 @@ async fn run_remote_turn(
         };
         let lock = state.repo_write_lock(&lock_key).await;
         let _writing = lock.lock().await;
-        if let Some(checkout_path) = checkout_path {
+        let made = if let Some(checkout_path) = checkout_path {
             git_sync::ensure_task_worktree_from_checkout(
                 &state.data_dir,
                 &checkout_path,
@@ -2585,6 +2601,12 @@ async fn run_remote_turn(
                 &dispatch.base_sha,
             )
             .await
+        };
+        match made {
+            Ok(wt_path) => take_merged_work(&state, &dispatch, &wt_path)
+                .await
+                .map(|()| wt_path),
+            failed => failed,
         }
     };
     let wt_path = match made {
@@ -3779,6 +3801,8 @@ for raw in sys.stdin:
                     branch: String::new(),
                     base_branch: String::new(),
                     base_sha: String::new(),
+                    branch_sha: None,
+                    unmerged: Vec::new(),
                     use_worktree: false,
                     agent_id: "recap-test".to_string(),
                     model: None,

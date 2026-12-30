@@ -144,7 +144,7 @@ fn regular_layout_has_no_tab_bar() {
 }
 
 #[test]
-fn compact_picker_offers_the_hub_workers_to_a_phone() {
+fn compact_picker_offers_the_hub_and_its_workers_to_a_phone() {
     let mut app = app(390.0, 844.0);
     app.state_mut().this_machine = HubInfo {
         hub: true,
@@ -177,6 +177,10 @@ fn compact_picker_offers_the_hub_workers_to_a_phone() {
             ],
         }));
     assert!(app.state().workers.is_empty());
+    app.state_mut().settings = Some(AppSettings {
+        node_routing_excluded_nodes: vec!["local".into()],
+        ..Default::default()
+    });
 
     run(
         &mut app,
@@ -185,6 +189,9 @@ fn compact_picker_offers_the_hub_workers_to_a_phone() {
             { "op": "click", "test_id": "new-thread-more-options" },
             { "op": "click", "test_id": "launcher-node" },
             { "op": "assert_node", "test_id": "launcher-node-auto" },
+            { "op": "assert_node", "test_id": "launcher-node-local", "label_contains": "pi (hub)" },
+            { "op": "assert_absent", "test_id": "launcher-node-local-badge" },
+            { "op": "assert_absent", "test_id": "launcher-node-hub" },
             { "op": "assert_node", "test_id": "launcher-node-node_studio", "label_contains": "Studio" },
             { "op": "assert_node", "test_id": "launcher-node-node_omarchy", "label_contains": "omarchy" },
             { "op": "click", "test_id": "launcher-node-node_studio" }

@@ -157,6 +157,8 @@ fn dispatch(task_id: &str, run_id: &str, prompt: &str) -> RemoteTurnDispatch {
         branch: String::new(),
         base_branch: String::new(),
         base_sha: String::new(),
+        branch_sha: None,
+        unmerged: Vec::new(),
         use_worktree: false,
         agent_id: "mock".to_string(),
         model: None,

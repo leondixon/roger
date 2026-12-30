@@ -863,7 +863,9 @@ impl AppState {
             .then_some(task.title.as_str());
         let target = self.review_target_project(task);
         let target_node = self.review_target_node(task).map(str::to_string).or_else(|| {
-            (!self.workers.is_empty()).then(|| self.review_effective_node(task))
+            (!self.workers.is_empty())
+                .then(|| self.review_effective_node(task))
+                .filter(|id| id != "auto")
         });
         let picked = self
             .review_card(task_id)

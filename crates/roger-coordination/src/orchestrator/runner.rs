@@ -1239,6 +1239,9 @@ async fn start_turn(
         return Err(refusal);
     }
     super::home::must_run_here(&state.db, &task_id)?;
+    if existing.node_id.is_none() && super::nodes::hub_keeps_off(&state, &existing) {
+        return Err(super::nodes::HUB_WAITS_FOR_WORKER.to_string());
+    }
     if !after_restart {
         refuse_follow_up_on_excluded_machine(&state, &existing)?;
     }

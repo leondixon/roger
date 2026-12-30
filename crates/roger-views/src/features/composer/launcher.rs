@@ -1056,7 +1056,7 @@ pub(crate) fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
 }
 
 fn node_name(ctx: &RenderCtx<'_>) -> String {
-    let chosen = ctx.state.features.composer.node_id.as_deref();
+    let chosen = ctx.state.launcher_node_id();
     let known = chosen.is_none_or(|id| {
         matches!(id, LOCAL_NODE | HUB_NODE)
             || ctx.state.workers.iter().any(|w| w.id == id)
@@ -1132,7 +1132,7 @@ fn preset_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
 }
 
 pub(crate) fn node_chip(ctx: &RenderCtx<'_>) -> Element {
-    let dot = node_status_color(ctx, ctx.state.features.composer.node_id.as_deref());
+    let dot = node_status_color(ctx, ctx.state.launcher_node_id());
     chip(
         ctx,
         Chip {
@@ -1158,7 +1158,7 @@ fn node_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
     let items = new_thread_node_items(
         ctx,
         "launcher-node",
-        ctx.state.features.composer.node_id.as_deref(),
+        ctx.state.launcher_node_id(),
         |node| ComposerAction::SetNode(node).into(),
     );
     let placement = Placement {

@@ -1,10 +1,11 @@
 use super::checkout_queue;
 use super::turbo;
-use super::nodes::{NodePlacement, WorkerNodeManager};
+use super::nodes::{hub_keeps_off, NodePlacement, WorkerNodeManager};
 use super::runner::{
-    spawn_pinned_task_turn, spawn_restart_resume_turn, spawn_task_turn,
-    spawn_task_turn_with_attachments,
+    send_or_queue_task_message, spawn_pinned_task_turn, spawn_restart_resume_turn,
+    spawn_task_turn, spawn_task_turn_with_attachments,
 };
+use super::spawn::is_hub_node;
 use super::store::{self, CreateOrchTaskParams, QueuedStart, UpdateOrchTaskParams};
 use super::ticket_graph::{
     build_ticket_waves, TicketReadiness, TicketWaveCandidate, TicketWaveResponse,
@@ -12,6 +13,7 @@ use super::ticket_graph::{
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
 use crate::state::AppState;
 use crate::integrations::external::{ExternalIntegrations, LinearIssueScope, LinearUpdateReq};
+use crate::models::Attachment;
 use crate::runtime::compute_monitor::{evaluate_thread_cap, AutoPauseTrigger};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -217,7 +219,13 @@ pub async fn spawn_ticket_batch(
                 allow_duplicate_work_key: item.allow_multiple,
                 parent_task_id: None,
                 source_task_ids: Vec::new(),
-                requested_node_id: item.requested_node_id.clone(),
+                requested_node_id: item.requested_node_id.clone().map(|id| {
+                    if state.server.is_hub() && is_hub_node(&id) {
+                        "local".to_string()
+                    } else {
+                        id
+                    }
+                }),
             },
         ) {
             Ok(created) => created,
@@ -372,6 +380,69 @@ pub async fn start_new_thread(
         restart_resume: false,
     };
     start_or_hold(state, task_id, prompt, start).await
+}
+
+/// why: the runner starts a follow-up where the thread is, which for one not yet placed is here.
+pub async fn send_message(
+    state: &AppState,
+    task_id: &str,
+    content: String,
+    attachments: Vec<Attachment>,
+) -> Result<(OrchTask, bool), String> {
+    if let Some(task) = unplaced_on_hub(state, task_id).await? {
+        let task = place_follow_up(state, &task, &content, attachments).await?;
+        let queued = task.status == OrchTaskStatus::Queued;
+        return Ok((task, queued));
+    }
+    send_or_queue_task_message(state.clone(), task_id.to_string(), content, attachments).await
+}
+
+pub(super) async fn unplaced_on_hub(
+    state: &AppState,
+    task_id: &str,
+) -> Result<Option<OrchTask>, String> {
+    let Some(task) = store::get_task(&state.db, task_id)? else {
+        return Ok(None);
+    };
+    let unplaced = task.node_id.is_none()
+        && hub_keeps_off(state, &task)
+        && !state.orchestrator.is_task_busy(task_id).await;
+    Ok(unplaced.then_some(task))
+}
+
+pub(super) async fn place_follow_up(
+    state: &AppState,
+    task: &OrchTask,
+    content: &str,
+    attachments: Vec<Attachment>,
+) -> Result<OrchTask, String> {
+    if let Some(refusal) = super::blockers::refusal(task) {
+        return Err(refusal);
+    }
+    super::home::must_run_here(&state.db, &task.id)?;
+    let _starts = state.orchestrator.lock_starts().await;
+    let held = store::held_prompt(&state.db, &task.id)?.filter(|p| !p.trim().is_empty());
+    let content = content.trim();
+    let resumes = content == super::routes::DEFAULT_RESUME_PROMPT;
+    let prompt = match held {
+        Some(held) if content.is_empty() || resumes => held,
+        Some(held) => format!("{held}\n\n{content}"),
+        None if resumes => task.goal.clone(),
+        None if content.is_empty() && !attachments.is_empty() => "See attached files.".to_string(),
+        None => content.to_string(),
+    };
+    if prompt.trim().is_empty() {
+        return Err("Task prompt cannot be empty".to_string());
+    }
+    let mut start = store::queued_start(&state.db, &task.id)?.unwrap_or(QueuedStart {
+        attachments: Vec::new(),
+        restart_resume: false,
+    });
+    start.attachments.extend(attachments);
+    store::hold_prompt(&state.db, &task.id, &prompt)?;
+    store::set_queued_start(&state.db, &task.id, &start)?;
+    start_held_or_wait(state, task, &start).await?;
+    store::get_task(&state.db, &task.id)?.ok_or_else(|| format!("Task '{}' not found", task.id))
 }
 
 /// why: The caller holds `lock_starts`, so two starts cannot both take the last free place.
@@ -1138,7 +1209,7 @@ pub(super) fn maybe_spawn_offline_fallback(state: &AppState, task_id: &str, node
 
 pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<OrchTask, String> {
     let _starts = state.orchestrator.lock_starts().await;
-    let task = store::get_task(&state.db, task_id)?
+    let mut task = store::get_task(&state.db, task_id)?
         .ok_or_else(|| format!("Task '{task_id}' not found"))?;
     if task.is_blocked() {
         return Err(
@@ -1165,6 +1236,26 @@ pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<
         Some(node_id) => NodePlacement::Remote(node_id.to_string()),
         None => WorkerNodeManager::select_node_for_task(state, &task, project.as_ref(), None),
     };
+    // why: Start now skips waiting for capacity, but must not turn a hub wait into a run here.
+    if state.server.is_hub() {
+        match &placement {
+            NodePlacement::WaitForNode { reason, .. } => {
+                return wait_in_line(state, &task.id, reason);
+            }
+            NodePlacement::Remote(node_id) if task.node_id.is_none() => {
+                task = store::update_task(
+                    &state.db,
+                    &task.id,
+                    UpdateOrchTaskParams {
+                        node_id: Some(Some(node_id.clone())),
+                        ..Default::default()
+                    },
+                )?
+                .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+            }
+            _ => {}
+        }
+    }
     if let Some(plan) = checkout_queue::plan_checkouts(state, &task, project.as_ref(), &placement) {
         if checkout_queue::is_checkout_in_flight(&task.id) {
             return Ok(task);

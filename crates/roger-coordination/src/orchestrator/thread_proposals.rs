@@ -423,7 +423,9 @@ pub fn persist_parsed_proposals(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .and_then(|k| store::normalize_work_key(k).ok());
-                let requested_node_id = route_proposal_node(item.requested_node_id.as_deref());
+                // why: agents write these, and on the hub only naming the hub picks it.
+                let requested_node_id = route_proposal_node(item.requested_node_id.as_deref())
+                    .filter(|node| !(state.server.is_hub() && node == "local"));
                 let blocked_by = resolve_blockers(
                     &state.db,
                     &item.blocked_by.map(BlockedByField::into_ids).unwrap_or_default(),
@@ -831,9 +833,9 @@ pub(super) async fn api_start_thread_proposal(
             return err_resp(StatusCode::NOT_FOUND, "Target thread no longer exists");
         };
 
-        let send_result = runner::send_or_queue_task_message(
-            state.clone(),
-            target_task_id.clone(),
+        let send_result = super::ticket_manager::send_message(
+            &state,
+            &target_task_id,
             claimed.prompt.clone(),
             Vec::new(),
         )

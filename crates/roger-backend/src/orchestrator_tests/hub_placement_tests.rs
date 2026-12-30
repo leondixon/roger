@@ -1,0 +1,434 @@
+use super::lifecycle_fixture::{fixture, git, within_deadline, Fixture};
+use super::node_routing::WAIT_FOR_NODE_OPTION_ID;
+use super::spawn::{spawn_orchestrator_task, SpawnTaskRequest};
+use super::store::{self, UpdateOrchTaskParams};
+use super::ticket_manager::{force_start_queued_task, start_new_thread};
+use super::turbo::switch_refusal;
+use super::turbo_tests::{
+    in_lead_branch, keep_releasing, pair_worker, release, start_slices, wait_until,
+};
+use super::types::{AutonomyMode, OrchDecision, OrchTask, OrchTaskStatus};
+use crate::app::ServerState;
+use roger_protocol::NodeRoutingMode;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+const WAITS: &str = "Waiting for a worker. Pick the hub to run it there.";
+const NO_PROJECT_WORK: &str = "This hub is set to no project work. Pick a worker or Auto.";
+
+async fn hub() -> Fixture {
+    let f = fixture().await;
+    let mut server = ServerState::from(f.state.clone());
+    server.hub_identity.hub = true;
+    server.hub_identity.name = "pi".into();
+    server.bind_ports();
+    unlimited(&f);
+    f
+}
+
+fn unlimited(f: &Fixture) {
+    let mut settings = f.state.db.get_settings().unwrap();
+    settings.compute_max_cpu_pct = u8::MAX;
+    settings.compute_max_gpu_pct = u8::MAX;
+    settings.compute_max_ram_pct = u8::MAX;
+    f.state.db.save_settings(&settings).unwrap();
+}
+
+fn no_project_work(f: &Fixture) {
+    let mut settings = f.state.db.get_settings().unwrap();
+    settings.local_no_project_work = true;
+    f.state.db.save_settings(&settings).unwrap();
+}
+
+fn ask(f: &Fixture, node: Option<&str>) -> SpawnTaskRequest {
+    SpawnTaskRequest {
+        title: "Tidy the notes".into(),
+        prompt: Some("writefile: done.txt".into()),
+        project_id: Some(f.project_id.clone()),
+        agent_id: Some("mock".into()),
+        model: Some("mock-default".into()),
+        requested_node_id: node.map(str::to_string),
+        start: true,
+        ..Default::default()
+    }
+}
+
+fn threads(f: &Fixture) -> usize {
+    store::list_tasks(&f.state.db, None, None, None).unwrap().len()
+}
+
+fn at_rest(task: &OrchTask) -> bool {
+    !matches!(task.status, OrchTaskStatus::Running | OrchTaskStatus::Queued)
+}
+
+fn worker_folder(f: &Fixture, worker: &str, branch: &str) -> Option<PathBuf> {
+    fn folders(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.join(".git").is_file() {
+                found.push(path);
+            } else if path.is_dir() {
+                folders(&path, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    folders(&f.tmp.join(worker).join("worktrees"), &mut found);
+    found
+        .into_iter()
+        .find(|dir| git(dir, &["branch", "--show-current"]) == branch)
+}
+
+#[tokio::test]
+async fn auto_on_the_hub_waits_for_a_worker_in_every_mode() {
+    within_deadline(async {
+        let f = hub().await;
+        let mut waiting = Vec::new();
+        for mode in [
+            NodeRoutingMode::Balanced,
+            NodeRoutingMode::LocalFirst,
+            NodeRoutingMode::PreferWorkers,
+        ] {
+            let mut settings = f.state.db.get_settings().unwrap();
+            settings.node_routing_mode = mode;
+            f.state.db.save_settings(&settings).unwrap();
+            for autonomy_mode in [AutonomyMode::Off, AutonomyMode::Turbo] {
+                let request = SpawnTaskRequest {
+                    autonomy_mode,
+                    ..ask(&f, None)
+                };
+                let task = spawn_orchestrator_task(&f.state, request).await.unwrap().task;
+                let _ = force_start_queued_task(&f.state, &task.id).await.unwrap();
+                let task = f.get(&task.id);
+                assert_eq!(task.status, OrchTaskStatus::Queued, "{mode:?} {task:?}");
+                assert_eq!(task.queue_reason.as_deref(), Some(WAITS), "{mode:?}");
+                assert_eq!((&task.node_id, &task.worktree_path), (&None, &None));
+                assert!(!f.state.orchestrator.is_task_active(&task.id).await);
+                waiting.push(task.id);
+            }
+        }
+
+        let node = pair_worker(&f, "mini", 8, None).await;
+        let releasing = keep_releasing(&f);
+        for id in &waiting {
+            let done = f.wait_for(id, "the waiting thread to run", at_rest).await;
+            assert_eq!(done.node_id.as_deref(), Some(node.as_str()));
+            assert_eq!(done.error, None);
+        }
+        releasing.abort();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_message_to_a_waiting_thread_does_not_start_it_on_the_hub() {
+    within_deadline(async {
+        let f = hub().await;
+        let task = spawn_orchestrator_task(&f.state, ask(&f, None)).await.unwrap().task;
+        let (status, _) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/send", task.id),
+                Some(json!({ "content": "And the readme" })),
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(f.get(&task.id).status, OrchTaskStatus::Queued);
+        assert!(!f.state.orchestrator.is_task_active(&task.id).await);
+        let held = store::held_prompt(&f.state.db, &task.id).unwrap().unwrap();
+        assert!(held.contains("done.txt") && held.contains("And the readme"), "{held}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_thread_that_names_the_hub_runs_there_even_with_a_free_worker() {
+    within_deadline(async {
+        let f = hub().await;
+        pair_worker(&f, "mini", 4, None).await;
+        for node in ["hub", "local"] {
+            let task = spawn_orchestrator_task(&f.state, ask(&f, Some(node))).await.unwrap().task;
+            assert_eq!(task.requested_node_id.as_deref(), Some("local"));
+            let done = f.wait_for(&task.id, "the hub's own turn", at_rest).await;
+            assert_eq!((done.node_id, done.error), (None, None));
+            assert!(Path::new(&done.worktree_path.unwrap()).join("done.txt").is_file());
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_hub_without_project_work_refuses_to_be_picked() {
+    within_deadline(async {
+        let f = hub().await;
+        no_project_work(&f);
+        let before = threads(&f);
+        for project_id in [Some(f.project_id.clone()), None] {
+            let request = SpawnTaskRequest {
+                project_id,
+                ..ask(&f, Some("hub"))
+            };
+            let refused = spawn_orchestrator_task(&f.state, request).await.unwrap_err();
+            assert_eq!(refused.status_code().as_u16(), 409);
+            assert_eq!(refused.into_message(), NO_PROJECT_WORK);
+        }
+        assert_eq!(threads(&f), before);
+
+        let waiting = spawn_orchestrator_task(&f.state, ask(&f, None)).await.unwrap().task;
+        let (status, _) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/send", waiting.id),
+                Some(json!({ "content": "Go", "requested_node_id": "hub" })),
+            )
+            .await;
+        assert_eq!(status, 409);
+        assert_eq!(f.get(&waiting.id).requested_node_id, None);
+
+        let pinned = f.bare_thread("Picked before the setting changed", None);
+        f.patch(
+            &pinned.id,
+            UpdateOrchTaskParams {
+                requested_node_id: Some(Some("local".into())),
+                ..Default::default()
+            },
+        );
+        let held = start_new_thread(&f.state, &pinned.id, "Go".into(), Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(held.status, OrchTaskStatus::Queued);
+        assert_eq!(f.get(&pinned.id).queue_reason.as_deref(), Some(NO_PROJECT_WORK));
+    })
+    .await;
+}
+
+async fn waits_for_a_lost_worker(f: &Fixture, project: bool) -> OrchTask {
+    let task = store::create_task(
+        &f.state.db,
+        store::CreateOrchTaskParams {
+            title: "Wait for the box".into(),
+            goal: "Wait for the box".into(),
+            project_id: project.then(|| f.project_id.clone()),
+            agent_id: "mock".into(),
+            model: "mock-default".into(),
+            requested_node_id: Some("node_gone".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    start_new_thread(&f.state, &task.id, "writefile: done.txt".into(), Vec::new())
+        .await
+        .unwrap()
+}
+
+async fn offline_card(f: &Fixture, task: &OrchTask) -> OrchDecision {
+    let pending = || {
+        store::list_decisions(&f.state.db, Some(&task.id))
+            .unwrap()
+            .into_iter()
+            .find(|d| d.status == "pending")
+    };
+    wait_until("the offline card", || pending().is_some()).await;
+    pending().unwrap()
+}
+
+async fn answer(f: &Fixture, card: &OrchDecision, body: serde_json::Value) {
+    let (status, body) = f
+        .post(&format!("/api/orchestrator/decisions/{}/resolve", card.id), Some(body))
+        .await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test]
+async fn the_offline_card_lists_the_hub_last_and_only_a_choice_runs_it_there() {
+    within_deadline(async {
+        let f = hub().await;
+        let task = waits_for_a_lost_worker(&f, true).await;
+        let card = offline_card(&f, &task).await;
+        let options: Vec<_> = card
+            .options
+            .iter()
+            .map(|o| (o.id.as_str(), o.label.as_str(), o.recommended))
+            .collect();
+        assert_eq!(options[0], ("fallback_node:local", "Run on pi", false));
+        assert_eq!((options[1].0, options[1].2), (WAIT_FOR_NODE_OPTION_ID, true));
+
+        answer(&f, &card, json!({ "answer": "whatever is quickest" })).await;
+        let kept = f.get(&task.id);
+        assert_eq!(kept.status, OrchTaskStatus::Queued);
+        assert_eq!(kept.requested_node_id.as_deref(), Some("node_gone"));
+
+        let other = waits_for_a_lost_worker(&f, true).await;
+        let card = offline_card(&f, &other).await;
+        answer(&f, &card, json!({ "answer": "", "option_id": "fallback_node:local" })).await;
+        let releasing = keep_releasing(&f);
+        let done = f.wait_for(&other.id, "the chosen hub to run it", at_rest).await;
+        releasing.abort();
+        assert_eq!(done.requested_node_id.as_deref(), Some("local"));
+        assert_eq!((done.node_id, done.error), (None, None));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_offline_card_leaves_out_a_hub_that_is_not_enabled() {
+    within_deadline(async {
+        for (excluded, blocked) in [(true, false), (false, true)] {
+            let f = hub().await;
+            let mut settings = f.state.db.get_settings().unwrap();
+            settings.local_no_project_work = blocked;
+            if excluded {
+                settings.node_routing_excluded_nodes = vec!["local".into()];
+            }
+            f.state.db.save_settings(&settings).unwrap();
+            let with_project = waits_for_a_lost_worker(&f, true).await;
+            let without = waits_for_a_lost_worker(&f, false).await;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            for task in [&with_project, &without] {
+                assert_eq!(
+                    store::count_pending_decisions_for_task(&f.state.db, &task.id).unwrap(),
+                    0
+                );
+                assert_eq!(f.get(&task.id).status, OrchTaskStatus::Queued);
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_turbo_thread_on_the_hub_leads_on_a_worker_and_sees_what_the_hub_merged() {
+    within_deadline(async {
+        let f = hub().await;
+        let node = pair_worker(&f, "mini", 4, None).await;
+        let releasing = keep_releasing(&f);
+        let hold = f.tmp.join("release-lead");
+        let request = SpawnTaskRequest {
+            autonomy_mode: AutonomyMode::Turbo,
+            prompt: Some(format!("writefile: lead.txt\nholdturn={}", hold.display())),
+            ..ask(&f, None)
+        };
+        let lead = spawn_orchestrator_task(&f.state, request).await.unwrap().task;
+        wait_until("the lead to be writing on the worker", || {
+            f.get(&lead.id)
+                .branch
+                .and_then(|branch| worker_folder(&f, "mini", &branch))
+                .is_some_and(|dir| dir.join("lead.txt").is_file())
+        })
+        .await;
+
+        let slices = start_slices(&f, &lead.id, &["a", "b"]).await;
+        for slice in &slices {
+            let branch = slice.branch.as_deref().unwrap();
+            assert_eq!(slice.base_branch, f.get(&lead.id).branch);
+            assert_eq!(
+                git(&f.repo, &["show", &format!("{branch}:lead.txt")]),
+                "written by the mock agent"
+            );
+        }
+        std::fs::write(&hold, "").unwrap();
+        release(&f, "a");
+        release(&f, "b");
+        wait_until("both slices to be taken in", || {
+            slices.iter().all(|s| f.get(&s.id).acknowledged_at.is_some())
+        })
+        .await;
+        let lead = f.wait_for(&lead.id, "the lead's next turn", at_rest).await;
+        releasing.abort();
+
+        assert_eq!(lead.node_id.as_deref(), Some(node.as_str()));
+        assert_eq!(lead.error, None);
+        for slice in &slices {
+            let slice = f.get(&slice.id);
+            assert_eq!(slice.node_id.as_deref(), Some(node.as_str()));
+            assert_eq!(slice.error, None);
+        }
+        let there = worker_folder(&f, "mini", lead.branch.as_deref().unwrap()).unwrap();
+        for file in ["lead.txt", "a.txt", "b.txt"] {
+            assert!(in_lead_branch(&f, &lead, file), "{file} on the hub");
+            assert!(there.join(file).is_file(), "{file} on the worker");
+        }
+        assert_eq!(git(&there, &["status", "--porcelain"]), "");
+    })
+    .await;
+}
+
+async fn on_a_worker(f: &Fixture, node: &str) -> OrchTask {
+    let task = spawn_orchestrator_task(&f.state, ask(f, Some(node))).await.unwrap().task;
+    f.wait_for(&task.id, "the first turn on the worker", at_rest).await
+}
+
+async fn set_mode(f: &Fixture, id: &str, mode: &str) -> (u16, serde_json::Value) {
+    f.post(
+        &format!("/api/orchestrator/tasks/{id}/autonomy"),
+        Some(json!({ "autonomy_mode": mode })),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_thread_on_a_worker_switches_to_turbo_and_back_without_losing_slices() {
+    within_deadline(async {
+        for turned_off in [false, true] {
+            let f = fixture().await;
+            unlimited(&f);
+            let node = pair_worker(&f, "mini", 4, None).await;
+            let releasing = keep_releasing(&f);
+            let lead = on_a_worker(&f, &node).await;
+            assert_eq!(set_mode(&f, &lead.id, "turbo").await.0, 200);
+
+            let slices = start_slices(&f, &lead.id, &["a", "b"]).await;
+            if turned_off {
+                assert_eq!(set_mode(&f, &lead.id, "off").await.0, 200);
+            }
+            release(&f, "a");
+            release(&f, "b");
+            wait_until("both slices to be taken in", || {
+                slices.iter().all(|s| f.get(&s.id).acknowledged_at.is_some())
+            })
+            .await;
+            let lead = f.wait_for(&lead.id, "the lead's next turn", at_rest).await;
+            releasing.abort();
+
+            assert_eq!(lead.node_id.as_deref(), Some(node.as_str()));
+            assert_eq!(lead.error, None);
+            let there = worker_folder(&f, "mini", lead.branch.as_deref().unwrap()).unwrap();
+            for file in ["done.txt", "a.txt", "b.txt"] {
+                assert!(in_lead_branch(&f, &lead, file), "{file} here");
+                assert!(there.join(file).is_file(), "{file} on the worker");
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_worker_that_cannot_take_merged_slices_is_not_asked_to_lead() {
+    within_deadline(async {
+        let f = fixture().await;
+        unlimited(&f);
+        let node = pair_worker(&f, "mini", 4, None).await;
+        let thread = on_a_worker(&f, &node).await;
+        let mut record = f.state.db.get_worker_node(&node).unwrap().unwrap();
+        record.capabilities.supports_turbo_leads = false;
+        f.state
+            .db
+            .update_worker_node_runtime(
+                &node,
+                record.status,
+                Some(&record.capabilities),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+
+        let (status, _) = set_mode(&f, &thread.id, "turbo").await;
+
+        assert_eq!(status, 409);
+        let why = switch_refusal(&f.state, &f.get(&thread.id)).unwrap();
+        assert!(why.contains("mini needs to be updated"), "{why}");
+        assert_eq!(f.get(&thread.id).autonomy_mode, AutonomyMode::Off);
+    })
+    .await;
+}
