@@ -30,7 +30,7 @@ web-sys = { workspace = true, features = [
     "CssStyleDeclaration", "DomRect", "EventTarget", "Event", "PointerEvent", "MouseEvent",
     "WheelEvent", "KeyboardEvent", "InputEvent", "CompositionEvent", "VisualViewport",
     "Performance", "console", "AddEventListenerOptions", "Location", "Navigator", "Clipboard",
-    "HtmlIFrameElement", "Node", "DomTokenList",
+    "HtmlIFrameElement", "Node", "DomTokenList", "FocusOptions",
 ] }
 
 [lints]

@@ -2,7 +2,7 @@ use crate::link::WebLink;
 use crate::source::FrameSource;
 use crate::{surfaces, text_input};
 use roger_core::{
-    Color, FrameOutput, InputEvent, KeyCode, Modifiers, NativeAction, Size, UiAction, ViewMode,
+    Color, FrameOutput, InputEvent, KeyCode, Modifiers, NativeAction, Point, Size, UiAction, ViewMode,
 };
 use roger_kit::{Clipboard, Host, Interaction, MemoryClipboard};
 use roger_state::{AppState, BackendClient, BackendEffect, WakeCallback};
@@ -10,6 +10,7 @@ use roger_text::FontEngine;
 use roger_tokens::TokenStore;
 use std::convert::Infallible;
 use std::path::Path;
+use std::rc::Rc;
 
 const MAX_SETTLE_PASSES: usize = 6;
 
@@ -20,10 +21,10 @@ pub struct RogerFrame {
     ui: Interaction,
     clipboard: MemoryClipboard,
     link: Option<WebLink>,
-    last: Option<FrameOutput>,
+    last: Option<Rc<FrameOutput>>,
     viewport: Size,
     started_ms: f64,
-    editing: bool,
+    editing: Option<String>,
 }
 
 fn now_sec() -> f64 {
@@ -62,7 +63,7 @@ impl RogerFrame {
             last: None,
             viewport: Size::new(390.0, 844.0),
             started_ms: now_sec() * 1000.0,
-            editing: false,
+            editing: None,
         }
     }
 
@@ -128,14 +129,18 @@ impl RogerFrame {
     fn sync_text_input(&mut self, frame: &FrameOutput) {
         match self.ui.ime_area(frame) {
             Some(area) => {
-                text_input::focus_text_input(surfaces::on_page(area));
-                self.editing = true;
+                let field = &self.ui.focus.focused_test_id;
+                let moved = self.editing != *field;
+                text_input::place_text_input(surfaces::on_page(area), moved);
+                if moved {
+                    self.editing.clone_from(field);
+                }
             }
-            None if self.editing => {
-                text_input::blur_text_input();
-                self.editing = false;
+            None => {
+                if self.editing.take().is_some() {
+                    text_input::blur_text_input();
+                }
             }
-            None => {}
         }
     }
 
@@ -157,7 +162,7 @@ impl RogerFrame {
 }
 
 impl FrameSource for RogerFrame {
-    fn frame(&mut self, viewport: Size, _scale: f32, _time_sec: f64) -> FrameOutput {
+    fn frame(&mut self, viewport: Size, _scale: f32, _time_sec: f64) -> Rc<FrameOutput> {
         self.viewport = viewport;
         if let Some(link) = self.link.as_mut() {
             link.drain(&mut self.state);
@@ -177,7 +182,8 @@ impl FrameSource for RogerFrame {
         }
         self.sync_text_input(&frame);
         surfaces::sync(&frame.web_surfaces, viewport);
-        self.last = Some(frame.clone());
+        let frame = Rc::new(frame);
+        self.last = Some(Rc::clone(&frame));
         frame
     }
 
@@ -238,6 +244,16 @@ impl FrameSource for RogerFrame {
         self.ui.is_animating()
             || self.ui.is_settling(now)
             || self.link.as_ref().is_some_and(WebLink::has_pending)
+    }
+
+    fn types_at(&self, point: Point) -> bool {
+        let (Some(frame), Some(id)) = (&self.last, &self.editing) else {
+            return false;
+        };
+        frame
+            .interaction
+            .editor(id)
+            .is_some_and(|editor| editor.viewport.contains(point))
     }
 
     fn background(&self) -> Color {

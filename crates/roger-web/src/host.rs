@@ -28,6 +28,7 @@ struct Host {
     dirty: bool,
     raf_pending: bool,
     frames: u32,
+    tapped: Option<Point>,
 }
 
 type Shared = Rc<RefCell<Host>>;
@@ -266,6 +267,7 @@ fn install_pointer(host: &Shared, canvas: &HtmlCanvasElement) -> Result<(), JsVa
         let point = point_of(&c, &event);
         if event.pointer_type() == "touch" {
             let events = h.borrow_mut().gestures.up(event.pointer_id(), now_ms());
+            h.borrow_mut().tapped = (!events.is_empty()).then_some(point);
             deliver(&h, events);
             schedule(&h);
         } else {
@@ -277,6 +279,29 @@ fn install_pointer(host: &Shared, canvas: &HtmlCanvasElement) -> Result<(), JsVa
             deliver(&h, vec![InputEvent::PointerUp { point, button }]);
         }
     })?;
+
+    let h = Rc::clone(host);
+    let touch_end = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        // why: the mouse events that follow a touch would take focus from the text field.
+        event.prevent_default();
+        let Some(point) = h.borrow_mut().tapped.take() else {
+            return;
+        };
+        text_input::during_tap(|| {
+            let mut h = h.borrow_mut();
+            h.dirty = false;
+            h.render();
+            h.source.types_at(point)
+        });
+    });
+    let options = web_sys::AddEventListenerOptions::new();
+    options.set_passive(false);
+    canvas.add_event_listener_with_callback_and_add_event_listener_options(
+        "touchend",
+        touch_end.as_ref().unchecked_ref(),
+        &options,
+    )?;
+    touch_end.forget();
 
     let h = Rc::clone(host);
     listen(target, "pointercancel", move |_: PointerEvent| {
@@ -436,6 +461,7 @@ pub async fn run(source: Box<dyn FrameSource>) -> Result<(), JsValue> {
         dirty: true,
         raf_pending: false,
         frames: 0,
+        tapped: None,
     }));
 
     HOST.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&host)));

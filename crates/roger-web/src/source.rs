@@ -2,11 +2,15 @@ use roger_core::{
     Border, Color, CornerRadii, FontKind, FontWeight, FrameOutput, InputEvent, PaintCommand, Point,
     PointerButton, Rect, Size, TextAlign, TextStyle,
 };
+use std::rc::Rc;
 
 pub trait FrameSource {
-    fn frame(&mut self, viewport: Size, scale: f32, time_sec: f64) -> FrameOutput;
+    fn frame(&mut self, viewport: Size, scale: f32, time_sec: f64) -> Rc<FrameOutput>;
     fn input(&mut self, event: InputEvent);
     fn wants_redraw(&self) -> bool {
+        false
+    }
+    fn types_at(&self, _point: Point) -> bool {
         false
     }
     fn background(&self) -> Color {
@@ -64,7 +68,7 @@ impl TestFrame {
 }
 
 impl FrameSource for TestFrame {
-    fn frame(&mut self, viewport: Size, _scale: f32, time_sec: f64) -> FrameOutput {
+    fn frame(&mut self, viewport: Size, _scale: f32, time_sec: f64) -> Rc<FrameOutput> {
         self.last_viewport = viewport;
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
         let ink = Color::rgb(0.93, 0.93, 0.95);
@@ -123,10 +127,10 @@ impl FrameSource for TestFrame {
         }
         list.push(PaintCommand::PopClip);
 
-        FrameOutput {
+        Rc::new(FrameOutput {
             paint_list: list,
             ..FrameOutput::default()
-        }
+        })
     }
 
     fn input(&mut self, event: InputEvent) {
