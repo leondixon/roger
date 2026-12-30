@@ -4,8 +4,8 @@ use crate::logic::integrations::engine_setup::{
     TierId,
 };
 use crate::logic::integrations::model_presets::{
-    builtin_model_presets, create_custom_preset, custom_model_presets, preset_settings_patch,
-    update_custom_preset, ResolvedPreset,
+    active_preset_name, builtin_model_presets, create_custom_preset, custom_model_presets,
+    preset_settings_patch, update_custom_preset, ResolvedPreset,
 };
 use crate::logic::integrations::models::{
     build_model_families_for_agent, build_unified_model_families, find_family_for_model,
@@ -123,6 +123,17 @@ impl AppState {
         let settings = self.settings.as_ref();
         let saved = settings.and_then(|s| fallback_of(s, profile));
         saved.is_some_and(|saved| *saved != TierFallbackProfile::default())
+    }
+
+    pub fn active_preset_label(&self) -> String {
+        let Some(settings) = self.settings.as_ref() else {
+            return "Custom".to_string();
+        };
+        active_preset_name(
+            &saved_tier_choices(settings),
+            &self.model_presets(),
+            self.features.settings.draft.selected_preset.as_deref(),
+        )
     }
 
     pub fn model_presets(&self) -> Vec<ResolvedPreset> {

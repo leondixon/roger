@@ -227,6 +227,10 @@ pub enum OrchEvent {
         #[serde(default)]
         switched: bool,
     },
+    ModelChanged {
+        task_id: String,
+        change: ModelChange,
+    },
     #[serde(other)]
     Unknown,
 }
