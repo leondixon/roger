@@ -1,7 +1,8 @@
 use crate::app::{AppState, ServerState};
+use crate::coordination::orchestrator::nodes::worker_offline_reason;
 use crate::http::err_resp;
 use crate::worker::protocol::{
-    PatchWorkerReq, WorkerNodeStatus, WorkerPairReq, WorkerSetProjectsRootReq,
+    PatchWorkerReq, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerSetProjectsRootReq,
     WorkerSetRepoPathReq, WorkerSyncConfigReq,
 };
 use axum::extract::{Path, State};
@@ -111,28 +112,27 @@ async fn api_test_worker(State(state): State<AppState>, Path(id): Path<String>) 
     }
 }
 
-async fn api_update_worker(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    match state.workers.update_node(&state, &id).await {
+fn update_response(result: Result<WorkerNodeView, String>) -> Response {
+    match result {
         Ok(view) => Json(view).into_response(),
-        Err(e) if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
-        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+        Err(e) => match worker_offline_reason(&e) {
+            Some(reason) => err_resp(StatusCode::CONFLICT, reason.to_string()),
+            None if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
+            None => err_resp(StatusCode::BAD_GATEWAY, e),
+        },
     }
+}
+
+async fn api_update_worker(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    update_response(state.workers.update_node(&state, &id).await)
 }
 
 async fn api_update_worker_when_idle(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    match state.workers.update_node_when_idle(&state, &id).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
-        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
-    }
+    update_response(state.workers.update_node_when_idle(&state, &id).await)
 }
 
 async fn api_force_update_worker(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    match state.workers.force_update_node(&state, &id).await {
-        Ok(view) => Json(view).into_response(),
-        Err(e) if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
-        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
-    }
+    update_response(state.workers.force_update_node(&state, &id).await)
 }
 
 async fn api_sync_worker_config(
@@ -283,13 +283,21 @@ async fn api_set_worker_repo_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::protocol::{WorkerNodeRecord, WorkerNodeView};
+    use crate::worker::protocol::WorkerNodeRecord;
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
     use crate::db::Database;
     use tower::ServiceExt;
 
     async fn test_worker_at(url: String) -> (StatusCode, serde_json::Value, WorkerNodeRecord) {
+        post_to_worker(url, WorkerNodeStatus::Online, "test").await
+    }
+
+    async fn post_to_worker(
+        url: String,
+        status: WorkerNodeStatus,
+        action: &str,
+    ) -> (StatusCode, serde_json::Value, WorkerNodeRecord) {
         let dir = std::env::temp_dir().join(format!("roger-worker-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let state = AppState::new_with_data_dir(
@@ -313,7 +321,7 @@ mod tests {
                 auto_sync_configs: false,
                 routing_priority: 100,
                 max_slots_override: None,
-                status: WorkerNodeStatus::Online,
+                status,
                 capabilities: Default::default(),
                 telemetry: Default::default(),
                 synced_config_hash: None,
@@ -328,7 +336,7 @@ mod tests {
         let response = router()
             .with_state(state.clone().into())
             .oneshot(
-                Request::post("/api/workers/node_test/test")
+                Request::post(format!("/api/workers/node_test/{action}"))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -356,6 +364,24 @@ mod tests {
             .last_error
             .is_some_and(|e| e.starts_with("Failed to reach worker")));
         assert_eq!(saved.status, WorkerNodeStatus::Offline);
+    }
+
+    #[tokio::test]
+    async fn updating_an_offline_worker_is_a_conflict_not_a_hub_failure() {
+        for action in ["update", "update-when-idle", "force-update"] {
+            let (status, body, _) = post_to_worker(
+                "http://127.0.0.1:9".into(),
+                WorkerNodeStatus::Offline,
+                action,
+            )
+            .await;
+
+            assert_eq!(status, StatusCode::CONFLICT, "{action}: {body}");
+            assert_eq!(
+                body["error"],
+                "Mac Mini is offline. Update it when it reconnects."
+            );
+        }
     }
 
     #[tokio::test]
