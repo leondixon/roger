@@ -91,6 +91,14 @@ pub fn is_worker_offline_error(err: &str) -> bool {
     err.starts_with(WORKER_OFFLINE_ERR_PREFIX)
 }
 
+pub fn worker_offline_reason(err: &str) -> Option<&str> {
+    err.strip_prefix(WORKER_OFFLINE_ERR_PREFIX)
+}
+
+fn offline_update_reason(name: &str) -> String {
+    format!("{name} is offline. Update it when it reconnects.")
+}
+
 fn is_sync_transport_error(err: &str) -> bool {
     err.starts_with("Failed to reach worker ")
         || err.starts_with("Failed to fetch worker repo refs:")
@@ -3466,6 +3474,12 @@ impl WorkerNodeManager {
         let target_build = plan.as_ref().map(self_update::WorkerUpdatePlan::target_id);
 
         if manual {
+            if node.status == WorkerNodeStatus::Offline {
+                return Err(format!(
+                    "{WORKER_OFFLINE_ERR_PREFIX}{}",
+                    offline_update_reason(&node.name)
+                ));
+            }
             {
                 let mut guard = self
                     .update_trackers
@@ -3622,6 +3636,11 @@ impl WorkerNodeManager {
             .await
         {
             Ok(r) => r,
+            Err(e) if e.is_connect() => {
+                let reason = offline_update_reason(&node.name);
+                self.record_update_failure(state, node_id, Some(target_key), reason.clone(), true);
+                return Err(format!("{WORKER_OFFLINE_ERR_PREFIX}{reason}"));
+            }
             Err(e) => {
                 let err = format!("Could not trigger git self-update on {}: {e}", node.name);
                 self.record_update_failure(state, node_id, Some(target_key), err.clone(), true);
@@ -3793,8 +3812,17 @@ impl WorkerNodeManager {
             .await
         {
             Ok(r) => r,
+            Err(e) if e.is_connect() => {
+                let reason = offline_update_reason(&node.name);
+                self.record_update_failure(state, node_id, Some(build), reason.clone(), true);
+                return Err(format!("{WORKER_OFFLINE_ERR_PREFIX}{reason}"));
+            }
             Err(e) => {
-                let err = format!("Could not send the update to {}: {e}", node.name);
+                let err = format!(
+                    "Could not send the update to {}: {}",
+                    node.name,
+                    format_reqwest_error(&e)
+                );
                 self.record_update_failure(state, node_id, Some(build), err.clone(), true);
                 return Err(err);
             }
@@ -4216,7 +4244,14 @@ impl WorkerNodeManager {
                 Ok(resp) => {
                     let status = resp.status();
                     let body = resp.text().await.unwrap_or_default();
-                    let err = format!("Worker sync-origin failed ({status}): {body}");
+                    let err = if is_out_of_space(status, &body) {
+                        format!(
+                            "Worker '{}' has no space left on device while syncing with origin ({status}): {body}",
+                            node.name
+                        )
+                    } else {
+                        format!("Worker sync-origin failed ({status}): {body}")
+                    };
                     super::origin_sync::record_and_emit_status(
                         state,
                         ProjectOriginStatus {
@@ -4395,11 +4430,7 @@ impl WorkerNodeManager {
                 if is_broken_tracking_ref_error(&body) {
                     return Ok(base_sha);
                 }
-                let lower = body.to_ascii_lowercase();
-                if status == reqwest::StatusCode::INSUFFICIENT_STORAGE
-                    || lower.contains("no space left on device")
-                    || lower.contains("os error 28")
-                {
+                if is_out_of_space(status, &body) {
                     return Err(format!(
                         "Worker '{}' has no space left on device while syncing git bundle ({status}): {body}",
                         node.name
@@ -7040,6 +7071,13 @@ async fn resolve_local_base_sha(repo_dir: &Path, base_branch: &str) -> Result<St
     run_git_capture(repo_dir, &["rev-parse", "HEAD"]).await
 }
 
+fn is_out_of_space(status: reqwest::StatusCode, body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    status == reqwest::StatusCode::INSUFFICIENT_STORAGE
+        || lower.contains("no space left on device")
+        || lower.contains("os error 28")
+}
+
 fn is_broken_tracking_ref_error(body: &str) -> bool {
     body.contains("show-ref: bad ref refs/remotes/")
 }
@@ -9559,6 +9597,45 @@ mod tests {
         let view = state.workers.view_for_record(&state, rec);
         assert!(view.update_available);
         assert_eq!(view.mismatch, Some(WorkerMismatchKind::MissingBuildId));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn updating_an_unreachable_worker_answers_that_it_is_offline() {
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_secs(60), Duration::from_secs(60));
+        let build = self_update::build_id().unwrap().to_string();
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reads.clone();
+        state.workers.set_test_build_reader(Some(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok((b"fake-binary".to_vec(), build.clone()))
+        })));
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        insert_worker_in_db(&state, "node_gone", "omarchy", &url, "tok", false);
+
+        let press_update = || async {
+            let err = state.workers.update_node(&state, "node_gone").await.unwrap_err();
+            worker_offline_reason(&err).map(str::to_string)
+        };
+        let offline = Some("omarchy is offline. Update it when it reconnects.".to_string());
+
+        assert_eq!(press_update().await, offline);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        let rec = state.db.get_worker_node("node_gone").unwrap().unwrap();
+        let view = state.workers.view_for_record(&state, rec);
+        assert_eq!(view.update_status.state, WorkerUpdateState::Failed);
+        assert_eq!(view.update_status.error, offline);
+
+        state
+            .workers
+            .mark_node_offline(&state, "node_gone", "Worker heartbeat timed out")
+            .await;
+        assert_eq!(press_update().await, offline);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
 
         let _ = std::fs::remove_dir_all(dir);
     }

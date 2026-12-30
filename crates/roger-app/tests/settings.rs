@@ -475,6 +475,7 @@ fn a_worker_on_an_older_build_offers_the_update() {
         json!([{ "op": "assert_absent", "test_id": "worker-upgrade-studio" }]),
     );
 
+    state.workers[0].status = WorkerNodeStatus::Online;
     state.workers[0].update_available = true;
     let mut app = harness(state);
     run(
@@ -901,6 +902,12 @@ fn offline_worker_hides_build_mismatch_toast_banner_and_badges() {
     assert!(!tree.contains("Hub:"), "{tree}");
     assert!(tree.contains("Offline"), "{tree}");
     assert!(tree.contains("Worker heartbeat timed out"), "{tree}");
+    let frame = app.render_frame().unwrap();
+    let update = frame
+        .ui_tree
+        .find_by_test_id("worker-upgrade-omarchy")
+        .unwrap();
+    assert!(update.disabled);
     shots(&mut app, "workers-offline-no-mismatch");
 }
 
