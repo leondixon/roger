@@ -4,7 +4,7 @@ use crate::providers::resolve_claude_cli;
 use std::path::Path;
 
 /// The UI offers an "Open setup" button for any error ending in this.
-pub const OPEN_SETUP_SUFFIX: &str = "Open setup to fix it.";
+pub use roger_protocol::OPEN_SETUP_SUFFIX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineProblem {

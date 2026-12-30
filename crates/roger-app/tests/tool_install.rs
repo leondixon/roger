@@ -1,6 +1,9 @@
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use roger_core::{CanvasMode, NativeAction, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_core::{
+    CanvasMode, NativeAction, ResolvedTokens, SettingsSection, Size, TextMeasurer, UiAction,
+    ViewMode,
+};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
@@ -245,6 +248,9 @@ fn a_held_merge_installs_the_missing_tool_in_a_panel_beside_the_card() {
     assert_eq!(app.state().deck_cards().len(), 1, "the terminal is not a second card");
     for (name, size) in [("wide", WIDE), ("narrow", NARROW), ("phone", PHONE)] {
         app.set_viewport(size);
+        if name == "phone" {
+            run(&mut app, json!([{ "op": "click", "test_id": "compact-tab-cards" }]));
+        }
         run(&mut app, json!([{ "op": "assert_node", "test_id": "action-panel" }]));
         shot(&mut app, name);
     }
@@ -356,10 +362,8 @@ fn a_thread_stopped_by_missing_node_offers_the_install_where_it_ran() {
 #[test]
 fn worker_settings_list_missing_tools_and_install_them_in_the_terminal_section() {
     let mut app = app(held(), worker());
-    run(
-        &mut app,
-        json!([{ "op": "action", "action": { "OpenSettings": "Workers" } }]),
-    );
+    app.state_mut()
+        .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
     app.take_effects();
     run(
         &mut app,

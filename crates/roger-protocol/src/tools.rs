@@ -176,6 +176,8 @@ pub struct ToolFix {
     pub sign_in_only: bool,
 }
 
+pub const OPEN_SETUP_SUFFIX: &str = "Open setup to fix it.";
+
 pub fn tool_fix_for_error(error: &str) -> Option<ToolFix> {
     let error = error.trim();
     let fix = |tool, sign_in_only| {
@@ -187,7 +189,7 @@ pub fn tool_fix_for_error(error: &str) -> Option<ToolFix> {
     if error.starts_with("GitHub CLI (gh) is not installed") {
         return fix(ToolId::GithubCli, false);
     }
-    if !error.ends_with("Open setup to fix it.") {
+    if !error.ends_with(OPEN_SETUP_SUFFIX) {
         return None;
     }
     if error.contains("Claude Code isn't installed.") {

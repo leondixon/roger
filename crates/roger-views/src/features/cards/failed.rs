@@ -11,7 +11,7 @@ use roger_core::{
 };
 use roger_kit::{badge, divider, hstack, label, mono_line, wrapping_row, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
-use roger_protocol::{AutofixLinkState, OrchAutofixLink, TaskCommand};
+use roger_protocol::{AutofixLinkState, OrchAutofixLink, TaskCommand, OPEN_SETUP_SUFFIX};
 use roger_state::logic::integrations::engine_setup::needs_setup;
 use roger_state::logic::threads::assignments::{
     assigned_issue_key, internal_ticket_id, is_auto_fix_task,
@@ -114,10 +114,14 @@ pub fn build_failed_card(
         .map(str::trim)
         .filter(|e| !e.is_empty())
         .unwrap_or("This thread stopped with an error.");
-    let error_text = strip_status_refs(raw_error).into_owned();
+    let mut error_text = strip_status_refs(raw_error).into_owned();
     let mut banner_actions = Vec::new();
     let offer = ctx.state.failed_tool_offer(task);
-    if offer.is_none() && needs_setup(raw_error) {
+    if offer.is_some() {
+        if let Some(problem) = error_text.strip_suffix(OPEN_SETUP_SUFFIX) {
+            error_text = problem.trim_end().to_string();
+        }
+    } else if needs_setup(raw_error) {
         banner_actions.push(small_button(
             ctx,
             "failed-open-setup",
