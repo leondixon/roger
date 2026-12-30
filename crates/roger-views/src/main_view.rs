@@ -176,6 +176,7 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
         );
     }
 
+    root = root.children(crate::features::dock::flag_dialog(ctx));
     root = root.children(crate::features::setup::build_setup_modal(ctx));
     // why: Settings opened from a paused card or the project editor has to sit above it.
     let settings_on_top = ctx.state.paused_card_task_id.is_some()

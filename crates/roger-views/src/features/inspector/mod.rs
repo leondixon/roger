@@ -96,6 +96,7 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
     root = root.child(main);
 
     root = root.children(header::switcher_menu(ctx, task));
+    root = root.children(header::model_menu(ctx, task));
 
     if state.action_in_repo_menu_open && state.can_action_in_repo(task) {
         root = root.child(crate::overlays::build_action_in_repo_popover(

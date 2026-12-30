@@ -281,10 +281,25 @@ impl OrchestratorCoordinator {
 
     pub fn publish_event(&self, state: &AppState, event: OrchEvent) {
         if !event.is_ephemeral() {
-            if let Ok(payload) = serde_json::to_value(&event) {
-                let _ = store::record_event(&state.db, event.event_type(), event.task_id(), &payload);
+            if let Err(e) = Self::record_event(state, &event) {
+                eprintln!("[orchestrator] cannot record {}: {e}", event.event_type());
             }
         }
+        self.fan_out(state, event);
+    }
+
+    pub fn publish_recorded_event(&self, state: &AppState, event: OrchEvent) -> Result<(), String> {
+        Self::record_event(state, &event)?;
+        self.fan_out(state, event);
+        Ok(())
+    }
+
+    fn record_event(state: &AppState, event: &OrchEvent) -> Result<(), String> {
+        let payload = serde_json::to_value(event).map_err(|e| e.to_string())?;
+        store::record_event(&state.db, event.event_type(), event.task_id(), &payload).map(|_| ())
+    }
+
+    fn fan_out(&self, state: &AppState, event: OrchEvent) {
         let refresh_trigger: Option<(String, SummaryRefreshPriority)> = match &event {
             OrchEvent::TaskCompleted { task_id, .. }
             | OrchEvent::TaskTurnFinished { task_id, .. }
@@ -331,7 +346,8 @@ impl OrchestratorCoordinator {
             | OrchEvent::TaskTestRunUpdated { .. }
             | OrchEvent::ProjectOriginStatus { .. }
             | OrchEvent::RepoCheckoutUpdated { .. }
-            | OrchEvent::RoutingCorrected { .. } => None,
+            | OrchEvent::RoutingCorrected { .. }
+            | OrchEvent::ModelChanged { .. } => None,
         };
         let _ = self.bus_tx.send(event.clone());
         state
@@ -611,11 +627,27 @@ impl OrchestratorCoordinator {
     /// Interrupt a turn that already handed back and wait for it to release the task, so a
     /// follow-up can start without two turns overlapping. Busy turns are left alone.
     pub async fn supersede_handed_back_turn(&self, task_id: &str, release_timeout: Duration) {
+        self.supersede_if(task_id, release_timeout, |entry| entry.handed_back)
+            .await;
+    }
+
+    pub async fn supersede_turn(&self, task_id: &str, release_timeout: Duration) {
+        self.supersede_if(task_id, release_timeout, |_| true).await;
+        self.abort_loop_check(task_id, LoopCheckAbortReason::UserStopped)
+            .await;
+    }
+
+    async fn supersede_if(
+        &self,
+        task_id: &str,
+        release_timeout: Duration,
+        applies: impl Fn(&ActiveTaskEntry) -> bool,
+    ) {
         let (run_id, released_rx) = {
             let mut guard = self.active_tasks.lock().await;
             let Some(entry) = guard
                 .get_mut(task_id)
-                .filter(|e| e.handed_back && e.cancel_reason.is_none())
+                .filter(|e| applies(e) && e.cancel_reason.is_none())
             else {
                 return;
             };
