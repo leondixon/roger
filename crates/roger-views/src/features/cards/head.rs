@@ -7,7 +7,7 @@ use roger_core::{
 };
 use roger_kit::{button, hstack, menu, status_dot, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
-use roger_protocol::{NodeRoutingMode, OrchTask, WorkerNodeStatus};
+use roger_protocol::{HubWorkerView, NodeRoutingMode, OrchTask, WorkerNodeStatus};
 use roger_state::features::settings::hub::{HubStatusTone, HUB_NODE};
 use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::provider_limits::with_standing_in_note;
@@ -277,8 +277,14 @@ pub(crate) fn node_label(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> String {
             .workers
             .iter()
             .find(|w| w.id == id)
-            .map_or_else(|| id.to_string(), |w| w.name.clone()),
+            .map(|w| w.name.clone())
+            .or_else(|| hub_worker(ctx, id).map(|w| w.name.clone()))
+            .unwrap_or_else(|| id.to_string()),
     }
+}
+
+fn hub_worker<'a>(ctx: &RenderCtx<'a>, id: &str) -> Option<&'a HubWorkerView> {
+    ctx.state.features.settings.hub.workers.iter().find(|w| w.id == id)
 }
 
 pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> Option<Color> {
@@ -293,8 +299,11 @@ pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> O
             HubStatusTone::Danger => ctx.tokens.danger,
         });
     }
-    let worker = ctx.state.workers.iter().find(|w| w.id == id)?;
-    Some(worker_status_color(worker.status, ctx.tokens))
+    let status = match ctx.state.workers.iter().find(|w| w.id == id) {
+        Some(worker) => worker.status,
+        None => hub_worker(ctx, id)?.status,
+    };
+    Some(worker_status_color(status, ctx.tokens))
 }
 
 fn is_node_excluded(ctx: &RenderCtx<'_>, node_id: &str) -> bool {
@@ -407,6 +416,23 @@ pub(crate) fn node_menu_items(
         entry.separator_before = index == 0;
         entry
     }));
+    if ctx.state.workers.is_empty() {
+        items.extend(ctx.state.features.settings.hub.workers.iter().enumerate().map(
+            |(index, worker)| {
+                let mut entry = MenuItem::new(
+                    format!("{id_prefix}-{}", worker.id),
+                    worker.name.clone(),
+                    make_action(Some(worker.id.clone())),
+                )
+                .checked(chosen == Some(worker.id.as_str()))
+                .hint(format!("{}/{}", worker.active_slots, worker.max_slots));
+                entry.icon = Some(IconKind::Server);
+                entry.icon_color = Some(worker_status_color(worker.status, ctx.tokens));
+                entry.separator_before = index == 0;
+                entry
+            },
+        ));
+    }
     items
 }
 
@@ -454,6 +480,7 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element
             .iter()
             .find(|w| w.id == id)
             .map(|w| w.name.clone())
+            .or_else(|| hub_worker(ctx, id).map(|w| w.name.clone()))
             .or_else(|| current_name.map(str::to_string))
             .unwrap_or_else(|| id.to_string()),
         None => current_name.unwrap_or("Auto").to_string(),

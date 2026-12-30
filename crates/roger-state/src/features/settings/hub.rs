@@ -4,7 +4,7 @@ use crate::effect::HubEffect;
 use crate::logic::integrations::dates::parse_iso_ms;
 use crate::{AppState, BackendEffect};
 use roger_core::SettingsSection;
-use roger_protocol::{HubCommand, HubInfo, SyncState, SyncStatus, TransferReport, TransferStatus};
+use roger_protocol::{HubCommand, HubInfo, HubWorkerView, SyncState, SyncStatus, TransferReport, TransferStatus};
 use serde::{Deserialize, Serialize};
 
 pub const ACTION_TEST: &str = "hub:test";
@@ -252,6 +252,7 @@ pub struct HubState {
     pub sync_status: Option<SyncStatus>,
     pub sync_unsupported: bool,
     pub sync_refused_non_loopback: bool,
+    pub workers: Vec<HubWorkerView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -438,6 +439,7 @@ impl AppState {
             sync_status: None,
             sync_unsupported: false,
             sync_refused_non_loopback: false,
+            workers: std::mem::take(&mut self.features.settings.hub.workers),
         };
     }
 
@@ -470,7 +472,10 @@ impl AppState {
     }
 
     pub fn can_choose_machine(&self) -> bool {
-        !self.workers.is_empty() || self.this_machine.hub || self.away_hub_label().is_some()
+        !self.workers.is_empty()
+            || !self.features.settings.hub.workers.is_empty()
+            || self.this_machine.hub
+            || self.away_hub_label().is_some()
     }
 
     pub fn is_hub_section_visible(&self) -> bool {

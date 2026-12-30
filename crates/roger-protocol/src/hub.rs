@@ -198,3 +198,26 @@ pub struct TransferAsk {
 pub struct TransferOverview {
     pub status: Option<TransferStatus>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HubWorkerView {
+    pub id: String,
+    pub name: String,
+    pub status: crate::WorkerNodeStatus,
+    pub enabled: bool,
+    pub no_project_work: bool,
+    pub active_slots: u32,
+    pub max_slots: u32,
+    pub providers: Vec<String>,
+    pub last_seen_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HubWorkersResponse {
+    pub hub_name: String,
+    pub reachable: bool,
+    pub as_of: Option<String>,
+    pub workers: Vec<HubWorkerView>,
+}

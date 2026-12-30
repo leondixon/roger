@@ -31,6 +31,7 @@ impl BackendClient {
             SlackCommand::Threads {}.into(),
             ChatCommand::ActiveStreams {}.into(),
             HubCommand::Info {}.into(),
+            HubCommand::Workers {}.into(),
         ];
         let (orchestrator, replies) = tokio::join!(
             self.execute(&snapshot),
@@ -78,6 +79,7 @@ fn absorb(
         Ok(ApiResponse::Worker(WorkerReply::Compute(compute))) => bundle.compute = Some(*compute),
         Ok(ApiResponse::Worker(WorkerReply::List(reply))) => bundle.workers = reply.workers,
         Ok(ApiResponse::Hub(HubReply::Info(info))) => bundle.this_machine = *info,
+        Ok(ApiResponse::Hub(HubReply::Workers(roster))) => bundle.hub_workers = *roster,
         Ok(ApiResponse::Mcp(McpReply::ListServers(servers))) => bundle.mcp_servers = *servers,
         Ok(ApiResponse::Slack(SlackReply::Threads(reply))) => {
             bundle.slack_threads = reply.threads;
