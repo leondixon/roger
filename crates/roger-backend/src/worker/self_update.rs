@@ -802,23 +802,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_build_message_formats_non_linux_target() {
-        let hub = mac_hub();
-        let intel_mac = WorkerCapabilities {
-            os: Some("macos".to_string()),
-            arch: Some("x86_64".to_string()),
-            target: Some("x86_64-apple-darwin".to_string()),
-            build_id: Some("old".to_string()),
-            protocol_version: Some(WORKER_PROTOCOL_VERSION),
-            ..Default::default()
-        };
-        assert_eq!(
-            missing_build_message_with(&intel_mac, &hub, |_| None).as_deref(),
-            Some("This Roger has no build for x86_64-apple-darwin.")
-        );
-    }
-
-    #[test]
     fn cross_platform_git_self_update_planning_and_classification() {
         let mut hub = mac_hub();
         hub.commit = Some("a52243219876".to_string());

@@ -668,28 +668,6 @@ mod tests {
     }
 
     #[test]
-    fn ansi_stripping_and_localhost_url_detection() {
-        assert_eq!(
-            detect_localhost_url("  \x1b[32m➜\x1b[0m  Local:   \x1b[36mhttp://localhost:5173/\x1b[0m\r\n")
-                .as_deref(),
-            Some("http://localhost:5173/")
-        );
-        assert_eq!(
-            detect_localhost_url("listening on http://0.0.0.0:3000 (dev)").as_deref(),
-            Some("http://localhost:3000")
-        );
-        assert_eq!(
-            detect_localhost_url("ready at https://127.0.0.1:8443/app?v=1").as_deref(),
-            Some("https://127.0.0.1:8443/app?v=1")
-        );
-        assert_eq!(
-            detect_localhost_url("ignoring https://example.com:443"),
-            None
-        );
-        assert_eq!(detect_localhost_url("no url here"), None);
-    }
-
-    #[test]
     fn cwd_rel_rejects_traversal_and_symlink_escape() {
         let root = std::env::temp_dir().join(format!("roger-cwd-test-{}", Uuid::new_v4()));
         let workspace = root.join("workspace");

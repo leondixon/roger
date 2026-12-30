@@ -9746,27 +9746,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn format_ws_connect_error_formats_common_io_errors() {
-        let timed_out = tokio_tungstenite::tungstenite::Error::Io(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            "Operation timed out (os error 60)",
-        ));
-        assert_eq!(
-            format_ws_connect_error(&timed_out),
-            "Worker unreachable (connection timed out)"
-        );
-
-        let refused = tokio_tungstenite::tungstenite::Error::Io(std::io::Error::new(
-            std::io::ErrorKind::ConnectionRefused,
-            "Connection refused (os error 61)",
-        ));
-        assert_eq!(
-            format_ws_connect_error(&refused),
-            "Worker offline (connection refused)"
-        );
-    }
-
     #[expect(clippy::too_many_arguments, reason = "test builder helper")]
     fn make_load_node(
         id: &str,

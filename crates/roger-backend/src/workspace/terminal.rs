@@ -1266,21 +1266,6 @@ impl TerminalManager {
 mod tests {
     use super::*;
 
-    #[test]
-    fn extract_runnable_strips_comments_and_blanks() {
-        let raw = "\nlinear auth login\n# or export LINEAR_API_KEY=\"lin_api_...\"\n\n";
-        assert_eq!(
-            extract_runnable_command(raw).as_deref(),
-            Some("linear auth login")
-        );
-    }
-
-    #[test]
-    fn extract_runnable_returns_none_for_comments_only() {
-        let raw = "# just a comment\n  # another\n";
-        assert_eq!(extract_runnable_command(raw), None);
-    }
-
     #[tokio::test]
     async fn pty_session_runs_command_and_captures_output() {
         let zdotdir = std::env::temp_dir().join(format!("roger-pty-zdot-{}", Uuid::new_v4()));

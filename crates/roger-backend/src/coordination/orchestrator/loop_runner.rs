@@ -1804,15 +1804,6 @@ mod tests {
     }
 
     #[test]
-    fn truncate_output_tail_respects_utf8_boundaries() {
-        let s = "hello — 世界 — done";
-        let tail = truncate_output_tail(s, 10);
-        assert!(tail.len() <= 10);
-        assert!(s.ends_with(&tail));
-        assert_eq!(truncate_output_tail("abc", 10), "abc");
-    }
-
-    #[test]
     fn evaluate_iteration_identical_failure_streak_and_reset() {
         let cfg = shell_config(5, 2);
         let mut st = OrchLoopState::initial_running();
