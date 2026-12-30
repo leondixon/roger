@@ -11058,6 +11058,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_worker_is_sent_the_conversation_when_another_provider_takes_over() {
+        let dir = std::env::temp_dir().join(format!("roger-switch-remote-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        let agents = AgentRegistry::open(&dir).unwrap();
+        let state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        let studio = make_load_node("studio", "Studio", 16, 64.0, 0, 15.0, 20.0, None, LoadStage::Open, None);
+        state.db.insert_worker_node(&studio).unwrap();
+        let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<HubToWorkerFrame>();
+        let (stop_tx, _stop_rx) = watch::channel(false);
+        state.workers.connections.lock().await.insert(
+            "studio".to_string(),
+            LiveConnection {
+                id: Uuid::new_v4(),
+                tx: frame_tx,
+                last_heartbeat_at: Instant::now(),
+                stop_tx,
+                connected: true,
+            },
+        );
+        let task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "Remote work".into(),
+                goal: "Work".into(),
+                agent_id: "claude".into(),
+                model: "opus-high".into(),
+                requested_node_id: Some("studio".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let task = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                node_id: Some(Some("studio".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let edit = ToolCallRecord {
+            id: "tc1".into(),
+            title: "cargo test".into(),
+            kind: "execute".into(),
+            status: "completed".into(),
+            input: Some(serde_json::json!({ "command": "cargo test" })),
+            output: None,
+            diff: None,
+        };
+        store::add_task_message(&state.db, &task.id, "user", "The codeword is heron", vec![], vec![])
+            .unwrap();
+        store::add_task_message(&state.db, &task.id, "assistant", "I can't do that", vec![], vec![edit])
+            .unwrap();
+        super::super::model_changes::apply(
+            &state,
+            &task,
+            "agy",
+            "gemini-4-neon-high",
+            super::super::types::ModelChangeCause::User,
+        )
+        .await
+        .unwrap();
+        super::super::runner::spawn_task_turn(state.clone(), task.id.clone(), "Try it".into())
+            .await
+            .unwrap();
+        let dispatch = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(HubToWorkerFrame::TaskStartTurn { dispatch, .. }) = frame_rx.recv().await {
+                    return dispatch;
+                }
+            }
+        })
+        .await
+        .expect("expected TaskStartTurn");
+        assert_eq!(dispatch.agent_id, "agy");
+        assert_eq!(dispatch.prompt, "Try it");
+        for expected in ["The codeword is heron", "I can't do that", "ran `cargo test`", "opus-high"] {
+            assert!(dispatch.context_block.contains(expected), "{}", dispatch.context_block);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn paused_for_load_queues_resumes_ahead_of_new_and_sets_may_pause_and_recap() {
         let dir = std::env::temp_dir().join(format!("roger-pause-load-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();

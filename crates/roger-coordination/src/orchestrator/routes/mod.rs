@@ -4,6 +4,7 @@ mod decisions;
 mod files;
 mod merges;
 mod overview;
+mod model_switch;
 mod routing_feedback;
 mod tasks;
 
@@ -255,6 +256,10 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/tasks/{id}/routing-feedback",
             post(api_create_task_routing_feedback),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/model",
+            post(model_switch::api_switch_task_model),
         )
         .route(
             "/api/orchestrator/routing-feedback",

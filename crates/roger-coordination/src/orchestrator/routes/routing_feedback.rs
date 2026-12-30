@@ -4,7 +4,8 @@ use super::super::bus::{
 };
 use super::super::runner::continue_task_turn;
 use super::super::store::{self, CreateOrchRoutingFeedbackParams, UpdateOrchTaskParams};
-use super::super::types::{cap_text, OrchEvent, OrchTaskStatus, RoutingSlot};
+use super::super::model_changes;
+use super::super::types::{cap_text, ModelChangeCause, OrchEvent, OrchTaskStatus, RoutingSlot};
 use super::super::work_types;
 use crate::state::AppState;
 use axum::{
@@ -208,13 +209,15 @@ pub(super) async fn api_create_task_routing_feedback(
             if any_changed {
                 let restart_running = model_or_agent_changed && body.switch_active_thread;
                 if restart_running {
-                    state.orchestrator.stop_active_task(&id).await;
+                    model_changes::stop_running_turn(&state, &id).await;
                 }
                 if let Ok(Some(next)) =
                     store::update_task(&state.db, &id, build_patch(restart_running))
                 {
-                    if restart_running && agent_changed {
-                        let _ = state.acp_manager.evict_chat_sessions(&next.id).await;
+                    if let Err(e) =
+                        model_changes::follow(&state, &task, &next, ModelChangeCause::Feedback).await
+                    {
+                        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
                     }
                     state
                         .orchestrator
@@ -249,8 +252,10 @@ pub(super) async fn api_create_task_routing_feedback(
             }
         } else if body.switch_active_thread && any_changed {
             if let Ok(Some(next)) = store::update_task(&state.db, &id, build_patch(false)) {
-                if agent_changed {
-                    let _ = state.acp_manager.evict_chat_sessions(&next.id).await;
+                if let Err(e) =
+                    model_changes::follow(&state, &task, &next, ModelChangeCause::Feedback).await
+                {
+                    return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
                 }
                 state
                     .orchestrator
