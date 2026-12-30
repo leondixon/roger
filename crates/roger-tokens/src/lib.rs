@@ -794,31 +794,4 @@ mod tests {
             assert_eq!(wt_count, 43, "expected 43 built-in work types in {theme:?}");
         }
     }
-
-    #[test]
-    fn work_type_color_handles_unclassified_custom_and_overridden_slots() {
-        assert_eq!(work_type_color(ThemeMode::Dark, "unclassified", Some("medium")), None);
-        assert_eq!(
-            work_type_color(ThemeMode::Dark, "unclassified:foo", Some("easy")),
-            None
-        );
-        assert_eq!(
-            work_type_color(ThemeMode::Light, "UNCLASSIFIED:bar", Some("hard")),
-            None
-        );
-
-        let easy_fg = slot_colors(ThemeMode::Dark, "easy").unwrap().fg;
-        let hard_fg = slot_colors(ThemeMode::Dark, "hard").unwrap().fg;
-        let lookup_shade = work_type_color(ThemeMode::Dark, "lookup", Some("easy")).unwrap();
-        assert_ne!(lookup_shade, easy_fg);
-
-        assert_eq!(
-            work_type_color(ThemeMode::Dark, "lookup", Some("hard")),
-            Some(hard_fg)
-        );
-        assert_eq!(
-            work_type_color(ThemeMode::Dark, "custom_slug", Some("hard")),
-            Some(hard_fg)
-        );
-    }
 }

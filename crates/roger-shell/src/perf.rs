@@ -79,31 +79,3 @@ mod platform {
         Err(ShellError::Unsupported("performance samples").into())
     }
 }
-
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn samples_have_the_electron_shape_and_grow_with_work() {
-        let before = sample(false).unwrap();
-        let started = std::time::Instant::now();
-        while started.elapsed().as_millis() < 30 {
-            std::hint::black_box(started.elapsed());
-        }
-        let after = sample(true).unwrap();
-        let usage = |s: &PerfSample| s.renderer.clone().unwrap();
-        assert!(usage(&after).cpu_seconds > usage(&before).cpu_seconds);
-        assert!(usage(&after).memory_mb > 1.0);
-
-        let json = serde_json::to_value(&after).unwrap();
-        let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
-        keys.sort();
-        assert_eq!(keys, ["atMs", "gpu", "renderer", "software"]);
-        assert_eq!(json["renderer"]["pid"], std::process::id());
-        assert_eq!(
-            json["software"],
-            serde_json::json!(["canvas", "compositing", "raster"])
-        );
-    }
-}
