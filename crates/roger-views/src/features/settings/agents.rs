@@ -202,7 +202,7 @@ fn add_form(view: &View<'_>) -> Element {
         .card("settings-agents-add")
         .child(view.card_header_desc(IconKind::Plus, entry.label, entry.description, Vec::new()));
     if let Some(error) = &draft.agent_error {
-        card = card.child(view.error(error));
+        card = card.child(view.form_error("agent", error));
     }
     card.children(model_suggestions(view))
         .child(

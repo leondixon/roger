@@ -90,6 +90,12 @@ pub struct SettingsState {
     refreshing_external: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FormError {
+    Invalid(String),
+    Failed(String),
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SettingsDraft {
@@ -97,15 +103,15 @@ pub struct SettingsDraft {
     pub recording: Option<RecordTarget>,
     pub record_error: Option<String>,
     pub new_shortcut: Option<NewShortcut>,
-    pub agent_error: Option<String>,
+    pub agent_error: Option<FormError>,
     pub mcp: McpForm,
     pub card_pending: bool,
-    pub card_error: Option<String>,
+    pub card_error: Option<FormError>,
     pub profile: FallbackProfile,
     pub naming_preset: bool,
     pub selected_preset: Option<String>,
     pub pair_without_sync: bool,
-    pub pair_error: Option<String>,
+    pub pair_error: Option<FormError>,
     pub github_token_error: Option<String>,
     pub revealed: Vec<String>,
     saving_credentials: bool,
@@ -124,7 +130,7 @@ pub struct McpForm {
     pub json: bool,
     pub editing: Option<String>,
     pub transport: String,
-    pub error: Option<String>,
+    pub error: Option<FormError>,
 }
 
 impl AppState {
