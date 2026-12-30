@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { api, getApiBase, getAuthToken, setApiConnection } from './api';
 
 const code = readFileSync(
-  join(import.meta.dir, '../src/coordination/sandbox/client.js'),
+  join(import.meta.dir, '../../roger-coordination/src/sandbox/client.js'),
   'utf8'
 );
 

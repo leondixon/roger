@@ -5,13 +5,13 @@ use super::types::{
     OrchTaskStatus,
 };
 use crate::db::Database;
-use crate::models::{Attachment, ChatMessage, ToolCallRecord};
+use crate::models::{AgentConfig, Attachment, ChatMessage, ToolCallRecord};
 use crate::llm::build_chat_history_turns;
 use crate::runtime::build_team::BuildTeam;
 use crate::runtime::engine_errors::{engine_error, is_auth_required, EngineProblem};
 use crate::runtime::provider_limits::{self, LimitProvider};
 use crate::state::AppState;
-use roger_protocol::{format_tool_activity_parts, is_model_pinned, pending_model_change};
+use roger_protocol::{AgentProblemKind, format_tool_activity_parts, is_model_pinned, pending_model_change};
 use uuid::Uuid;
 
 const EVENT_TYPE: &str = "model_changed";
@@ -151,7 +151,11 @@ fn agents_needed(agent_id: &str, model: &str) -> Vec<String> {
     std::iter::once(agent_id.to_string()).chain(writer).collect()
 }
 
-fn worker_problem(state: &AppState, task: &OrchTask, agent_id: &str) -> Result<Option<String>, String> {
+fn worker_problem(
+    state: &AppState,
+    task: &OrchTask,
+    agent: &AgentConfig,
+) -> Result<Option<String>, String> {
     let Some(node_id) = task.node_id.as_deref().filter(|id| *id != "local") else {
         return Ok(None);
     };
@@ -159,8 +163,18 @@ fn worker_problem(state: &AppState, task: &OrchTask, agent_id: &str) -> Result<O
         return Ok(None);
     };
     let agents = &node.capabilities.agents;
-    let runs = agents.is_empty() || agents.iter().any(|a| a.id == agent_id && a.available);
-    Ok((!runs).then_some(node.name))
+    if agents.is_empty() {
+        return Ok(None);
+    }
+    let known = agents.iter().find(|a| a.id == agent.id);
+    if known.is_some_and(|a| a.available) {
+        return Ok(None);
+    }
+    let reason = known
+        .and_then(|a| a.problem.as_ref())
+        .map_or(AgentProblemKind::NotInstalled, |problem| problem.kind)
+        .reason();
+    Ok(Some(format!("{} {reason} on {}.", agent.name, node.name)))
 }
 
 pub async fn readiness_problem(
@@ -181,10 +195,10 @@ pub async fn readiness_problem(
         if !config.enabled {
             return Ok(Some(not_ready(format!("{} is turned off.", config.name))));
         }
-        if let Some(worker) = worker_problem(state, task, &agent)? {
+        if let Some(message) = worker_problem(state, task, &config)? {
             return Ok(Some(ProviderProblem {
                 code: "not_on_worker",
-                message: format!("{} isn't installed on {worker}.", config.name),
+                message,
             }));
         }
         if runs_remotely {
