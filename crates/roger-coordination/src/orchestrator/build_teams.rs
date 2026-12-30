@@ -21,6 +21,14 @@ pub struct Slice {
     pub prompt: String,
     #[serde(default)]
     pub work_type: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub owns: Vec<String>,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub checks: Vec<String>,
 }
 
 pub fn is_writer(task: &OrchTask) -> bool {

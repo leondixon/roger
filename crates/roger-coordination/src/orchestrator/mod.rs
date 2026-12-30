@@ -6,6 +6,7 @@ pub mod blockers;
 pub mod build_teams;
 pub mod bus;
 pub mod checkout_queue;
+pub mod clank;
 pub mod decision_chat;
 pub mod decisions;
 pub mod define;

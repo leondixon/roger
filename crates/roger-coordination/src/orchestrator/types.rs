@@ -4,7 +4,7 @@ use crate::models::{
 };
 use crate::workspace::git_diff::{MergeBlockerInfo, MergeWorktreeResult};
 pub use roger_protocol::{
-    AfterResolve, ConflictResolution, DecisionTerminalAction, MergeCheck, MergeCheckState,
+    AfterResolve, ClankMode, ClankProgress, ClankSliceState, ConflictResolution, DecisionTerminalAction, MergeCheck, MergeCheckState,
     OrchActivityStep, OrchActivitySummary, OrchArtifact,
     OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
@@ -360,6 +360,10 @@ pub struct OrchTask {
     pub queued_messages: Vec<OrchQueuedMessage>,
     #[serde(default)]
     pub autonomy_mode: AutonomyMode,
+    #[serde(default)]
+    pub clank_mode: ClankMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clank: Option<ClankProgress>,
     #[serde(default)]
     pub loop_config: Option<OrchLoopConfig>,
     #[serde(default)]

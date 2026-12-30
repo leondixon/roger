@@ -804,7 +804,11 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                             "properties": {
                                 "title": { "type": "string" },
                                 "prompt": { "type": "string", "description": "Everything the writer needs; it sees only this." },
-                                "work_type": { "type": "string", "description": "Optional Work Type Index slug for this slice (defaults to 'bounded_feature')." }
+                                "work_type": { "type": "string", "description": "Optional Work Type Index slug for this slice (defaults to 'bounded_feature')." },
+                                "key": { "type": "string", "description": "Clank: a short unique name for this slice. Setting it on any item makes the call a Clank plan, which Roger checks before anything starts." },
+                                "owns": { "type": "array", "items": { "type": "string" }, "description": "Clank: repo-relative files or globs only this slice may change. No two slices may own the same file." },
+                                "depends_on": { "type": "array", "items": { "type": "string" }, "description": "Clank: keys of slices that must be merged before this one starts." },
+                                "checks": { "type": "array", "items": { "type": "string" }, "description": "Clank: commands this slice must run and pass." }
                             },
                             "required": ["title", "prompt"],
                             "additionalProperties": false
