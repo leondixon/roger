@@ -327,6 +327,168 @@ async fn catch_up_stops_turns_and_removes_task_worktrees_after_a_restart() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+async fn finish_turn(socket: &mut Socket, task_id: &str, branch: &str, base_sha: &str) {
+    let mut turn = dispatch(task_id, &format!("run_{task_id}"), "hello");
+    turn.project_id = "proj1".to_string();
+    turn.repo_slug = "demo".to_string();
+    turn.branch = branch.to_string();
+    turn.base_branch = "main".to_string();
+    turn.base_sha = base_sha.to_string();
+    turn.use_worktree = true;
+    send(socket, start(turn)).await;
+    frame_where(socket, |f| {
+        matches!(f, WorkerToHubFrame::TaskTurnFinished { .. })
+    })
+    .await;
+}
+
+fn checked_out(checkout: &Path, branch: &str) -> Option<PathBuf> {
+    let wanted = format!("branch refs/heads/{branch}");
+    git(checkout, &["worktree", "list", "--porcelain"])
+        .split("\n\n")
+        .find(|entry| entry.lines().any(|line| line == wanted))
+        .and_then(|entry| entry.lines().next()?.strip_prefix("worktree "))
+        .map(PathBuf::from)
+}
+
+async fn export(worker: &Worker, task_id: &str) {
+    let exported = reqwest::Client::new()
+        .post(worker.url(&format!("/tasks/{task_id}/export-bundle")))
+        .bearer_auth(TOKEN)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert!(exported.status().is_success(), "{}", exported.status());
+}
+
+async fn clean_up_merged(socket: &mut Socket, branch: &str) -> Result<(), String> {
+    send(
+        socket,
+        HubToWorkerFrame::WorktreeCleanup {
+            req_id: branch.to_string(),
+            project_id: "proj1".to_string(),
+            branch: branch.to_string(),
+            only_if_exported: true,
+        },
+    )
+    .await;
+    let WorkerToHubFrame::WorktreeCleanupResponse { ok, error, .. } = frame_where(socket, |f| {
+        matches!(f, WorkerToHubFrame::WorktreeCleanupResponse { .. })
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(error.unwrap_or_default())
+    }
+}
+
+#[tokio::test]
+async fn a_merged_worktree_goes_only_when_the_hub_has_all_of_it() {
+    let root = temp_root("worker-merged");
+    let data_dir = root.join("data");
+    let (checkout, base_sha) = checkout_with_commit(&root);
+    let worker = Worker::start(&data_dir).await;
+    worker.link_checkout("proj1", &checkout).await;
+    let (mut socket, _) = worker.connect().await;
+    let branches = ["done", "edited", "ahead", "away"].map(|name| format!("roger/{name}"));
+    for branch in &branches {
+        let task_id = branch.replace("roger/", "task_");
+        finish_turn(&mut socket, &task_id, branch, &base_sha).await;
+        let worktree = checked_out(&checkout, branch).unwrap();
+        std::fs::write(worktree.join("work.txt"), branch).unwrap();
+        export(&worker, &task_id).await;
+    }
+    let [done, edited, ahead, away] = &branches;
+    let edited_dir = checked_out(&checkout, edited).unwrap();
+    std::fs::write(edited_dir.join("late.txt"), "late").unwrap();
+    let ahead_dir = checked_out(&checkout, ahead).unwrap();
+    std::fs::write(ahead_dir.join("late.txt"), "late").unwrap();
+    git(&ahead_dir, &["add", "-A"]);
+    git(
+        &ahead_dir,
+        &["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-qm", "late"],
+    );
+
+    let done_dir = checked_out(&checkout, done).unwrap();
+    assert_eq!(clean_up_merged(&mut socket, done).await, Ok(()));
+    assert!(!done_dir.exists());
+    assert_eq!(git(&checkout, &["branch", "--list", done]).trim(), "");
+    assert_eq!(
+        clean_up_merged(&mut socket, edited).await,
+        Err("uncommitted changes".to_string())
+    );
+    assert_eq!(
+        clean_up_merged(&mut socket, ahead).await,
+        Err("commits the hub does not have".to_string())
+    );
+    assert!(edited_dir.join("late.txt").is_file());
+    assert!(ahead_dir.join("late.txt").is_file());
+
+    send(
+        &mut socket,
+        HubToWorkerFrame::CatchUp(CatchUp {
+            remove_if_exported: vec!["task_away".to_string()],
+            ..Default::default()
+        }),
+    )
+    .await;
+    eventually("the thread merged while away is removed", || {
+        checked_out(&checkout, away).is_none()
+    })
+    .await;
+
+    worker.handle.abort();
+    std::fs::remove_file(edited_dir.join("late.txt")).unwrap();
+    let worker = Worker::start(&data_dir).await;
+    worker.state.retry_merged_removals().await;
+    assert!(!edited_dir.exists());
+    assert!(ahead_dir.join("late.txt").is_file());
+
+    worker.handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn a_new_turn_withdraws_the_removal_and_old_databases_still_open() {
+    let root = temp_root("worker-withdrawn");
+    let data_dir = root.join("data");
+    let (checkout, base_sha) = checkout_with_commit(&root);
+    let worker = Worker::start(&data_dir).await;
+    worker
+        .state
+        .db_for_test()
+        .with_conn(|conn| {
+            conn.execute_batch(
+                "ALTER TABLE task_worktrees DROP COLUMN exported_sha;
+                 ALTER TABLE task_worktrees DROP COLUMN removal_requested_at;",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    worker.handle.abort();
+
+    let worker = Worker::start(&data_dir).await;
+    worker.link_checkout("proj1", &checkout).await;
+    let (mut socket, _) = worker.connect().await;
+    let branch = "roger/again";
+    finish_turn(&mut socket, "task_again", branch, &base_sha).await;
+    let worktree = checked_out(&checkout, branch).unwrap();
+    std::fs::write(worktree.join("late.txt"), "late").unwrap();
+    assert!(clean_up_merged(&mut socket, branch).await.is_err());
+    finish_turn(&mut socket, "task_again", branch, &base_sha).await;
+    export(&worker, "task_again").await;
+    worker.state.retry_merged_removals().await;
+    assert!(worktree.join("late.txt").is_file());
+
+    worker.handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn exec_req(exec_id: &str, head_sha: &str, script: &str) -> WorkerExecReq {
     WorkerExecReq {
         exec_id: exec_id.to_string(),

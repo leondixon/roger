@@ -24,6 +24,16 @@ A repo is gated when `.agents/roger/merge-gate.toml` exists on its base branch; 
 
 The install request can carry `then` (`run_merge_again` or `retry_thread`). It is saved with the Terminal Card, and the hub acts on it once when the install succeeds, so closing the app does not lose it. It does nothing if the thread is no longer blocked on the same problem. Agents cannot call the route; paired phones can.
 
+## Worktree Removal
+
+A merge only merges. Once the thread is recorded as merged, `worktree_gc::remove_after_merge` makes one checked attempt to remove its worktree and branch. An hourly sweep retries whatever was kept.
+
+- **Removed only when:** the work is on the base branch (local is enough, even if the push failed), nothing is uncommitted, no live thread, chat or project uses the folder, and no process runs in it. The primary checkout is always refused.
+- **Merged outside Roger:** the sweep removes the worktree once its thread is closed, squash merges included.
+- **Kept:** the thread keeps `worktree_path`, and `task_merge_completed` carries the reason in `merge.worktree_kept`. A kept worktree never fails the merge.
+- **Branch:** stays while an open thread builds on it.
+- **Worker threads:** the worker is asked through `cleanup_merged_remote_worktree`, now or when it next connects.
+
 ## Events
 
 ### Produced
@@ -34,7 +44,7 @@ The install request can carry `then` (`run_merge_again` or `retry_thread`). It i
 | `task_progress` | `OrchEvent` (E, 250ms throttle; instant on tool call) -> `/api/ws` | `runner.rs` -> UI WS | `{ task_id, activity, tool_call?, delta_preview? }` |
 | `task_turn_finished`, `task_completed`, `task_failed` | `OrchEvent` (P, W, S) -> `/api/ws` | `settle.rs`, `runner.rs`, MCP `task_complete` -> `wakeups`, `plan_explainer`, `activity_summary` (Immediate), UI | `{ task_id, title, summary/error, assistant_message?/artifacts[]? }` |
 | `task_cancelled`, `task_deleted` | `OrchEvent` (P; S on cancelled) -> `/api/ws` | `task_lifecycle.rs` -> `activity_summary`, `plan_explainer` (cancel on delete), UI | `{ task_id, title, merged? }` |
-| `task_merge_completed`, `task_merge_blocked` | `OrchEvent` (P) -> `/api/ws` | `merging.rs`, `settle.rs`, `routes/merges.rs` -> `orch_events`, UI | `{ task_id, title, merge }` / `{ task_id, title, error, blocker? }` |
+| `task_merge_completed`, `task_merge_blocked` | `OrchEvent` (P) -> `/api/ws` | `merging.rs`, `settle.rs`, `routes/merges.rs` -> `orch_events`, UI | `{ task_id, title, merge }` (`merge.cleaned_worktree`, `merge.worktree_kept?`) / `{ task_id, title, error, blocker? }` |
 
 ### Internal & Wire Channels
 

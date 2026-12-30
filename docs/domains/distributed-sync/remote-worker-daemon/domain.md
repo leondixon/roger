@@ -10,6 +10,10 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 `WorkerServerState`, `WorkerServerConfig`, `WorkerConfigFile`, `WorkerMcpProxy`, `HubToWorkerFrame`, `WorkerToHubFrame`, `RemoteTurnDispatch`, `WorkerHeartbeat`, `WorkerNodeView`, `WorkerConfigSyncBundle`, `WorkerUpdatePlan`, `BuildsManifest`, `UpdateTarget`
 
+## Merged Worktrees
+
+The worker records the last commit the hub took from each thread (`exported_sha`). When the hub says a thread is merged (`worktree:cleanup` with `only_if_exported`, or `remove_if_exported` in the catch-up frame), the worker stores `removal_requested_at` and removes the worktree only if it is clean and the hub has every commit. It retries at start and hourly. A new turn withdraws the request.
+
 ## Events
 
 ### Consumed

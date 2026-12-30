@@ -451,6 +451,8 @@ pub struct CatchUp {
     pub cancel: Vec<String>,
     #[serde(default)]
     pub remove_worktrees: Vec<String>,
+    #[serde(default)]
+    pub remove_if_exported: Vec<String>,
 }
 
 /// why: `POST /worker/exec` runs a hub's check on a commit, as a hub with no project work cannot.
@@ -548,6 +550,8 @@ pub enum HubToWorkerFrame {
         req_id: String,
         project_id: String,
         branch: String,
+        #[serde(default)]
+        only_if_exported: bool,
     },
     #[serde(rename = "config:sync")]
     ConfigSync {
