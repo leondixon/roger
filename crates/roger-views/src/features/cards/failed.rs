@@ -1,4 +1,4 @@
-use super::model_flag;
+use super::{model_flag, tool_buttons, tool_note};
 use super::shell::{
     body, checkout_progress_section, footer, head, heading, markdown, CardButton,
 };
@@ -116,7 +116,8 @@ pub fn build_failed_card(
         .unwrap_or("This thread stopped with an error.");
     let error_text = strip_status_refs(raw_error).into_owned();
     let mut banner_actions = Vec::new();
-    if needs_setup(raw_error) {
+    let offer = ctx.state.failed_tool_offer(task);
+    if offer.is_none() && needs_setup(raw_error) {
         banner_actions.push(small_button(
             ctx,
             "failed-open-setup",
@@ -143,6 +144,11 @@ pub fn build_failed_card(
             &error_text,
             banner_actions,
         ))
+        .children(
+            offer
+                .as_ref()
+                .and_then(|offer| tool_note(ctx, "failed", offer)),
+        )
         .children(checkout_progress_section(ctx, task))
         .children(
             task.autofix_link
@@ -193,6 +199,23 @@ pub fn build_failed_card(
         task_id: id.to_string(),
         prompt: None,
     });
+    let mut forward = offer
+        .as_ref()
+        .map(|offer| tool_buttons(ctx, "failed", offer, Some("⌘1")))
+        .unwrap_or_default();
+    let retry = CardButton::new(
+        "failed-retry",
+        if retrying { "Retrying…" } else { "Retry" },
+        DockAction::Resume(id.to_string()),
+    )
+    .icon(IconKind::RotateCcw)
+    .enabled(!retrying);
+    let retry = if forward.is_empty() {
+        retry.variant(ButtonVariant::Primary).kbd("⌘1")
+    } else {
+        retry
+    };
+    forward.insert(0, retry.build(ctx));
     let mut actions = footer(
         vec![
             CardButton::new(
@@ -216,16 +239,7 @@ pub fn build_failed_card(
             .icon(IconKind::Activity)
             .build(ctx),
         ],
-        vec![CardButton::new(
-            "failed-retry",
-            if retrying { "Retrying…" } else { "Retry" },
-            DockAction::Resume(id.to_string()),
-        )
-        .variant(ButtonVariant::Primary)
-        .icon(IconKind::RotateCcw)
-        .kbd("⌘1")
-        .enabled(!retrying)
-        .build(ctx)],
+        forward,
     );
     actions.style.padding = Edges::new(12.0, 22.0, 14.0, 22.0);
 
