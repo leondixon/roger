@@ -92,6 +92,9 @@ impl AppState {
                 HubReply::Info(info) => self.this_machine = *info,
                 HubReply::Workers(roster) => self.features.settings.hub.workers = roster.workers,
                 HubReply::OpenPhoneApp(app) => self.features.settings.phone_app = Some(*app),
+                HubReply::UpdateStatus(status) | HubReply::Update(status) | HubReply::FollowMain(status) => {
+                    self.features.settings.hub.update = Some(*status);
+                }
                 HubReply::Devices(list) => self.devices = list.devices,
                 HubReply::PairMac(code) => {
                     self.features.settings.mac_pairing = Some(*code);
