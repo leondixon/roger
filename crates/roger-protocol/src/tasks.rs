@@ -1,7 +1,7 @@
 use crate::common::double_option;
 use crate::routing::RoutingSlot;
 use crate::{
-    Attachment, ConflictResolution, MergeBlockerInfo, MergeCheck, OrchArtifact, OrchDecision,
+    Attachment, ConflictResolution, MachineRun, MergeBlockerInfo, MergeCheck, OrchArtifact, OrchDecision,
     OrchTaskMergeResult, RunCommandSpec, ToolCallRecord,
 };
 use serde::{Deserialize, Serialize};
@@ -296,6 +296,8 @@ pub struct OrchTask {
     pub node_name: Option<String>,
     #[serde(default)]
     pub vault_secret_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_run: Option<MachineRun>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]

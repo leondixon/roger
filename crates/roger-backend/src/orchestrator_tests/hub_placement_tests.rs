@@ -432,3 +432,34 @@ async fn a_worker_that_cannot_take_merged_slices_is_not_asked_to_lead() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn an_action_on_every_machine_runs_on_a_hub_without_project_work() {
+    within_deadline(async {
+        let f = hub().await;
+        no_project_work(&f);
+        let request = SpawnTaskRequest {
+            project_id: None,
+            prompt: Some("Clear the unused threads".into()),
+            ..ask(&f, Some("every"))
+        };
+        let run = spawn_orchestrator_task(&f.state, request).await.unwrap().task;
+        assert_eq!(run.status, OrchTaskStatus::NeedsDecision);
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/machine-run/start", run.id),
+                Some(json!({ "node_ids": ["local"] })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        f.wait_for(&run.id, "the hub to finish its part", |t| {
+            t.status == OrchTaskStatus::Completed
+        })
+        .await;
+        let subs = store::list_subthreads(&f.state.db, &run.id).unwrap();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].node_id, None);
+        assert!(store::has_run_here(&f.state.db, &subs[0].id).unwrap());
+    })
+    .await;
+}

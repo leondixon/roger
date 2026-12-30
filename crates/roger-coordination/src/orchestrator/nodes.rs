@@ -4000,7 +4000,12 @@ impl WorkerNodeManager {
             .is_some_and(|s| !s.is_empty());
         let local_blocked_for_project = has_project && settings.local_no_project_work;
         let hub = hub_rule(state, task);
-        if hub == HubRule::Picked && task.node_id.is_none() && settings.local_no_project_work {
+        // why: an action on every machine has no repository, and the user confirmed the hub for it by name.
+        if hub == HubRule::Picked
+            && task.node_id.is_none()
+            && settings.local_no_project_work
+            && !super::machine_runs::is_fixed_to_machine(&state.db, &task.id).unwrap_or(false)
+        {
             return NodePlacement::WaitForNode {
                 node_id: "local".to_string(),
                 reason: HUB_NO_PROJECT_WORK.to_string(),
@@ -7433,6 +7438,7 @@ mod tests {
             remote_branch_sha: None,
             node_name: None,
             vault_secret_keys: Vec::new(),
+            machine_run: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         }

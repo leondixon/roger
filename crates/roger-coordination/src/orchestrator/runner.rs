@@ -739,6 +739,9 @@ pub fn refuse_if_excluded(state: &AppState, node_id: Option<&str>) -> Result<(),
         Some(id) => id,
         None => "local",
     };
+    if roger_protocol::is_every_machine(node_id) {
+        return Err("Every machine can only be chosen for one new thread without a repository.".to_string());
+    }
     let settings = state.db.get_settings().unwrap_or_default();
     if !is_node_excluded(&settings.node_routing_excluded_nodes, node_id) {
         return Ok(());
@@ -1230,6 +1233,9 @@ async fn start_turn(
         return Err(refusal);
     }
     super::home::must_run_here(&state.db, &task_id)?;
+    if existing.machine_run.is_some() {
+        return Err(super::machine_runs::TURN_REFUSAL.to_string());
+    }
     if existing.node_id.is_none() && super::nodes::hub_keeps_off(&state, &existing) {
         return Err(super::nodes::HUB_WAITS_FOR_WORKER.to_string());
     }

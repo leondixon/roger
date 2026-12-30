@@ -108,6 +108,7 @@ pub(super) async fn take(
         }
         let thread = SpawnTaskRequest {
             consume_pending_launcher_node: false,
+            started_from: Some(ask.caller.name),
             ..ask.thread
         };
         let outcome = spawn_for_member(&state, thread).await?;

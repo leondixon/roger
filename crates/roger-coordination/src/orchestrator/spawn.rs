@@ -5,6 +5,7 @@ use super::checkout_queue::{
     resolve_task_repo_path,
 };
 use super::handoff;
+use super::machine_runs;
 use super::linear_blockers;
 use super::nodes::{a_worker_could_take, names_this_machine, refuse_hub_pick};
 use super::routes::discard_unstarted_task;
@@ -18,7 +19,7 @@ use super::work_types::{self, UnclassifiedProposal};
 use crate::state::AppState;
 use crate::workspace::git_diff;
 use axum::http::StatusCode;
-use roger_protocol::UNCLASSIFIED_WORK_TYPE;
+use roger_protocol::{is_every_machine, MachineRunPhase, EVERY_MACHINE, UNCLASSIFIED_WORK_TYPE};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -118,6 +119,8 @@ pub struct SpawnTaskRequest {
     pub requested_node_id: Option<String>,
     pub repo_id: Option<String>,
     pub consume_pending_launcher_node: bool,
+    #[serde(default)]
+    pub started_from: Option<String>,
     pub start: bool,
     #[serde(skip, default = "default_work_type")]
     pub default_work_type: &'static str,
@@ -151,6 +154,7 @@ impl Default for SpawnTaskRequest {
             requested_node_id: None,
             repo_id: None,
             consume_pending_launcher_node: false,
+            started_from: None,
             start: true,
             default_work_type: default_work_type(),
         }
@@ -187,6 +191,57 @@ impl SpawnTaskError {
             Self::BadRequest(m) | Self::Conflict(m) | Self::Internal(m) => m,
         }
     }
+}
+
+fn every_machine_refusal(
+    req: &SpawnTaskRequest,
+    has_project: bool,
+    has_blockers: bool,
+) -> Option<String> {
+    let unsupported = if has_project || req.explicit_use_worktree == Some(true) {
+        "in a repository. If the action needs no repository, omit project_id; otherwise ask the user to pick one machine"
+    } else if has_blockers {
+        "while waiting for other threads"
+    } else if req.loop_config.is_some() {
+        "with a repeat-until-check loop"
+    } else if req.work_key.is_some() {
+        "for a Linear issue"
+    } else {
+        return None;
+    };
+    Some(format!("An action can't run on every machine {unsupported}."))
+}
+
+async fn spawn_on_every_machine(
+    state: &AppState,
+    asked: SpawnTaskRequest,
+    params: CreateOrchTaskParams,
+    prompt: String,
+) -> Result<SpawnTaskOutcome, SpawnTaskError> {
+    // why: a connected Mac's workers belong to its hub, so only the hub knows every machine.
+    if !state.server.is_hub() && state.server.hub_name().is_some() {
+        return match state.server.start_on_hub(asked).await? {
+            HubStart::Started(outcome) => Ok(*outcome),
+            HubStart::Declined(why) => Err(SpawnTaskError::Conflict(format!(
+                "The hub did not start this on every machine: {why}"
+            ))),
+        };
+    }
+    let started_from = asked.started_from.as_deref();
+    let task = machine_runs::create(state, params, prompt, asked.autonomy_mode, started_from)
+        .await
+        .map_err(SpawnTaskError::Internal)?;
+    let started = task
+        .machine_run
+        .as_ref()
+        .is_some_and(|run| run.phase == MachineRunPhase::Started);
+    Ok(SpawnTaskOutcome {
+        task,
+        started,
+        queued: false,
+        blocked: false,
+        linear_blockers: Vec::new(),
+    })
 }
 
 pub async fn spawn_orchestrator_task(
@@ -384,6 +439,38 @@ async fn spawn(
         Some(pin) if !pin.eq_ignore_ascii_case("auto") => Some(pin),
         pending => req_node.or(pending),
     };
+    if requested_node_id.as_deref().is_some_and(is_every_machine) {
+        let spawned = if let Some(refusal) = every_machine_refusal(&asked, project_id.is_some(), has_blockers) {
+            Err(SpawnTaskError::BadRequest(refusal))
+        } else {
+            let asked = SpawnTaskRequest {
+                source_task_ids: source_task_ids.clone(),
+                requested_node_id: Some(EVERY_MACHINE.to_string()),
+                consume_pending_launcher_node: false,
+                ..asked
+            };
+            let params = CreateOrchTaskParams {
+                title,
+                goal,
+                agent_id: resolved.agent_id,
+                model: resolved.model,
+                work_type: Some(resolved.work_type),
+                routing_slot: Some(resolved.slot),
+                base_routing_slot: Some(resolved.base_slot),
+                slot_escalation_reason: resolved.escalation_reason,
+                source_task_ids,
+                ..Default::default()
+            };
+            spawn_on_every_machine(state, asked, params, prompt).await
+        };
+        if spawned.is_err() && req.consume_pending_launcher_node {
+            // why: the dispatcher may try again, and that must not start one normal thread instead.
+            state
+                .workers
+                .set_pending_launcher_node(Some(EVERY_MACHINE.to_string()));
+        }
+        return spawned;
+    }
     let wants_hub = requested_node_id.as_deref().is_some_and(is_hub_node);
     let requested_node_id = if wants_hub {
         Some("local".to_string())

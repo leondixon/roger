@@ -687,7 +687,9 @@ fn apply_items(ctx: &RenderCtx<'_>, task: &OrchTask, choice: Option<&str>) -> Ve
         )
     };
     items.push(first.separator_before());
-    items.push(second);
+    if task.machine_run.is_none() {
+        items.push(second);
+    }
     items.push(
         MenuItem::new("model-back", "Back", DockAction::ModelMenuBack.into())
             .icon(IconKind::ChevronLeft)

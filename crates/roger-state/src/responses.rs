@@ -180,7 +180,9 @@ impl AppState {
             | TaskReply::Unblock(task)
             | TaskReply::StartNow(task)
             | TaskReply::SpawnFollowup(task)
-            | TaskReply::ShowResults(task) => self.receive_task(*task),
+            | TaskReply::ShowResults(task)
+            | TaskReply::StartMachineRun(task)
+            | TaskReply::RunOnMachine(task) => self.receive_task(*task),
             TaskReply::Resume(task) => {
                 let from_dock = self.features.dock.awaiting.contains_key(&task.id);
                 let title = task.title.clone();

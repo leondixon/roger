@@ -657,7 +657,10 @@ pub fn spawn_offline_fallback_evaluation(
     offline_node_id: String,
     offline_node_name: String,
 ) {
-    if has_pending_offline_fallback(&state.db, &task_id) {
+    // why: moving it would make one machine do the action twice and this one never.
+    if super::machine_runs::is_fixed_to_machine(&state.db, &task_id).unwrap_or(false)
+        || has_pending_offline_fallback(&state.db, &task_id)
+    {
         return;
     }
     tokio::spawn(async move {
