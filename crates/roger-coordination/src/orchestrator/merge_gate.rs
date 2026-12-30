@@ -16,6 +16,11 @@ use super::types::{MergeCheck, MergeCheckState, OrchEvent, OrchTask, OrchTaskSta
 use crate::state::AppState;
 use crate::runtime::process_tree::ProcessSnapshot;
 use crate::worker::protocol::{WorkerExecState, WorkerExecStatus};
+use crate::workspace::gate_receipts::{ReceiptState, TestedMerge};
+use crate::workspace::test_plan::{
+    failed_tests, is_waiting_for_slot, junit_config, nextest_command, parse_crates, prepare_steps,
+    sh_quote, METADATA_COMMAND, NEXTEST_BUILD_FAILED, NEXTEST_TESTS_FAILED,
+};
 use crate::workspace::affected_tests::{parse_rules, CrateGraph, GateRules, MERGE_GATE_PATH};
 use crate::workspace::git_diff::{self, MergeBlockerCode, MergeBlockerInfo, MergeStrategy};
 use roger_protocol::{MissingTool, ToolId};
@@ -33,15 +38,11 @@ const MAX_TAIL_BYTES: usize = 4096;
 const MAX_REPORT_BYTES: usize = 500_000;
 const TICK: Duration = Duration::from_millis(500);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
-const SLOT_NOTICE: &str = "[roger] Waiting for a build slot";
 const REPORT_SOURCE: &str = "merge_gate";
 
 const WAITING: &str = "Waiting for a worker to test";
-const METADATA_SCRIPT: &str = "cargo metadata --no-deps --format-version 1";
 
 const COMMAND_NOT_FOUND: i32 = 127;
-const NEXTEST_TESTS_FAILED: i32 = 100;
-const NEXTEST_BUILD_FAILED: i32 = 101;
 
 pub(super) enum Gate {
     Clear,
@@ -165,7 +166,7 @@ async fn read_rules(repo_dir: &Path, base_ref: &str) -> Result<GateRules, String
 async fn read_crates(dir: &Path, tag: &str) -> Result<CrateGraph, String> {
     let out = tokio::time::timeout(
         METADATA_TIMEOUT,
-        shell_command(METADATA_SCRIPT, dir, tag).output(),
+        shell_command(METADATA_COMMAND, dir, tag).output(),
     )
     .await
     .map_err(|_| "cargo metadata took too long".to_string())?
@@ -178,15 +179,6 @@ async fn read_crates(dir: &Path, tag: &str) -> Result<CrateGraph, String> {
 
 fn metadata_failure(output: &str) -> String {
     format!("cargo metadata failed: {}", output.trim())
-}
-
-fn parse_crates(stdout: &str) -> Result<CrateGraph, String> {
-    // why: a login shell may print its own lines first.
-    let json = stdout
-        .lines()
-        .find(|line| line.starts_with('{'))
-        .ok_or("cargo metadata printed nothing")?;
-    CrateGraph::from_metadata(json)
 }
 
 fn crates_from(status: &WorkerExecStatus) -> Result<CrateGraph, String> {
@@ -211,7 +203,7 @@ async fn read_crates_on_worker(
         task,
         dir,
         head,
-        METADATA_SCRIPT.to_string(),
+        METADATA_COMMAND.to_string(),
         METADATA_TIMEOUT,
     );
     let mut note = |waiting: Option<String>| {
@@ -334,6 +326,26 @@ pub(super) async fn still_clear(state: &AppState, task: &OrchTask) -> bool {
         return true;
     };
     is_worktree_clean(task).await && is_covered(state, task, &place, &head, true).await
+}
+
+pub(super) async fn tested_merge(state: &AppState, task: &OrchTask) -> Option<TestedMerge> {
+    let check = task.merge_check.as_ref()?;
+    let receipt = match check.state {
+        MergeCheckState::Passed => ReceiptState::Passed,
+        MergeCheckState::Overridden => ReceiptState::Overridden,
+        MergeCheckState::Running
+        | MergeCheckState::Failed
+        | MergeCheckState::Unavailable
+        | MergeCheckState::Unknown => return None,
+    };
+    let place = Place::of(state, task).await?;
+    let head = git_diff::resolve_commit(&place.repo_dir, &place.branch)
+        .await
+        .ok()?;
+    (head == check.head_sha).then(|| TestedMerge {
+        state: receipt,
+        crates: check.crates.clone(),
+    })
 }
 
 fn is_overridden(state: &AppState, task_id: &str, head_sha: &str) -> bool {
@@ -483,7 +495,7 @@ impl Session<'_> {
         rules: &GateRules,
     ) -> Result<Vec<String>, Verdict> {
         let graph = if remote_exec::hub_runs_no_project_work(self.state) {
-            let script = METADATA_SCRIPT.to_string();
+            let script = METADATA_COMMAND.to_string();
             let status = self
                 .run_on_worker(script, dir, METADATA_TIMEOUT, &[])
                 .await?;
@@ -515,28 +527,9 @@ impl Session<'_> {
             .map_err(unavailable)
     }
 
-    fn nextest_args(&self) -> String {
-        let packages: String = self
-            .check
-            .crates
-            .iter()
-            .map(|name| format!(" -p {}", sh_quote(name)))
-            .collect();
-        format!("cargo nextest run --retries 1 --no-tests=pass --no-fail-fast{packages}")
-    }
-
     /// why: one run, so the tests find what the prepare steps built.
     async fn run_tests_on_worker(&mut self, rules: &GateRules, dir: &Path) -> Verdict {
-        let steps: Vec<&str> = rules
-            .prepare
-            .iter()
-            .filter(|step| {
-                step.when_crate
-                    .as_ref()
-                    .is_none_or(|name| self.check.crates.contains(name))
-            })
-            .map(|step| step.run.as_str())
-            .collect();
+        let steps = prepare_steps(rules, &self.check.crates);
         let mut script = "unset GIT_EDITOR\n\
             echo nextest > \"$ROGER_EXEC_SCRATCH/step\"\n\
             cargo nextest --version || exit $?\n"
@@ -550,7 +543,7 @@ impl Session<'_> {
             "echo tests > \"$ROGER_EXEC_SCRATCH/step\"\n\
             printf '[profile.default.junit]\\npath = \"%s/report.xml\"\\n' \"$ROGER_EXEC_SCRATCH\" > \"$ROGER_EXEC_SCRATCH/nextest.toml\"\n\
             {} --tool-config-file \"roger:$ROGER_EXEC_SCRATCH/nextest.toml\"\n",
-            self.nextest_args()
+            nextest_command(&self.check.crates)
         ));
         let timeout = self.budget;
         let status = match self
@@ -637,10 +630,7 @@ impl Session<'_> {
                 terminate_verify_child(&mut child, &tag).await;
                 return Run::Stopped;
             }
-            let waiting = output()
-                .lines()
-                .rfind(|line| !line.trim().is_empty())
-                .is_some_and(|line| line.contains(SLOT_NOTICE));
+            let waiting = is_waiting_for_slot(&output());
             self.note_waiting(waiting);
             if waiting {
                 continue;
@@ -713,15 +703,8 @@ impl Session<'_> {
             Run::Finished { code, output } => return self.no_nextest(code, output),
             other => return self.unfinished(other, "cargo nextest"),
         }
-        for step in &rules.prepare {
-            let applies = step
-                .when_crate
-                .as_ref()
-                .is_none_or(|name| self.check.crates.contains(name));
-            if !applies {
-                continue;
-            }
-            match self.run(&step.run, dir).await {
+        for step in prepare_steps(rules, &self.check.crates) {
+            match self.run(step, dir).await {
                 Run::Finished { code: Some(0), .. } => {}
                 Run::Finished {
                     code: Some(code),
@@ -732,7 +715,7 @@ impl Session<'_> {
                         output,
                     }
                 }
-                other => return self.unfinished(other, &format!("`{}`", step.run)),
+                other => return self.unfinished(other, &format!("`{step}`")),
             }
         }
 
@@ -740,8 +723,7 @@ impl Session<'_> {
         let report = scratch.join("report.xml");
         let config = scratch.join("nextest.toml");
         let written = std::fs::create_dir_all(&scratch).and_then(|()| {
-            let path = toml_string(&report.to_string_lossy());
-            std::fs::write(&config, format!("[profile.default.junit]\npath = {path}\n"))
+            std::fs::write(&config, junit_config(&report.to_string_lossy()))
         });
         if let Err(e) = written {
             return Verdict::Unavailable {
@@ -751,7 +733,7 @@ impl Session<'_> {
         }
         let script = format!(
             "{} --tool-config-file {}",
-            self.nextest_args(),
+            nextest_command(&self.check.crates),
             sh_quote(&format!("roger:{}", config.display())),
         );
         let run = self.run(&script, dir).await;
@@ -900,43 +882,6 @@ impl Session<'_> {
             checks: Some(Box::new(self.check.clone())),
         }
     }
-}
-
-fn sh_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
-fn toml_string(text: &str) -> String {
-    serde_json::Value::from(text).to_string()
-}
-
-fn xml_attribute(tag: &str, name: &str) -> Option<String> {
-    let (_, rest) = tag.split_once(&format!(" {name}=\""))?;
-    let (value, _) = rest.split_once('"')?;
-    Some(
-        value
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&"),
-    )
-}
-
-fn failed_tests(junit: &str) -> Vec<String> {
-    junit
-        .split("<testcase")
-        .skip(1)
-        .filter(|case| case.contains("<failure") || case.contains("<error"))
-        .filter_map(|case| {
-            let tag = case.split_once('>')?.0;
-            let name = xml_attribute(tag, "name")?;
-            Some(match xml_attribute(tag, "classname") {
-                Some(suite) => format!("{suite} {name}"),
-                None => name,
-            })
-        })
-        .collect()
 }
 
 pub(super) async fn clear_to_merge(state: &AppState, task_id: &str) -> Gate {

@@ -1093,6 +1093,7 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
         }
         return Attempt::NeedsNewTests;
     }
+    let tested = merge_gate::tested_merge(state, &task).await;
     let wip_commit_message = state
         .orchestrator
         .take_queued_merge_wip_message(&task.id)
@@ -1108,6 +1109,7 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
             strategy: git_strategy,
             wip_commit_message,
             auto_push_to_origin,
+            tested,
         },
     )
     .await;
