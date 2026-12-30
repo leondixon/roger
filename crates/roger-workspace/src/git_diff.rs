@@ -1,3 +1,4 @@
+use crate::gate_receipts::{self, ReceiptSource, TestedMerge};
 use roger_backend_models::models::{
     GitDiffFile, GitDiffResponse, };
 use ring::digest::{Context, SHA256};
@@ -311,6 +312,21 @@ pub struct PushBaseBranchResult {
     pub noop: bool,
 }
 
+async fn push_base(repo_root: &Path, base_branch: &str, args: &[&str]) -> Result<String, String> {
+    gate_receipts::check_base_push(repo_root, base_branch).await?;
+    let mut args = args.to_vec();
+    if gate_receipts::is_hook_installed(repo_root).await {
+        args.push("--no-verify");
+    }
+    run_git_network(repo_root, &args, 45).await
+}
+
+async fn record_tested_merge(repo_root: &Path, tested: TestedMerge) -> Result<(), String> {
+    let from = resolve_commit(repo_root, "HEAD^1").await?;
+    let to = resolve_commit(repo_root, "HEAD").await?;
+    gate_receipts::record(repo_root, &from, &to, tested, ReceiptSource::App).await
+}
+
 pub async fn push_base_branch_to_origin(
     repo_dir: &Path,
     base_branch_hint: Option<&str>,
@@ -428,7 +444,7 @@ pub async fn push_base_branch_to_origin(
         ));
     }
 
-    run_git_network(&repo_root, &["push", remote, &refspec], 45)
+    push_base(&repo_root, &base_branch, &["push", remote, &refspec])
         .await
         .map_err(|e| format!("`git push {remote} {base_branch}` failed: {e}"))?;
 
@@ -739,6 +755,7 @@ pub struct MergeWorktreeOptions {
     pub strategy: MergeStrategy,
     pub wip_commit_message: Option<String>,
     pub auto_push_to_origin: bool,
+    pub tested: Option<TestedMerge>,
 }
 
 impl Default for MergeWorktreeOptions {
@@ -747,6 +764,7 @@ impl Default for MergeWorktreeOptions {
             strategy: MergeStrategy::Default,
             wip_commit_message: None,
             auto_push_to_origin: true,
+            tested: None,
         }
     }
 }
@@ -2189,6 +2207,12 @@ pub async fn merge_worktree_to_base_with_options(
         });
     }
 
+    if let Some(tested) = options.tested {
+        if let Err(e) = record_tested_merge(&repo_root, tested).await {
+            eprintln!("[git] the tested merge of {wt_branch} has no receipt: {e}");
+        }
+    }
+
     let merge_commit = run_git(&repo_root, &["rev-parse", "--short", "HEAD"])
         .await
         .ok()
@@ -2219,7 +2243,7 @@ pub async fn merge_worktree_to_base_with_options(
             } else {
                 vec!["push", "origin", &refspec]
             };
-            match run_git_network(&repo_root, &push_args, 45).await {
+            match push_base(&repo_root, &base_branch, &push_args).await {
                 Ok(_) => {
                     pushed_to_origin = true;
                 }

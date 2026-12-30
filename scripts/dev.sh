@@ -3,6 +3,8 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
+scripts/install-hooks.sh || true
+
 profile="${ROGER_DEV_PROFILE:-dev-fast}"
 if [ "$#" -ge 1 ]; then
   case "$1" in
