@@ -1,3 +1,4 @@
+use crate::responses::waiting_notice;
 use crate::features::composer::composer_field;
 use crate::features::shell::ToastAction;
 use crate::logic::review::change_impact::{
@@ -969,11 +970,14 @@ impl AppState {
                     _ => {}
                 }
             }
-            (TaskCommand::Delete { task_id }, TaskReply::Delete(_)) => {
+            (TaskCommand::Delete { task_id }, TaskReply::Delete(reply)) => {
                 if self.take_busy(task_id, command).is_some() {
                     let card = self.features.review.cards.remove(task_id);
                     let title = card.and_then(|card| card.deleting_title).unwrap_or_default();
-                    self.set_info_toast(format!("Deleted “{title}” and its branch"));
+                    self.set_info_toast(match &reply.waiting_for {
+                        Some(machine) => waiting_notice(machine, "delete", &title),
+                        None => format!("Deleted “{title}” and its branch"),
+                    });
                 }
             }
             (TaskCommand::CancelMerge { task_id }, TaskReply::CancelMerge(_)) => {
