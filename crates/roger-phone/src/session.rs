@@ -276,6 +276,9 @@ impl Phone {
     }
 
     fn surfaces(&mut self, look: &Look) -> Vec<Surface> {
+        // why: the phone drops a page once a frame leaves it out, so its content must be sent again.
+        self.contents
+            .retain(|id, _| look.surfaces().any(|(surface, _)| surface.id == *id));
         look.surfaces()
             .map(|(surface, visible)| {
                 let is_known = self.contents.get(&surface.id) == Some(&surface.content);
