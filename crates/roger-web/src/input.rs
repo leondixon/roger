@@ -68,6 +68,7 @@ pub fn tapped_point(events: &[InputEvent]) -> Option<Point> {
 pub enum FocusChange {
     Keep,
     Focus(Rect),
+    Place(Rect),
     Blur,
 }
 
@@ -87,8 +88,12 @@ impl FieldFocus {
         match caret {
             Some(area) => {
                 self.held = false;
-                self.focused = true;
-                FocusChange::Focus(area)
+                // why: a user who closed the keyboard should not see it return with the next frame.
+                if std::mem::replace(&mut self.focused, true) {
+                    FocusChange::Place(area)
+                } else {
+                    FocusChange::Focus(area)
+                }
             }
             None if self.held => FocusChange::Keep,
             None => self.blur(),
@@ -189,10 +194,11 @@ mod tests {
         assert_eq!(focus.frame(None), FocusChange::Keep);
         focus.tapped();
         assert_eq!(focus.frame(None), FocusChange::Keep);
-        assert_eq!(focus.frame(Some(caret)), FocusChange::Focus(caret));
+        assert_eq!(focus.frame(Some(caret)), FocusChange::Place(caret));
         assert_eq!(focus.grace_over(), FocusChange::Keep);
         assert_eq!(focus.frame(None), FocusChange::Blur);
         assert_eq!(focus.frame(None), FocusChange::Keep);
+        assert_eq!(focus.frame(Some(caret)), FocusChange::Focus(caret));
     }
 
     #[test]

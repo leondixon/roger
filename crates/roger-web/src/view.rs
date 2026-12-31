@@ -4,6 +4,7 @@ use crate::input::{
 };
 use crate::notices::{self, Bar};
 use crate::source::{FrameSource, Redraw};
+use crate::text_input::Raise;
 use crate::{handoff, surfaces, text_input};
 use gloo_timers::callback::Timeout;
 use roger_core::{Color, InputEvent, PaintList, Point, Rect, Size};
@@ -272,7 +273,12 @@ impl FrameSource for LiveView {
 // why: focus() and blur() can end a composition, which sends input, so the view must not be borrowed.
 fn move_focus(change: FocusChange) {
     match change {
-        FocusChange::Focus(area) => text_input::focus_text_input(surfaces::on_page(area)),
+        FocusChange::Focus(area) => {
+            text_input::place_text_input(surfaces::on_page(area), Raise::OutsideTap);
+        }
+        FocusChange::Place(area) => {
+            text_input::place_text_input(surfaces::on_page(area), Raise::Never);
+        }
         FocusChange::Blur => text_input::blur_text_input(),
         FocusChange::Keep => {}
     }

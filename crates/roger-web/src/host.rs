@@ -1,6 +1,7 @@
 use crate::gesture::TouchGestures;
 use crate::input::tapped_point;
 use crate::source::{FrameSource, Redraw};
+use crate::text_input::Raise;
 use crate::{surfaces, text_input};
 use roger_core::{InputEvent, Modifiers, Point, PointerButton, Size};
 use roger_gpu::{wgpu, GpuDevice, UiRenderer};
@@ -27,6 +28,7 @@ struct Host {
     dirty: bool,
     raf_pending: bool,
     frames: u32,
+    tapped: Option<Point>,
 }
 
 type Shared = Rc<RefCell<Host>>;
@@ -84,12 +86,15 @@ fn send(host: &Shared, events: Vec<InputEvent>) {
 }
 
 fn deliver(host: &Shared, events: Vec<InputEvent>) {
-    let field = tapped_point(&events).and_then(|point| host.borrow_mut().source.tap_field(point));
     send(host, events);
     schedule(host);
+}
+
+fn focus_tapped(host: &Shared, point: Point) {
+    let field = host.borrow_mut().source.tap_field(point);
     // why: focus() can end a composition, which calls back into `deliver`, so nothing may be borrowed here.
     if let Some(field) = field {
-        text_input::focus_text_input(surfaces::on_page(field));
+        text_input::place_text_input(surfaces::on_page(field), Raise::InTap);
     }
 }
 
@@ -259,6 +264,9 @@ fn install_pointer(host: &Shared, canvas: &HtmlCanvasElement) -> Result<(), JsVa
                     },
                 ],
             );
+            if button == PointerButton::Primary {
+                focus_tapped(&h, point);
+            }
         }
     })?;
 
@@ -283,6 +291,7 @@ fn install_pointer(host: &Shared, canvas: &HtmlCanvasElement) -> Result<(), JsVa
         let point = point_of(&c, &event);
         if event.pointer_type() == "touch" {
             let events = h.borrow_mut().gestures.up(event.pointer_id(), now_ms());
+            h.borrow_mut().tapped = tapped_point(&events);
             deliver(&h, events);
             schedule(&h);
         } else {
@@ -294,6 +303,27 @@ fn install_pointer(host: &Shared, canvas: &HtmlCanvasElement) -> Result<(), JsVa
             deliver(&h, vec![InputEvent::PointerUp { point, button }]);
         }
     })?;
+
+    let h = Rc::clone(host);
+    let touch_end = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        // why: the mouse events that follow a touch would take focus from the text field.
+        if event.cancelable() {
+            event.prevent_default();
+        }
+        let tapped = h.borrow_mut().tapped.take();
+        // why: iOS opens the keyboard only for a focus made while it handles the end of the touch.
+        if let Some(point) = tapped {
+            focus_tapped(&h, point);
+        }
+    });
+    let options = web_sys::AddEventListenerOptions::new();
+    options.set_passive(false);
+    canvas.add_event_listener_with_callback_and_add_event_listener_options(
+        "touchend",
+        touch_end.as_ref().unchecked_ref(),
+        &options,
+    )?;
+    touch_end.forget();
 
     let h = Rc::clone(host);
     listen(target, "pointercancel", move |_: PointerEvent| {
@@ -459,6 +489,7 @@ pub async fn run(source: Box<dyn FrameSource>) -> Result<(), JsValue> {
         dirty: true,
         raf_pending: false,
         frames: 0,
+        tapped: None,
     }));
 
     HOST.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&host)));

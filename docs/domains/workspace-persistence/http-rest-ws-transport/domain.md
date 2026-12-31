@@ -50,6 +50,7 @@ page -> hub   Hello { version, viewport } | Resize | Input([InputEvent]) | Paint
 hub -> page   Outdated { version } | Frame { seq, background, paint, surfaces, caret, text_fields, status } | Open { url } | Copy { text }
 ```
 
+- **Keyboard:** `text_fields` lists where a tap may raise the keyboard: visible text fields, and buttons that open one (`OPENS_A_TEXT_FIELD`). iOS allows it only while the page handles the tap, before the hub can answer.
 - **Encoding:** `roger_phone::wire`, postcard; messages to the page are deflated. `paint` is a patch on the frame before it. Raise `WIRE_VERSION` when a wire type, `PaintCommand` or `InputEvent` changes; an older page is told `Outdated` and updates itself.
 - **Session:** `http/view_sessions.rs` keeps one session per device, each on its own thread, running `AppState` and `roger-views`. At most 30 frames a second, and one unpainted frame at a time. A closed page pauses it; after 30 minutes away it ends. At most 16 sessions (`503`).
 - **Access:** a paired phone or the hub token (`401`), from an allowed origin (`403`). The session calls `/api/*` with the phone's own cookie, so it can do no more than the phone may.

@@ -247,6 +247,19 @@ async fn a_size_no_screen_has_is_brought_into_range() {
 }
 
 #[tokio::test]
+async fn the_new_thread_button_raises_the_keyboard_until_its_sheet_covers_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = demo(dir.path());
+    let mut phone = Phone::open(&session);
+    phone.settle().await;
+    let raises = |phone: &Phone| phone.text_fields.iter().any(|field| field.contains(NEW_THREAD));
+    assert!(raises(&phone));
+    phone.input(tap(NEW_THREAD));
+    phone.settle().await;
+    assert!(!raises(&phone) && !phone.text_fields.is_empty());
+}
+
+#[tokio::test]
 async fn settings_offer_no_pairing() {
     let dir = tempfile::tempdir().unwrap();
     let session = demo(dir.path());

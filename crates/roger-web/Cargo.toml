@@ -26,7 +26,7 @@ web-sys = { workspace = true, features = [
     "Performance", "console", "AddEventListenerOptions", "Location", "Navigator", "Clipboard",
     "HtmlIFrameElement", "Node", "WebSocket", "MessageEvent", "CloseEvent",
     "BinaryType", "HtmlButtonElement", "Response", "ServiceWorkerContainer",
-    "ServiceWorkerRegistration", "ServiceWorker", "VisibilityState", "PageTransitionEvent",
+    "FocusOptions", "ServiceWorkerRegistration", "ServiceWorker", "VisibilityState", "PageTransitionEvent",
 ] }
 
 [lints]

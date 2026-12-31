@@ -172,6 +172,18 @@ try {
     if (pathname.startsWith("/api/")) apiPaths.add(pathname);
   });
 
+  await page.addInitScript(() => {
+    let touching = false;
+    addEventListener("touchend", () => (touching = true), true);
+    addEventListener("touchend", () => (touching = false));
+    const focus = HTMLTextAreaElement.prototype.focus;
+    window.keyboardOpens = 0;
+    HTMLTextAreaElement.prototype.focus = function (...args) {
+      if (touching && document.activeElement !== this) window.keyboardOpens++;
+      return focus.apply(this, args);
+    };
+  });
+
   await mkdir(outDir, { recursive: true });
   await page.goto(`${origin}/m/`);
   await page.waitForSelector("#pair-form", { timeout: 15000 });
@@ -399,7 +411,16 @@ try {
 
     await waitFor("notices", "0");
     await press(width * 0.1, height - 28);
+    const opens = () => page.evaluate(() => window.keyboardOpens);
+    const typing = () => page.evaluate(() => document.activeElement?.id === "roger-input");
+    const opened = await opens();
     await press(width - 28, 22);
+    check((await opens()) === opened + 1 && (await typing()), `${size}: tapping New thread opens the keyboard within the tap`);
+    await page.evaluate(() => document.activeElement.blur());
+    await press(width / 2, height - 110);
+    check((await opens()) === opened + 1 && !(await typing()), `${size}: tapping outside the field leaves a closed keyboard closed`);
+    await press(width / 2, 180);
+    check((await opens()) === opened + 2 && (await typing()), `${size}: tapping the field opens a closed keyboard again`);
     await page.keyboard.type("Add a guava");
     await press(80, 453);
     await shoot("new-thread");

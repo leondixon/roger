@@ -180,6 +180,7 @@ const touch = (steps) =>
       target.dispatchEvent(
         new PointerEvent(type, { pointerId: 7, pointerType: "touch", clientX: origin.left + x, clientY: origin.top + y, bubbles: true }),
       );
+      if (type === "pointerup") target.dispatchEvent(new Event("touchend", { bubbles: true, cancelable: true }));
     }
     return document.activeElement?.id || "";
   }, steps);

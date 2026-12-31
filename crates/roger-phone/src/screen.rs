@@ -19,6 +19,8 @@ use url::Url;
 
 const MAX_SETTLE_PASSES: usize = 6;
 const MAX_SIDE: f32 = 8192.0;
+// why: the keyboard has to rise within this tap, before the field it opens is on the phone.
+const OPENS_A_TEXT_FIELD: [&str; 1] = ["compact-new-thread"];
 const MIN_TICK: Duration = Duration::from_millis(100);
 
 fn shared_fonts() -> Arc<FontEngine> {
@@ -416,27 +418,29 @@ impl PartialEq for Look {
 fn text_fields(frame: &FrameOutput, viewport: Size) -> Vec<Rect> {
     let screen = Rect::new(0.0, 0.0, viewport.width, viewport.height);
     let seen = &frame.interaction;
-    seen.editors
+    let shown = |bounds: Rect, clip: Option<Rect>, node: u64| {
+        let visible = bounds.intersect(screen).intersect(clip.unwrap_or(screen));
+        // why: overlays such as notices span the screen but are mostly see-through.
+        let is_covered = seen.layers.iter().any(|layer| {
+            layer.span.first > node
+                && match layer.kind {
+                    LayerKind::Modal => true,
+                    LayerKind::Popover => layer.bounds.intersect(visible) == visible,
+                    LayerKind::Tooltip | LayerKind::Overlay => false,
+                }
+        });
+        let is_shown = visible.width > 0.0 && visible.height > 0.0 && !is_covered;
+        is_shown.then_some(visible)
+    };
+    let editors = seen.editors.iter().filter_map(|editor| {
+        let clip = seen.stop(&editor.id).and_then(|stop| stop.clip);
+        shown(editor.viewport, clip, editor.node.0)
+    });
+    let openers = OPENS_A_TEXT_FIELD
         .iter()
-        .filter_map(|editor| {
-            let clip = seen.stop(&editor.id).and_then(|stop| stop.clip);
-            let visible = editor
-                .viewport
-                .intersect(screen)
-                .intersect(clip.unwrap_or(screen));
-            // why: overlays such as notices span the screen but are mostly see-through.
-            let is_covered = seen.layers.iter().any(|layer| {
-                layer.span.first > editor.node.0
-                    && match layer.kind {
-                        LayerKind::Modal => true,
-                        LayerKind::Popover => layer.bounds.intersect(visible) == visible,
-                        LayerKind::Tooltip | LayerKind::Overlay => false,
-                    }
-            });
-            let is_shown = visible.width > 0.0 && visible.height > 0.0 && !is_covered;
-            is_shown.then_some(visible)
-        })
-        .collect()
+        .filter_map(|id| seen.stop(id))
+        .filter_map(|stop| shown(stop.bounds, stop.clip, stop.node.0));
+    editors.chain(openers).collect()
 }
 
 fn load_prefs(state: &mut AppState, dir: &Path) {
