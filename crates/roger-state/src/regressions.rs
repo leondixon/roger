@@ -4,7 +4,7 @@ use super::*;
 use crate::approvals::{ApprovalRule, ApprovalScope};
 use crate::client::ApiError;
 use crate::prefs::UiPrefs;
-use roger_core::{CardsAction, CompactTab, PermissionTier, ShellAction};
+use roger_core::{CardsAction, CompactTab, PermissionTier, SettingsSection, ShellAction};
 use roger_protocol::*;
 
 fn live() -> AppState {
@@ -747,4 +747,51 @@ fn opening_a_card_keeps_25d_orbit_as_launch_view() {
     relaunched.load_prefs(saved, true);
     assert_eq!(relaunched.canvas_mode, CanvasMode::Orbit25);
     assert_eq!(relaunched.canvas_style, CanvasStyle::Orbit25);
+}
+
+fn paired_phone() -> AppState {
+    let mut state = live();
+    state.access = ClientAccess::PairedDevice;
+    state
+}
+
+#[test]
+fn a_paired_phone_never_asks_for_a_route_it_is_refused() {
+    let mut state = paired_phone();
+    let start = state.now_ms;
+    let bundle = StateSnapshotBundle {
+        projects: state.projects.clone(),
+        ..Default::default()
+    };
+    state.apply_bootstrap(bundle.clone());
+    state.resync_after_reconnect(bundle);
+    for section in SettingsSection::ALL {
+        state.apply_action(UiAction::OpenSettings(section));
+    }
+    for minutes in 1..30 {
+        state.tick(start + minutes * 60_000);
+    }
+
+    let asked: Vec<_> = state
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => Some(command.request()),
+            _ => None,
+        })
+        .collect();
+    assert!(!asked.is_empty());
+    for request in asked {
+        assert!(request.allowed_for_device(), "asked for {}", request.key());
+        assert!(!request.path.contains("trust/check"), "asked about trust");
+    }
+}
+
+#[test]
+fn a_refused_change_on_a_phone_says_where_to_make_it() {
+    let mut state = paired_phone();
+    let delete = McpCommand::DeleteServer { id: "m1".into() };
+    let effect = state.apply_action(UiAction::Run(Box::new(delete.into())));
+    assert!(effect.is_none());
+    assert_eq!(state.status_toast.as_deref(), Some("Do this on your Mac"));
 }

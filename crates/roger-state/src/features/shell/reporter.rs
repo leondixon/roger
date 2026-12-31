@@ -210,6 +210,10 @@ impl AppState {
     }
 
     pub(crate) fn error_report_due_in(&self) -> Option<i64> {
+        // why: phones are refused the report route, so a due report would wake the app forever.
+        if self.is_paired_device() {
+            return None;
+        }
         let due = self.features.shell.reporter.due_at()?;
         Some((due - self.now_ms).max(0))
     }

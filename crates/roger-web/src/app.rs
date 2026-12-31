@@ -2,10 +2,12 @@ use crate::link::WebLink;
 use crate::source::FrameSource;
 use crate::{surfaces, text_input};
 use roger_core::{
-    Color, FrameOutput, InputEvent, KeyCode, Modifiers, NativeAction, Size, UiAction, ViewMode,
+    Color, FrameOutput, InputEvent, KeyCode, Modifiers, NativeAction, NativeEvent, Size, UiAction,
+    ViewMode,
 };
 use roger_kit::{Clipboard, Host, Interaction, MemoryClipboard};
-use roger_state::{AppState, BackendClient, BackendEffect, WakeCallback};
+use roger_state::clock::now_ms;
+use roger_state::{AppState, BackendClient, BackendEffect, ClientAccess, WakeCallback};
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
 use std::convert::Infallible;
@@ -41,8 +43,9 @@ impl RogerFrame {
     }
 
     pub fn live(origin: &str, fonts: FontEngine, wake: WakeCallback) -> Self {
-        let client = BackendClient::new(origin, None);
+        let client = BackendClient::new(origin, None).with_access(ClientAccess::PairedDevice);
         let mut state = AppState::empty_live(origin, false);
+        state.access = ClientAccess::PairedDevice;
         match roger_state::prefs::open_prefs(Path::new("")) {
             Ok(opened) => state.load_prefs(opened.prefs, true),
             Err(error) => web_sys::console::warn_1(&error.to_string().into()),
@@ -168,6 +171,7 @@ impl RogerFrame {
 impl FrameSource for RogerFrame {
     fn frame(&mut self, viewport: Size, _scale: f32, _time_sec: f64) -> FrameOutput {
         self.viewport = viewport;
+        self.state.tick(now_ms());
         if let Some(link) = self.link.as_mut() {
             link.drain(&mut self.state);
         }
@@ -198,6 +202,8 @@ impl FrameSource for RogerFrame {
         let Some(frame) = self.last.clone() else {
             return;
         };
+        self.state.tick(now_ms());
+        self.state.note_user_activity();
         let now = now_sec();
         let clipboard = &mut self.clipboard;
         let route = self.state.terminal_route(
@@ -227,12 +233,6 @@ impl FrameSource for RogerFrame {
         }
         let handled = response.handled;
         self.apply(response.actions, &frame);
-        let focus = &self.ui.focus;
-        let holds = self.state.hover_actions(
-            focus.hovered_test_id.as_deref(),
-            focus.focused_test_id.as_deref(),
-        );
-        self.apply(holds, &frame);
         if handled {
             return;
         }
@@ -260,6 +260,33 @@ impl FrameSource for RogerFrame {
 
     fn status(&self) -> String {
         format!("{:?}", self.state.connection)
+    }
+
+    fn attributes(&self) -> Vec<(&'static str, String)> {
+        let shell = &self.state.features.shell;
+        let card = self.state.selected_deck_card();
+        vec![
+            ("data-tab", shell.compact_tab.slug().to_string()),
+            ("data-card", card.map_or_else(String::new, |card| card.task_id)),
+            ("data-notices", shell.toasts.len().to_string()),
+        ]
+    }
+
+    fn next_wake_ms(&self) -> Option<i64> {
+        self.state.next_tick_in()
+    }
+
+    fn wake(&mut self) -> bool {
+        let Some(frame) = self.last.clone() else {
+            return true;
+        };
+        let changed = self.state.tick(now_ms());
+        self.run_queued(&frame) || changed
+    }
+
+    fn set_visible(&mut self, visible: bool) {
+        self.state
+            .apply_native_event(NativeEvent::WindowFocused(visible));
     }
 }
 

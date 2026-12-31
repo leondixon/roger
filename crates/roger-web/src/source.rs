@@ -15,6 +15,16 @@ pub trait FrameSource {
     fn status(&self) -> String {
         String::new()
     }
+    fn attributes(&self) -> Vec<(&'static str, String)> {
+        Vec::new()
+    }
+    fn next_wake_ms(&self) -> Option<i64> {
+        None
+    }
+    fn wake(&mut self) -> bool {
+        false
+    }
+    fn set_visible(&mut self, _visible: bool) {}
 }
 
 const ROW_HEIGHT: f32 = 56.0;

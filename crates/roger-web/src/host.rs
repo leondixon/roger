@@ -13,6 +13,7 @@ use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 const SANS_FONT: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
 const MONO_FONT: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf");
 const WHEEL_LINE_PX: f32 = 40.0;
+const MIN_WAKE_MS: i64 = 100;
 
 struct Host {
     canvas: HtmlCanvasElement,
@@ -27,6 +28,7 @@ struct Host {
     scale: f32,
     dirty: bool,
     raf_pending: bool,
+    wake_timer: Option<i32>,
     frames: u32,
 }
 
@@ -106,6 +108,56 @@ fn on_animation_frame(host: &Shared) {
     if keep_going {
         schedule(host);
     }
+    arm_wake(host);
+}
+
+fn is_hidden() -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .is_some_and(|document| document.hidden())
+}
+
+fn arm_wake(host: &Shared) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let mut h = host.borrow_mut();
+    if let Some(timer) = h.wake_timer.take() {
+        window.clear_timeout_with_handle(timer);
+    }
+    // why: a phone in a pocket should not keep polling; it catches up when it is shown again.
+    if is_hidden() {
+        return;
+    }
+    let Some(wait_ms) = h.source.next_wake_ms() else {
+        return;
+    };
+    let wait_ms = i32::try_from(wait_ms.max(MIN_WAKE_MS)).unwrap_or(i32::MAX);
+    let shared = Rc::clone(host);
+    let callback = Closure::once_into_js(move || {
+        let redraw = {
+            let mut h = shared.borrow_mut();
+            h.wake_timer = None;
+            h.source.wake()
+        };
+        if redraw {
+            schedule(&shared);
+        }
+        arm_wake(&shared);
+    });
+    h.wake_timer = window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(callback.unchecked_ref(), wait_ms)
+        .ok();
+}
+
+fn install_visibility(host: &Shared, document: &web_sys::Document) -> Result<(), JsValue> {
+    host.borrow_mut().source.set_visible(!is_hidden());
+    let host = Rc::clone(host);
+    listen(document.as_ref(), "visibilitychange", move |_: web_sys::Event| {
+        host.borrow_mut().source.set_visible(!is_hidden());
+        arm_wake(&host);
+        schedule(&host);
+    })
 }
 
 fn deliver_without_schedule(host: &Shared, events: Vec<InputEvent>) {
@@ -183,6 +235,9 @@ impl Host {
             .canvas
             .set_attribute("data-frames", &self.frames.to_string());
         let _ = self.canvas.set_attribute("data-status", &self.source.status());
+        for (name, value) in self.source.attributes() {
+            let _ = self.canvas.set_attribute(name, &value);
+        }
     }
 }
 
@@ -436,6 +491,7 @@ pub async fn run(source: Box<dyn FrameSource>) -> Result<(), JsValue> {
         scale: 1.0,
         dirty: true,
         raf_pending: false,
+        wake_timer: None,
         frames: 0,
     }));
 
@@ -450,6 +506,7 @@ pub async fn run(source: Box<dyn FrameSource>) -> Result<(), JsValue> {
         )?;
     }
     install_viewport(&host)?;
+    install_visibility(&host, &document)?;
     schedule(&host);
     Ok(())
 }

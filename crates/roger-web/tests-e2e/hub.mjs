@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { chromium, devices, webkit } from "playwright";
 import { PNG } from "pngjs";
@@ -19,6 +20,8 @@ const webDir = process.env.ROGER_WEB_DIR || join(root, "target/web");
 const backendBin = process.env.ROGER_BACKEND_BIN || join(root, "target/debug/roger-backend");
 const outDir = join(root, "target/web-check");
 const master = `e2e-${Math.random().toString(36).slice(2)}${Date.now()}`;
+
+const ROWS = [200, 260];
 
 const failures = [];
 const check = (ok, message) => {
@@ -44,21 +47,51 @@ const port = await new Promise((ok) => {
 if (port === 47821) throw new Error("refusing the user's Roger port");
 
 const dataDir = await mkdtemp(join(tmpdir(), "roger-web-e2e-"));
-const backend = spawn(backendBin, [], {
-  env: {
-    ...process.env,
-    ROGER_DATA_DIR: dataDir,
-    ROGER_PORT: String(port),
-    ROGER_AUTH_TOKEN: master,
-    ROGER_WEB_DIR: webDir,
-    ROGER_DISABLE_PREWARM: "1",
-  },
-  stdio: ["ignore", "ignore", "pipe"],
-});
-let backendLog = "";
-backend.stderr.on("data", (chunk) => (backendLog += chunk));
-
 const origin = `http://localhost:${port}`;
+let backend;
+let backendLog = "";
+// why: usage meters and sign-in checks read the home folder, and the user's accounts are not test data.
+const home = join(dataDir, "home");
+await mkdir(home);
+const startBackend = async () => {
+  backend = spawn(backendBin, [], {
+    env: {
+      ...process.env,
+      HOME: home,
+      ROGER_DATA_DIR: dataDir,
+      ROGER_PORT: String(port),
+      ROGER_AUTH_TOKEN: master,
+      ROGER_WEB_DIR: webDir,
+      ROGER_DISABLE_PREWARM: "1",
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  backend.stderr.on("data", (chunk) => (backendLog += chunk));
+  for (let i = 0; i < 120; i++) {
+    try {
+      if ((await fetch(`${origin}/api/health`)).ok) return;
+    } catch {}
+    await sleep(250);
+  }
+};
+const stopBackend = () =>
+  new Promise((ok) => {
+    if (!backend || backend.exitCode !== null || backend.signalCode !== null) return ok();
+    backend.once("exit", ok);
+    backend.kill("SIGTERM");
+  });
+const seedThreads = () => {
+  const db = new DatabaseSync(join(dataDir, "clankers.db"));
+  const insert = db.prepare(
+    "INSERT INTO orch_tasks (id, title, goal, status, latest_summary, created_at, updated_at) VALUES (?, ?, ?, 'ready_to_ship', 'Done', ?, ?)",
+  );
+  for (const [id, title, at] of [
+    ["otask_e2e_a", "Add a share button", "2026-12-28T10:00:00Z"],
+    ["otask_e2e_b", "Fix the export", "2026-12-28T11:00:00Z"],
+  ])
+    insert.run(id, title, title, at, at);
+  db.close();
+};
 const api = (path, init = {}) =>
   fetch(`${origin}${path}`, { ...init, headers: { Authorization: `Bearer ${master}`, ...(init.headers || {}) } });
 
@@ -66,13 +99,9 @@ let browser;
 let page;
 const errors = [];
 const consoleLog = [];
+const refused = [];
 try {
-  for (let i = 0; i < 120; i++) {
-    try {
-      if ((await fetch(`${origin}/api/health`)).ok) break;
-    } catch {}
-    await sleep(250);
-  }
+  await startBackend();
   check((await fetch(`${origin}/api/health`)).ok, "scratch backend is up");
   check((await fetch(`${origin}/api/agents`)).status === 401, "API refuses requests without a token or device");
 
@@ -84,12 +113,15 @@ try {
   const pairing = await (await api("/api/devices/pairings", { method: "POST" })).json();
   check(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(pairing.code || ""), `hub token mints a pairing code (${pairing.code})`);
 
-  browser = await engine.launch({ headless: true });
+  browser = await engine.launch({ headless: true, executablePath: process.env.ROGER_E2E_BROWSER || undefined, args: engine === chromium ? ["--use-angle=metal", "--enable-gpu"] : [] });
   const context = await browser.newContext(phone);
   page = await context.newPage();
   page.on("console", (m) => {
     consoleLog.push(`${m.type()}: ${m.text()}`);
-    if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text());
+    if (m.type() === "error" && !/Failed to load resource|WebSocket connection/.test(m.text())) errors.push(m.text());
+  });
+  page.on("response", (r) => {
+    if (r.status() === 403) refused.push(`${r.request().method()} ${new URL(r.url()).pathname}`);
   });
   page.on("pageerror", (e) => errors.push(String(e)));
 
@@ -144,6 +176,75 @@ try {
   await writeFile(join(outDir, "hub-cards.png"), cards);
   check(!cards.equals(more), "tapping Cards opens it");
 
+  const data = (name) => page.getAttribute("#roger-canvas", `data-${name}`);
+  const waitFor = async (name, want, timeout = 15000) => {
+    const deadline = Date.now() + timeout;
+    while ((await data(name)) !== want) {
+      if (Date.now() > deadline) return false;
+      await sleep(100);
+    }
+    return true;
+  };
+  const connected = () =>
+    until(page, () => (document.querySelector("#roger-canvas")?.dataset.status || "") === "Connected", 30000);
+
+  await stopBackend();
+  seedThreads();
+  await startBackend();
+
+  for (const [width, height] of [
+    [390, 844],
+    [320, 568],
+  ]) {
+    const size = `${width}x${height}`;
+    const shoot = async (name) => writeFile(join(outDir, `hub-${size}-${name}.png`), await page.screenshot());
+    await page.setViewportSize({ width, height });
+    await page.reload();
+    await connected();
+    await sleep(1500);
+    await shoot("threads");
+    check((await data("tab")) === "threads", `${size}: the app opens on Threads`);
+
+    const opened = [];
+    for (const y of ROWS) {
+      await page.touchscreen.tap(width * 0.1, height - 28);
+      await waitFor("tab", "threads");
+      await page.touchscreen.tap(width / 2, y);
+      if (await waitFor("tab", "cards", 3000)) opened.push(await data("card"));
+    }
+    await shoot("card");
+    check(
+      opened.sort().join() === "otask_e2e_a,otask_e2e_b",
+      `${size}: tapping each thread shows its own card (${opened.join() || "stayed on Threads"})`,
+    );
+
+    await page.route("**/api/hub/workers", (route) => route.fulfill({ status: 500, body: '{"error":"scratch failure"}' }));
+    await page.reload();
+    await connected();
+    check(await waitFor("notices", "1"), `${size}: a failed load raises a notice`);
+    await page.unroute("**/api/hub/workers");
+    check(await waitFor("notices", "0", 12000), `${size}: the notice goes away without a tap`);
+
+    await stopBackend();
+    await until(page, () => (document.querySelector("#roger-canvas")?.dataset.status || "") !== "Connected", 30000);
+    let resynced = false;
+    const sawResync = (r) => (resynced ||= r.url().endsWith("/api/orchestrator") && r.ok());
+    page.on("response", sawResync);
+    await startBackend();
+    await connected();
+    for (let i = 0; i < 100 && !resynced; i++) await sleep(100);
+    check(resynced, `${size}: the app reads everything again after a hub restart`);
+    let most = 0;
+    for (let i = 0; i < 20; i++) {
+      most = Math.max(most, Number(await data("notices")));
+      await sleep(150);
+    }
+    page.off("response", sawResync);
+    await shoot("reconnected");
+    check(most === 0, `${size}: reconnecting raises no error notice`);
+  }
+  check(refused.length === 0, `the phone asked for nothing it is refused${refused.length ? `: ${[...new Set(refused)].join(", ")}` : ""}`);
+
   const listed = await (await api("/api/devices")).json();
   const paired = (listed.devices || []).find((d) => d.name === "E2E iPhone");
   check(Boolean(paired), "the hub lists the paired phone");
@@ -172,8 +273,7 @@ try {
   if (backendLog) console.log(backendLog.split("\n").slice(-20).join("\n"));
 } finally {
   if (browser) await browser.close();
-  backend.kill("SIGTERM");
-  await sleep(300);
+  await stopBackend();
   await rm(dataDir, { recursive: true, force: true });
 }
 
