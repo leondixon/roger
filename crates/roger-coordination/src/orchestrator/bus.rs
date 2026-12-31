@@ -10,6 +10,7 @@ use crate::models::{AttachedContextItem, Chat, ToolCallRecord};
 use crate::runtime::build_team::{agent_for_model, lead_model};
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
+#[cfg(feature = "desktop")]
 use super::plan_explainer;
 use super::wakeups;
 use std::collections::{HashMap, HashSet};
@@ -421,6 +422,7 @@ impl OrchestratorCoordinator {
             .events
             .publish(ServerEvent::OrchestratorEvent(event.clone()));
         subthreads::on_event(state, &event);
+        #[cfg(feature = "desktop")]
         plan_explainer::on_event(state, &event);
         if event.triggers_wakeup() && !subthreads::is_subthread_event(&state.db, &event) {
             self.queue_wakeup(event);

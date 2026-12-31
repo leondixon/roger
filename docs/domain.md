@@ -37,6 +37,10 @@ coordination        runtime       mcp-integrations    distributed-sync
 | **Client Protocol & State** | [domain.md](domains/client-protocol/domain.md) | `crates/roger-protocol/`, `crates/roger-state/` | Shared wire DTOs (`ServerEvent`, `OrchEvent`, `ClientWsMessage`, `ApiCommand`, `StreamCommand`), REST/SSE/WS `BackendClient`, client `AppState`, 23 feature reducers, `BackendEffect`/`HubEffect`, local prefs | In-memory `AppState` & `FeatureState`, local `UiPrefs` / `HubPrefs` / `LinearPanePrefs` |
 | **Desktop UI & Shell** | [domain.md](domains/desktop-ui/domain.md) | `crates/roger-core/`, `crates/roger-tokens/`, `crates/roger-text/`, `crates/roger-layout/`, `crates/roger-gpu/`, `crates/roger-kit/`, `crates/roger-views/`, `crates/roger-shell/`, `crates/roger-app/`, `crates/roger-test/`, `tokens/` | Pure view builders (`roger-views`, hot-reloadable cdylib), reusable interactive widgets (`roger-kit`), layout/typography/tokens/wgpu 2.5D renderer, macOS native shell (`roger-shell`), app host & dev supervisor (`roger-app`), headless test harness | `tokens/default.toml`, `Interaction` frame state, `libroger_views.dylib` hot-swap, single-instance lock |
 
+## Build Features
+
+`roger-coordination` and `roger-backend` have a `desktop` feature (default) and a `hub` feature. Hub and worker self-updates build `--no-default-features --features hub`, which leaves out sandboxes, `sandbox_mode`, `auto_fix`, `plan_explainer` (and so `roger-creator`), side chats and the terminal, pair, repo and vault cards. `roger-protocol`, `roger-db` and the wire routes the hub keeps are identical in both builds. See [sync.md](sync.md#the-hub-build).
+
 ## Enforced Dependency Boundaries
 
 Boundaries are checked in CI by [`scripts/lint-boundaries.py`](../scripts/lint-boundaries.py) across both workspace crates and `roger-backend` internal modules.

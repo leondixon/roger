@@ -1,6 +1,8 @@
 use super::err_resp;
 use super::super::decisions::{dismiss_decision, resolve_card};
+#[cfg(feature = "desktop")]
 use super::super::plan_explainer;
+#[cfg(feature = "desktop")]
 use super::super::store;
 use super::super::subthreads;
 use crate::state::AppState;
@@ -125,6 +127,7 @@ pub(super) async fn api_dismiss_decision(
     }
 }
 
+#[cfg(feature = "desktop")]
 pub(super) async fn api_retry_plan_explainer(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -147,6 +150,7 @@ pub(super) async fn api_retry_plan_explainer(
 }
 
 
+#[cfg(feature = "desktop")]
 pub(super) async fn api_generate_task_explainer(
     State(state): State<AppState>,
     Path(id): Path<String>,

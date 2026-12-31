@@ -354,15 +354,6 @@ pub(super) async fn build_standalone_context_block(
     sections.join("\n")
 }
 
-/// why: the app quit or pressed Stop, so what was written is kept and says it is partial. The note
-/// leads because a partial reply may end inside an open code block.
-pub(super) fn cut_off(reply: &str) -> String {
-    match reply.trim() {
-        "" => String::new(),
-        partial => format!("_This reply was interrupted before it finished._\n\n{partial}"),
-    }
-}
-
 #[inline(never)]
 pub(super) fn router() -> Router<AppState> {
     Router::new()
@@ -767,7 +758,7 @@ pub(super) async fn api_stream_side_chat(
 
         let mut cleaned = strip_thread_proposals(&raw_accumulated);
         if client_cancelled {
-            cleaned = cut_off(&cleaned);
+            cleaned = super::side_chat_common::cut_off(&cleaned);
         }
         let should_save = !cleaned.is_empty() || !pending_proposals.is_empty();
         if should_save {

@@ -83,6 +83,10 @@ A build that fails is not installed, and is not tried again until `main` moves o
 
 Settings, Workers, Hub shows the state and has the **Follow main** switch. **Update now** does not wait for running threads, but still waits for merges. An update that changes the synced tables always waits for your OK, because Macs stop syncing until `Roger.app` is updated on them.
 
+### The hub build
+
+Hubs and workers build a lean `roger-backend`: `--no-default-features --features hub`, with incremental release builds kept in the checkout's `target/`, so a small change rebuilds in seconds rather than minutes. If a build fails, it is tried once more without the incremental cache. The lean build leaves out what only a desktop Mac uses: Try it live sandboxes, dev auto-fix, explainer videos, side chats (plan, artifact and standalone) and terminal, pair, repo and vault cards. A phone or window attached to the hub does not offer them. `Roger.app` and `scripts/dev.sh` build the default `desktop` feature and keep everything. The wire protocol, sync and the database are the same in both builds.
+
 The hub needs `git` and `cargo`. A hub started by hand, or a build with commits that are not on `main`, is not updated automatically.
 
 ## Transferring the hub to another machine

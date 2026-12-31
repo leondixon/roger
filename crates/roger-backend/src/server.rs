@@ -157,6 +157,7 @@ fn spawn_startup_recovery(
             );
         }
         http::resume_after_restart(startup_state.app.clone()).await;
+        #[cfg(feature = "desktop")]
         if sandbox_mode::enabled() {
             if let Err(e) = sandbox_mode::seed(&startup_state).await {
                 eprintln!("[sandbox] could not create the demo data: {e}");
@@ -192,6 +193,7 @@ async fn wait_for_shutdown(shutdown_state: ServerState, exit_with_launcher: bool
         .test_runner
         .stop_all(&shutdown_state.terminals)
         .await;
+    #[cfg(feature = "desktop")]
     shutdown_state.sandboxes.stop_all().await;
     http::hand_off_threads_for_shutdown(&shutdown_state).await;
     shutdown_state.views.close();
@@ -221,6 +223,7 @@ pub(crate) async fn serve(config: ServeConfig) {
         std::process::exit(1);
     }
 
+    #[cfg(feature = "desktop")]
     if sandbox_mode::enabled() {
         if let Err(msg) = sandbox_mode::check_data_dir(&data_dir) {
             eprintln!("ERROR: {msg}");
@@ -229,7 +232,11 @@ pub(crate) async fn serve(config: ServeConfig) {
     }
 
     let db = Database::open(&data_dir).expect("Failed to initialize SQLite database");
-    let agents = AgentRegistry::open_with_override(&data_dir, sandbox_mode::agents())
+    #[cfg(feature = "desktop")]
+    let agent_override = sandbox_mode::agents();
+    #[cfg(not(feature = "desktop"))]
+    let agent_override = None;
+    let agents = AgentRegistry::open_with_override(&data_dir, agent_override)
         .expect("Failed to initialize AgentRegistry");
     if hub_mode {
         if let Err(e) = hub::project_work::pick_default(&db, hub::project_work::ram_total_gb()) {
@@ -256,10 +263,14 @@ pub(crate) async fn serve(config: ServeConfig) {
     hub::transfer::run::recover(&state);
     let _hub_backups = hub_mode.then(|| hub::backup::spawn_hub_backup_task(state.data_dir.clone()));
     state.orchestrator.use_real_engines();
-    state.auto_fix = coordination::auto_fix::AutoFix::from_env();
+    #[cfg(feature = "desktop")]
+    {
+        state.auto_fix = coordination::auto_fix::AutoFix::from_env();
+    }
     state.bind_ports();
     let startup_recovery = state.orchestrator.begin_startup_recovery();
     state.mcp_setups.start(&state);
+    #[cfg(feature = "desktop")]
     state.terminal_cards.reattach_on_startup(&state);
     let _orchestrator_dispatcher = coordination::orchestrator::spawn_dispatcher(state.app.clone());
     let _limit_coordinator =
@@ -276,6 +287,7 @@ pub(crate) async fn serve(config: ServeConfig) {
     if let Err(e) = coordination::orchestrator::reset_interrupted_plan_replies(&state.db) {
         eprintln!("[orchestrator] failed to reset interrupted plan replies: {e}");
     }
+    #[cfg(feature = "desktop")]
     if let Err(e) = coordination::orchestrator::reset_interrupted_plan_side_chats(&state.db) {
         eprintln!("[orchestrator] failed to reset interrupted plan side chats: {e}");
     }

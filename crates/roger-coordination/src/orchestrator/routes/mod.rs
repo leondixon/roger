@@ -9,14 +9,15 @@ mod routing_feedback;
 pub(super) mod tasks;
 
 pub(super) use super::artifacts::{
-    artifact_html, local_artifact_file_path, resolve_artifact_file,
-    resolve_safe_artifact_file_path,
+    artifact_html, local_artifact_file_path, resolve_safe_artifact_file_path,
 };
-#[cfg(test)]
+#[cfg(feature = "desktop")]
+pub(super) use super::artifacts::resolve_artifact_file;
+#[cfg(all(test, feature = "desktop"))]
 pub(super) use super::artifacts::prepare_design_preview_html;
 pub use super::artifacts::read_artifact_text;
 #[cfg(test)]
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(feature = "desktop", target_os = "macos"))]
 pub(crate) use super::artifacts::MOCKUP_PREVIEW_CSP;
 pub(super) use super::decisions::resolve_decision_locked;
 pub use super::decisions::{
@@ -33,9 +34,10 @@ pub use super::task_lifecycle::{
 };
 #[cfg(test)]
 pub(crate) use super::task_lifecycle::reconcile_interrupted_tasks;
+pub(super) use super::workspace_files::MAX_ARTIFACT_DOWNLOAD_BYTES;
+#[cfg(feature = "desktop")]
 pub(super) use super::workspace_files::{
-    image_content_type, write_safe_workspace_text, MAX_ARTIFACT_DOWNLOAD_BYTES,
-    MAX_IMAGE_READ_BYTES,
+    image_content_type, write_safe_workspace_text, MAX_IMAGE_READ_BYTES,
 };
 pub use super::workspace_files::{read_safe_workspace_text, SafeFileError};
 
@@ -49,9 +51,10 @@ use self::artifacts::{
     api_list_artifact_revisions, api_restore_artifact_revision, api_update_artifact,
 };
 use self::decisions::{
-    api_continue_results, api_dismiss_decision, api_generate_task_explainer, api_resolve_decision,
-    api_retry_plan_explainer, api_show_results,
+    api_continue_results, api_dismiss_decision, api_resolve_decision, api_show_results,
 };
+#[cfg(feature = "desktop")]
+use self::decisions::{api_generate_task_explainer, api_retry_plan_explainer};
 use self::files::{
     api_task_diff, api_task_file, api_task_guide, api_task_guide_generate, api_task_image,
 };
@@ -76,9 +79,12 @@ use self::tasks::{
     api_task_start_test_run, api_task_stop_test_run, api_task_stop_test_run_by_id,
     api_unblock_task, api_update_queued_message,
 };
+#[cfg(feature = "desktop")]
 use super::artifact_side_chat;
 use super::plan_replies;
+#[cfg(feature = "desktop")]
 use super::plan_side_chat;
+#[cfg(feature = "desktop")]
 use super::standalone_chat;
 use super::thread_proposals;
 use crate::state::AppState;
@@ -127,7 +133,7 @@ pub(super) fn map_safe_file_err(err: SafeFileError) -> Response {
 }
 
 pub fn orchestrator_router() -> Router<AppState> {
-    Router::new()
+    let router = Router::new()
         .merge(super::slack_threads::router())
         .route("/api/orchestrator", get(api_get_orchestrator))
         .route(
@@ -318,35 +324,6 @@ pub fn orchestrator_router() -> Router<AppState> {
             post(api_artifact_run_terminal),
         )
         .route(
-            "/api/orchestrator/artifacts/{id}/side-chats",
-            get(artifact_side_chat::api_list_side_chats)
-                .post(artifact_side_chat::api_create_side_chat),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}",
-            patch(artifact_side_chat::api_patch_side_chat),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/stream",
-            post(artifact_side_chat::api_stream_side_chat),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/edits/{edit_id}/undo",
-            post(artifact_side_chat::api_undo_side_chat_edit),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/apply",
-            post(artifact_side_chat::api_apply_side_chat),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/send-to-thread",
-            post(artifact_side_chat::api_send_side_chat_to_thread),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/discard",
-            post(artifact_side_chat::api_discard_side_chat),
-        )
-        .route(
             "/api/orchestrator/decisions/{id}/resolve",
             post(api_resolve_decision),
         )
@@ -357,14 +334,6 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/decisions/{id}/continue",
             post(api_continue_results),
-        )
-        .route(
-            "/api/orchestrator/decisions/{id}/explainer/retry",
-            post(api_retry_plan_explainer),
-        )
-        .route(
-            "/api/orchestrator/tasks/{id}/explainer/generate",
-            post(api_generate_task_explainer),
         )
         .route(
             "/api/orchestrator/tasks/{id}/show-results",
@@ -407,6 +376,46 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/plan-replies/{id}/dismiss",
             post(plan_replies::api_dismiss_plan_reply),
+        )
+        .merge(thread_proposals::router());
+    #[cfg(feature = "desktop")]
+    let router = router
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats",
+            get(artifact_side_chat::api_list_side_chats)
+                .post(artifact_side_chat::api_create_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}",
+            patch(artifact_side_chat::api_patch_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/stream",
+            post(artifact_side_chat::api_stream_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/edits/{edit_id}/undo",
+            post(artifact_side_chat::api_undo_side_chat_edit),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/apply",
+            post(artifact_side_chat::api_apply_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/send-to-thread",
+            post(artifact_side_chat::api_send_side_chat_to_thread),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/discard",
+            post(artifact_side_chat::api_discard_side_chat),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/explainer/retry",
+            post(api_retry_plan_explainer),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/explainer/generate",
+            post(api_generate_task_explainer),
         )
         .route(
             "/api/orchestrator/decisions/{id}/refinements",
@@ -456,7 +465,6 @@ pub fn orchestrator_router() -> Router<AppState> {
             "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/discard",
             post(plan_side_chat::api_discard_side_chat),
         )
-        .merge(standalone_chat::router())
-        .merge(thread_proposals::router())
+        .merge(standalone_chat::router());
+    router
 }
-

@@ -3,6 +3,7 @@ use super::blockers;
 use super::bus::{infer_slot_for_task, resolve_agent_for_model_switch};
 use super::model_changes::{self, ProviderProblem};
 use super::plan_replies;
+#[cfg(feature = "desktop")]
 use super::plan_side_chat;
 use super::presets::{self, ResolvedPick};
 use super::runner::{continue_task_turn, ensure_task_worktree};
@@ -10,8 +11,10 @@ use super::settle::close_task;
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
 use super::task_lifecycle::cancel_task_impl;
+#[cfg(feature = "desktop")]
+use super::types::DecisionTerminalAction;
 use super::types::{
-    DecisionTerminalAction, ModelChangeCause, OrchDecision, OrchDecisionOption, OrchEvent,
+    ModelChangeCause, OrchDecision, OrchDecisionOption, OrchEvent,
     OrchTask, OrchTaskStatus,
 };
 use crate::db::Database;
@@ -416,6 +419,7 @@ pub(super) async fn resolve_decision_locked(
         );
     }
 
+    #[cfg(feature = "desktop")]
     let opened_terminal = if !is_plan_revise {
         if let Some(ref t) = task {
             if t.status != OrchTaskStatus::Cancelled {
@@ -498,6 +502,7 @@ pub(super) async fn resolve_decision_locked(
                     ),
                     None => prompt,
                 };
+                #[cfg(feature = "desktop")]
                 let prompt = match &opened_terminal {
                     Some(card) => {
                         let cmd_detail = match card.command.as_deref() {
@@ -562,6 +567,7 @@ pub(super) async fn resolve_decision_locked(
         plan_replies::close_open_replies(state, decision_id)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        #[cfg(feature = "desktop")]
         plan_side_chat::close_open_side_chats(state, decision_id)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -712,6 +718,7 @@ fn answers_question(answer: &str, prompt: &str, label: &str) -> bool {
     })
 }
 
+#[cfg(feature = "desktop")]
 fn find_selected_terminal_option<'a>(
     decision: &'a OrchDecision,
     option_id: Option<&str>,
@@ -780,6 +787,7 @@ pub(super) async fn dismiss_decision(
     plan_replies::close_open_replies(state, id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    #[cfg(feature = "desktop")]
     plan_side_chat::close_open_side_chats(state, id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;

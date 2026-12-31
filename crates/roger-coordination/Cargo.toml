@@ -22,7 +22,7 @@ ring = "0.17"
 libc = "0.2"
 reqwest.workspace = true
 roger-backend-models.workspace = true
-roger-creator.workspace = true
+roger-creator = { workspace = true, optional = true }
 roger-db.workspace = true
 roger-integrations.workspace = true
 roger-mcp.workspace = true
@@ -31,6 +31,11 @@ roger-runtime.workspace = true
 roger-worker.workspace = true
 roger-workspace.workspace = true
 tokio-tungstenite.workspace = true
+
+[features]
+default = ["desktop"]
+desktop = ["dep:roger-creator"]
+hub = []
 
 [dev-dependencies]
 roger-integrations = { workspace = true, features = ["test-support"] }

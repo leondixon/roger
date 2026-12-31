@@ -228,6 +228,7 @@ fn status_get_tool() -> ToolDef {
     )
 }
 
+#[cfg(feature = "desktop")]
 fn worker_pair_open_tool() -> ToolDef {
     ToolDef::new(
         "worker_pair_open",
@@ -255,6 +256,7 @@ fn phone_app_open_tool() -> ToolDef {
     )
 }
 
+#[cfg(feature = "desktop")]
 fn terminal_open_tool() -> ToolDef {
     ToolDef::new(
         "terminal_open",
@@ -274,6 +276,7 @@ fn terminal_open_tool() -> ToolDef {
     )
 }
 
+#[cfg(feature = "desktop")]
 fn vault_request_secret_tool() -> ToolDef {
     ToolDef::new(
         "vault_request_secret",
@@ -295,6 +298,7 @@ fn vault_request_secret_tool() -> ToolDef {
     )
 }
 
+#[cfg(feature = "desktop")]
 fn vault_prepare_drop_tool() -> ToolDef {
     ToolDef::new(
         "vault_prepare_drop",
@@ -309,6 +313,7 @@ fn vault_prepare_drop_tool() -> ToolDef {
     )
 }
 
+#[cfg(feature = "desktop")]
 fn vault_capture_drop_tool() -> ToolDef {
     ToolDef::new(
         "vault_capture_drop",
@@ -803,11 +808,16 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
             }),
         ),
         status_get_tool(),
+        #[cfg(feature = "desktop")]
         worker_pair_open_tool(),
+        #[cfg(feature = "desktop")]
         terminal_open_tool(),
         phone_app_open_tool(),
+        #[cfg(feature = "desktop")]
         vault_request_secret_tool(),
+        #[cfg(feature = "desktop")]
         vault_prepare_drop_tool(),
+        #[cfg(feature = "desktop")]
         vault_capture_drop_tool(),
     ]
 }
@@ -992,11 +1002,16 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
             }),
         ),
         status_get_tool(),
+        #[cfg(feature = "desktop")]
         worker_pair_open_tool(),
+        #[cfg(feature = "desktop")]
         terminal_open_tool(),
         phone_app_open_tool(),
+        #[cfg(feature = "desktop")]
         vault_request_secret_tool(),
+        #[cfg(feature = "desktop")]
         vault_prepare_drop_tool(),
+        #[cfg(feature = "desktop")]
         vault_capture_drop_tool(),
     ]
 }
@@ -2715,15 +2730,20 @@ async fn execute_tool(
             execute_models_preset_manage(state, &args)
         }
         "status_get" => execute_status_get(state, &args).await,
+        #[cfg(feature = "desktop")]
         "worker_pair_open" => state.worker_pair_cards.open_tool(state, auth, &args),
+        #[cfg(feature = "desktop")]
         "terminal_open" => state.terminal_cards.open_tool(state, auth, &args),
         "phone_app_open" => Box::pin(state.phone_app.open_tool(state, auth)).await,
+        #[cfg(feature = "desktop")]
         "vault_request_secret" => {
             Box::pin(state.vault_cards.tool_request_secret(state, auth, &args)).await
         }
+        #[cfg(feature = "desktop")]
         "vault_prepare_drop" => {
             Box::pin(state.vault_cards.tool_prepare_drop(state, auth, &args)).await
         }
+        #[cfg(feature = "desktop")]
         "vault_capture_drop" => {
             Box::pin(state.vault_cards.tool_capture_drop(state, auth, &args)).await
         }

@@ -47,6 +47,11 @@ roger-worker.workspace = true
 roger-workspace.workspace = true
 tokio-tungstenite.workspace = true
 
+[features]
+default = ["desktop"]
+desktop = ["roger-coordination/desktop"]
+hub = ["roger-coordination/hub"]
+
 [dev-dependencies]
 roger-core.workspace = true
 roger-integrations = { workspace = true, features = ["test-support"] }

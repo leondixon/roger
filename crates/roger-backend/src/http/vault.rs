@@ -1,4 +1,5 @@
 use crate::app::{AppState, AuthContext, ServerState};
+#[cfg(feature = "desktop")]
 use crate::coordination::orchestrator::vault_cards::VaultCardError;
 use crate::models::Project;
 use crate::vault::VaultError;
@@ -10,9 +11,9 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use roger_protocol::{
-    PutProjectSecretReq, VaultApproveCardReq, VaultConfigUpdateReq, VaultSubmitCardReq,
-};
+#[cfg(feature = "desktop")]
+use roger_protocol::{VaultApproveCardReq, VaultSubmitCardReq};
+use roger_protocol::{PutProjectSecretReq, VaultConfigUpdateReq};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
@@ -20,16 +21,19 @@ use serde_json::json;
 const MAX_BODY: usize = 64 * 1024;
 
 pub fn router() -> Router<ServerState> {
-    Router::new()
+    let router = Router::new()
         .route("/api/vault/status", get(get_status))
         .route("/api/vault/config", put(put_config).delete(delete_config))
         .route("/api/vault/test", post(post_test))
         .route("/api/vault/projects", get(get_projects))
-        .route("/api/vault/secrets", get(get_secrets))
+        .route("/api/vault/secrets", get(get_secrets));
+    #[cfg(feature = "desktop")]
+    let router = router
         .route("/api/vault/cards", get(get_cards))
         .route("/api/vault/cards/{id}/submit", post(post_submit_card))
         .route("/api/vault/cards/{id}/approve", post(post_approve_card))
-        .route("/api/vault/cards/{id}/dismiss", post(post_dismiss_card))
+        .route("/api/vault/cards/{id}/dismiss", post(post_dismiss_card));
+    router
         .route("/api/projects/{id}/secrets", get(get_project_secrets))
         .route(
             "/api/projects/{id}/secrets/{key}",
@@ -64,11 +68,12 @@ fn error_response(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
-fn parse_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, VaultCardError> {
+fn parse_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, Response> {
     serde_json::from_slice(body)
-        .map_err(|_| VaultCardError::Invalid("Invalid vault request payload.".into()))
+        .map_err(|_| error_response(StatusCode::BAD_REQUEST, "Invalid vault request payload."))
 }
 
+#[cfg(feature = "desktop")]
 fn respond<T: serde::Serialize>(result: Result<T, VaultCardError>) -> Response {
     match result {
         Ok(value) => Json(value).into_response(),
@@ -83,7 +88,7 @@ async fn get_status(_: UiOnly, State(state): State<AppState>) -> Response {
 async fn put_config(_: UiOnly, State(state): State<AppState>, body: Bytes) -> Response {
     let req: VaultConfigUpdateReq = match parse_body(&body) {
         Ok(req) => req,
-        Err(err) => return err.into_response(),
+        Err(response) => return response,
     };
     match state.vault.save_config(req) {
         Ok(status) => Json(status).into_response(),
@@ -120,44 +125,44 @@ async fn get_secrets(
     }
 }
 
+#[cfg(feature = "desktop")]
 async fn get_cards(_: UiOnly, State(state): State<AppState>) -> Response {
     Json(state.vault_cards.list_pending()).into_response()
 }
 
+#[cfg(feature = "desktop")]
 async fn post_submit_card(
     _: UiOnly,
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     body: Bytes,
 ) -> Response {
-    respond(
-        async {
-            let req: VaultSubmitCardReq = parse_body(&body)?;
-            state.vault_cards.submit_card(&state, &id, req).await
-        }
-        .await,
-    )
+    let req: VaultSubmitCardReq = match parse_body(&body) {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
+    respond(state.vault_cards.submit_card(&state, &id, req).await)
 }
 
+#[cfg(feature = "desktop")]
 async fn post_approve_card(
     _: UiOnly,
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     body: Bytes,
 ) -> Response {
-    respond(
-        async {
-            let req: VaultApproveCardReq = if body.is_empty() {
-                VaultApproveCardReq::default()
-            } else {
-                parse_body(&body)?
-            };
-            state.vault_cards.approve_card(&state, &id, req).await
+    let req: VaultApproveCardReq = if body.is_empty() {
+        VaultApproveCardReq::default()
+    } else {
+        match parse_body(&body) {
+            Ok(req) => req,
+            Err(response) => return response,
         }
-        .await,
-    )
+    };
+    respond(state.vault_cards.approve_card(&state, &id, req).await)
 }
 
+#[cfg(feature = "desktop")]
 async fn post_dismiss_card(
     _: UiOnly,
     State(state): State<AppState>,
@@ -220,7 +225,7 @@ async fn put_project_secret(
     };
     let req: PutProjectSecretReq = match parse_body(&body) {
         Ok(req) => req,
-        Err(err) => return err.into_response(),
+        Err(response) => return response,
     };
     match state
         .vault

@@ -16,10 +16,12 @@ use crate::models::{
     ToolCallRecord,
 };
 use crate::runtime::acp_manager::AcpStreamEvent;
+#[cfg(feature = "desktop")]
+use crate::worker::protocol::PatchWorkerReq;
 use crate::worker::protocol::{
     compute_config_hash, normalize_tailscale_url, Admission, CatchUp, CheckoutState, FinishedTurn,
     HubToWorkerFrame, ReturnReport,
-    LoadCaps, LoadStage, PatchWorkerReq, RemoteBranch, RemoteExtraRepo, RemoteTurnDispatch, StagedMediaFile,
+    LoadCaps, LoadStage, RemoteBranch, RemoteExtraRepo, RemoteTurnDispatch, StagedMediaFile,
     WorkerCapabilities, WorkerCheckoutReq, WorkerCheckoutResp, WorkerConfigSyncBundle,
     WorkerConfigSyncResult, WorkerHeartbeat, WorkerHubBuildInfo, WorkerMismatchKind,
     WorkerNodeRecord, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerProbeResponse,
@@ -2803,6 +2805,7 @@ impl WorkerNodeManager {
         })
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn classify_capabilities_mismatch(
         &self,
         capabilities: &WorkerCapabilities,
@@ -2949,6 +2952,7 @@ impl WorkerNodeManager {
         Ok(self.view_for_record(state, updated))
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) async fn update_existing_node_verified(
         self: &Arc<Self>,
         state: &AppState,

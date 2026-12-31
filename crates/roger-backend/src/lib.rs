@@ -12,6 +12,7 @@ mod mcp;
 mod orchestrator_tests;
 mod ports;
 #[cfg(test)]
+#[cfg(feature = "desktop")]
 mod sandbox_access_tests;
 mod sandbox_mode;
 mod server;
@@ -21,6 +22,7 @@ mod sync;
 #[cfg(test)]
 mod test_app;
 #[cfg(test)]
+#[cfg(feature = "desktop")]
 mod vault_tests;
 
 pub use roger_backend_models::{llm, models, ticket_prefix};
@@ -203,6 +205,7 @@ pub fn main() {
     // Before the runtime starts: changing the environment is not safe once threads are running.
     let auth_token = take_auth_token();
     let exit_with_launcher = take_exit_with_launcher();
+    #[cfg(feature = "desktop")]
     if sandbox_mode::enabled() {
         sandbox_mode::pin_cheap_models();
     }

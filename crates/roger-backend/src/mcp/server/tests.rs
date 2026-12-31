@@ -421,6 +421,7 @@ async fn test_mcp_integrations_tools_and_approval_gate() {
         "slack_channels",
         "slack_history",
         "slack_post",
+        #[cfg(feature = "desktop")]
         "workspace_repo_card",
         "browser_capture",
     ]
@@ -871,11 +872,16 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "task_block",
             "task_unblock",
             "mcp_setup_open",
+            #[cfg(feature = "desktop")]
             "worker_pair_open",
+            #[cfg(feature = "desktop")]
             "terminal_open",
             "phone_app_open",
+            #[cfg(feature = "desktop")]
             "vault_request_secret",
+            #[cfg(feature = "desktop")]
             "vault_prepare_drop",
+            #[cfg(feature = "desktop")]
             "vault_capture_drop",
             "models_get",
             "models_update",
@@ -917,12 +923,17 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "task_get_subthread",
             "task_get_source",
             "task_send_subthread",
+            #[cfg(feature = "desktop")]
             "worker_pair_open",
+            #[cfg(feature = "desktop")]
             "terminal_open",
             "phone_app_open",
+            #[cfg(feature = "desktop")]
             "vault_request_secret",
+            #[cfg(feature = "desktop")]
             "vault_prepare_drop",
-            "vault_capture_drop"
+            #[cfg(feature = "desktop")]
+            "vault_capture_drop",
         ]
         .into_iter()
         .map(String::from)

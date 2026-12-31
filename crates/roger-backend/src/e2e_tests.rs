@@ -2690,6 +2690,7 @@ async fn test_universal_file_viewer_endpoints_e2e() {
     server_handle.abort();
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test]
 async fn test_standalone_chat_file_viewer_endpoints_e2e() {
     use crate::coordination::orchestrator::store;
