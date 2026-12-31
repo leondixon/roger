@@ -39,7 +39,6 @@ use roger_shell::dialogs::{
 };
 use roger_shell::files::{describe_picked_file, prune_dev_captures, BackendFile};
 use roger_shell::hub_token::hub_token_store;
-use roger_shell::legacy_keychain::legacy_hub_token;
 use roger_shell::menu::{
     application_menu, context_menu, show_context_menu, AppMenu, AppMenuOptions, MenuCommand,
     KEYBOARD_SHORTCUTS,
@@ -234,7 +233,6 @@ impl NativeApp {
         let (data_dir, headless) = (native.data_dir.as_deref(), native.headless.is_some());
         let hub = HubManager::new(
             hub_token_store(data_dir, headless),
-            legacy_hub_token(data_dir, headless),
             opts.live_client.clone(),
         );
         Ok(Self {

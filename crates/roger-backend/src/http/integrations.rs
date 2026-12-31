@@ -86,7 +86,7 @@ pub(super) fn router() -> Router<ServerState> {
 // MCP Servers
 // ============================================================================
 
-/// why: saving can reach the old Keychain item, which blocks.
+/// why: saving writes and syncs files, which blocks.
 async fn on_registry<T: Send + 'static>(
     state: &ServerState,
     work: impl FnOnce(McpRegistry) -> T + Send + 'static,
