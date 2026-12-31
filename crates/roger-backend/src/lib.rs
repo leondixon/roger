@@ -158,6 +158,14 @@ fn format_top_level_help() -> String {
     )
 }
 
+pub(crate) fn server_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        // why: unoptimised builds overflow the 2 MiB default on the MCP tool call chain.
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()
+}
+
 pub fn main() {
     build_stamp::install();
     mcp::secrets::use_system_key();
@@ -199,11 +207,7 @@ pub fn main() {
         sandbox_mode::pin_cheap_models();
     }
     let config = serve_config_from_env(auth_token, exit_with_launcher);
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        // why: unoptimised builds overflow the 2 MiB default on the MCP tool call chain.
-        .thread_stack_size(8 * 1024 * 1024)
-        .build()
+    server_runtime()
         .expect("Failed to start the async runtime")
         .block_on(server::serve(config));
 }
