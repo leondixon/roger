@@ -1,5 +1,4 @@
-use super::key_file::KeyPlace;
-use super::{decode_key, opens_all, Entries, Fault, Key, SecretStore};
+use super::{opens_all, Fault, SecretStore};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +9,7 @@ pub struct ResetReport {
 }
 
 impl SecretStore {
-    pub fn reset(&self, force: bool) -> Result<ResetReport, String> {
+    pub fn reset(&self) -> Result<ResetReport, String> {
         self.locked(|cached| {
             let place = self.place()?;
             let (entries, file_damaged) = match self.read_entries() {
@@ -24,12 +23,7 @@ impl SecretStore {
                 Err(fault) => return Err(fault),
             };
             let unopenable = !entries.is_empty()
-                && match key {
-                    Some(key) => !opens_all(&key, &entries),
-                    None => {
-                        damaged_key.is_some() || !self.old_item_opens(&place, &entries, force)?
-                    }
-                };
+                && !key.is_some_and(|key| opens_all(&key, &entries));
             if !file_damaged && !unopenable && damaged_key.is_none() {
                 return Err(Fault::Other(format!(
                     "There is nothing to reset: no saved key in {} fails to open. Nothing was changed.",
@@ -46,27 +40,6 @@ impl SecretStore {
             *cached = None;
             Ok(ResetReport { moved })
         })
-    }
-
-    fn old_item_opens(
-        &self,
-        place: &KeyPlace,
-        entries: &Entries,
-        force: bool,
-    ) -> Result<bool, Fault> {
-        let Some(keychain) = &place.keychain else {
-            return Ok(false);
-        };
-        match keychain.read(&self.data_dir) {
-            Ok(encoded) => Ok(encoded
-                .and_then(|encoded| decode_key(&encoded))
-                .is_some_and(|key: Key| opens_all(&key, entries))),
-            Err(_) if force => Ok(false),
-            Err(detail) => Err(Fault::Other(format!(
-                "{} To give those keys up instead, run the reset again with --force.",
-                Fault::KeychainUnavailable(detail).message(&self.data_dir)
-            ))),
-        }
     }
 }
 
