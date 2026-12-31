@@ -10,8 +10,8 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
-const SANS_FONT: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
-const MONO_FONT: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf");
+const SANS_FONT: &[u8] = include_bytes!("../../roger-phone/assets/fonts/Inter.ttf");
+const MONO_FONT: &[u8] = include_bytes!("../../roger-phone/assets/fonts/JetBrainsMono.ttf");
 const WHEEL_LINE_PX: f32 = 40.0;
 
 struct Host {

@@ -39,6 +39,7 @@ roger-coordination.workspace = true
 roger-db.workspace = true
 roger-integrations.workspace = true
 roger-mcp.workspace = true
+roger-phone.workspace = true
 roger-protocol.workspace = true
 roger-runtime.workspace = true
 roger-sync.workspace = true

@@ -1566,7 +1566,7 @@ pub enum KeyCode {
     Char(char),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InputEvent {
     PointerMove(Point),
     PointerDown {

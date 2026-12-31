@@ -13,6 +13,7 @@ roger-core.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 roger-gpu.workspace = true
 roger-text.workspace = true
+roger-phone.workspace = true
 roger-protocol.workspace = true
 roger-tokens.workspace = true
 roger-kit.workspace = true
@@ -30,7 +31,8 @@ web-sys = { workspace = true, features = [
     "CssStyleDeclaration", "DomRect", "EventTarget", "Event", "PointerEvent", "MouseEvent",
     "WheelEvent", "KeyboardEvent", "InputEvent", "CompositionEvent", "VisualViewport",
     "Performance", "console", "AddEventListenerOptions", "Location", "Navigator", "Clipboard",
-    "HtmlIFrameElement", "Node", "DomTokenList",
+    "HtmlIFrameElement", "Node", "DomTokenList", "WebSocket", "MessageEvent", "CloseEvent",
+    "BinaryType", "HtmlButtonElement",
 ] }
 
 [lints]

@@ -24,6 +24,7 @@ members = [
     "crates/roger-worker",
     "crates/roger-coordination",
     "crates/roger-backend",
+    "crates/roger-phone",
     "crates/roger-web",
 ]
 
@@ -54,6 +55,7 @@ roger-runtime = { path = "crates/roger-runtime" }
 roger-mcp = { path = "crates/roger-mcp" }
 roger-worker = { path = "crates/roger-worker" }
 roger-coordination = { path = "crates/roger-coordination" }
+roger-phone = { path = "crates/roger-phone" }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
