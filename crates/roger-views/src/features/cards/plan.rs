@@ -1,4 +1,5 @@
 use super::routing::routing_row;
+use super::shell::{close_question, dismiss_action, key_hint};
 use super::artifacts::{build_plan_artifact_stage_content, plan_older_button};
 use super::catch_up::catch_up_block;
 use super::deck::{
@@ -225,7 +226,7 @@ pub(super) fn build_plan_card(
             ButtonVariant::Primary,
             Some(IconKind::Check),
             None,
-            Some("⌘1"),
+            key_hint(ctx, Some("⌘1")),
             UiAction::ApproveDecision {
                 decision_id: decision_id.clone(),
             },
@@ -240,7 +241,7 @@ pub(super) fn build_plan_card(
             ButtonVariant::Primary,
             None,
             Some(IconKind::ArrowRight),
-            Some("⌘1"),
+            key_hint(ctx, Some("⌘1")),
             UiAction::SetPlanStep(plan_step + 1),
             ctx.is_hovered("decision-next-step"),
             ctx.is_focused("decision-next-step"),
@@ -254,8 +255,8 @@ pub(super) fn build_plan_card(
         ButtonVariant::Ghost,
         None,
         None,
-        Some("⌘2"),
-        UiAction::DismissDeckCard(card.id.clone()),
+        key_hint(ctx, Some("⌘2")),
+        dismiss_action(ctx, &card.id),
         ctx.is_hovered("deck-dismiss"),
         ctx.is_focused("deck-dismiss"),
         tokens,
@@ -343,6 +344,12 @@ pub(super) fn build_plan_card(
         .child(footer_left)
         .child(footer_right);
     footer.style = footer.style.padding(Edges::xy(22.0, 11.0)).shrink(0.0);
+    let question = close_question(
+        ctx,
+        &card.id,
+        "Work stops and the plan is dismissed. This can't be undone. The thread stays in History.",
+    );
+    let routing = routing.filter(|_| question.is_none());
 
     let side = plan_side_chat(ctx, card);
     let mut base = base
@@ -364,7 +371,7 @@ pub(super) fn build_plan_card(
     };
     let base = base
         .children(routing.map(|(decision, offer)| routing_row(ctx, decision, offer)))
-        .child(footer);
+        .child(question.unwrap_or(footer));
     let Some(chat) = side else {
         return base;
     };
