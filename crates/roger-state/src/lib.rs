@@ -25,6 +25,7 @@ mod threads;
 #[cfg(not(target_arch = "wasm32"))]
 pub use client::{default_runtime_manifest_path, discover_runtime_manifest, probe_hub};
 pub use client::{
+    ClientAccess,
     reconnect_backoff_ms, validate_hub_address, ApiError, BackendClient, HubProbeOutcome,
     LinkEvent, LinkHandle, WakeCallback, DEFAULT_BACKEND_URL, HUB_PROBE_TIMEOUT,
 };
@@ -384,9 +385,8 @@ pub struct AppState {
     pub task_notes: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub read_only: bool,
-    // why: a paired phone may not pair devices or move the hub.
     #[serde(default)]
-    pub on_phone: bool,
+    pub access: ClientAccess,
     #[serde(default)]
     pub state_rev: u64,
     #[serde(default)]
@@ -568,7 +568,7 @@ impl Default for AppState {
             dismissed_deck_keys: Vec::new(),
             task_notes: HashMap::new(),
             read_only: false,
-            on_phone: false,
+            access: ClientAccess::Full,
             state_rev: 1,
             projects: Vec::new(),
             project_origin_statuses: HashMap::new(),

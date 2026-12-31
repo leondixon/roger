@@ -1,6 +1,7 @@
 use super::catalog::Subject;
 use super::link::{Link, LinkError};
 use super::wire::{OutcomeState, Request as Synced};
+use super::requests::Ending;
 use super::{arrivals, caller, clashes, files, hold, refuse, requests};
 use crate::app::{ServerState, AuthContext};
 use crate::coordination::orchestrator::home::{away_home, AwayHome};
@@ -12,10 +13,13 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use roger_phone::wire::VIEW_PATH;
+use roger_protocol::DeleteTaskResponse;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const END_ANSWER: Duration = Duration::from_secs(30);
 
 /// why: one place decides what happens to a thread that runs elsewhere, so no route can forget to.
 pub async fn away_middleware(
@@ -79,6 +83,9 @@ pub async fn away_middleware(
     };
     if method == Method::GET && is_synced_read(&path) {
         return next.run(request).await;
+    }
+    if let Some((ending, id)) = Ending::of(method.as_str(), &path) {
+        return end_away(&state, &home, &id, ending).await;
     }
     if requests::target_of(method.as_str(), &path).is_some() {
         return act_away(&state, &home, &task_id, &method, &path, request).await;
@@ -159,11 +166,209 @@ pub async fn away_tool(
             let content = named("content").or_else(|| named("prompt"))?;
             Some(send_from_tool(state, &home, &task_id, content).await)
         }
+        "task_cancel" => Some(end_from_tool(state, &home, &task_id, Ending::Cancel).await),
+        "task_stop" => Some(end_from_tool(state, &home, &task_id, Ending::Stop).await),
+        "task_delete" => Some(end_from_tool(state, &home, &task_id, Ending::Delete).await),
         _ => Some(Err(format!(
             "This thread runs on {}, so that can't be done from here. You can read it with task_get or write to it with task_send.",
             home.name
         ))),
     }
+}
+
+async fn end_from_tool(
+    state: &ServerState,
+    home: &AwayHome,
+    task_id: &str,
+    ending: Ending,
+) -> Result<Value, String> {
+    let (status, body) = read_answer(end_away(state, home, task_id, ending).await).await?;
+    if status.is_success() {
+        Ok(json!({ "result": body, "runs_on": home.name }))
+    } else {
+        Err(refusal_in(&body))
+    }
+}
+
+async fn read_answer(answer: Response) -> Result<(StatusCode, Value), String> {
+    let status = answer.status();
+    let bytes = to_bytes(answer.into_body(), MAX_BODY_BYTES)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((status, serde_json::from_slice(&bytes).unwrap_or_default()))
+}
+
+fn refusal_in(body: &Value) -> String {
+    body["error"]
+        .as_str()
+        .unwrap_or("It was refused.")
+        .to_string()
+}
+
+/// why: ending a thread twice does no harm, so an answer that got lost is simply asked for again.
+async fn end_away(state: &ServerState, home: &AwayHome, id: &str, ending: Ending) -> Response {
+    let link = state.sync.link();
+    if link.is_none() && !state.hub_identity.hub {
+        return refuse(
+            StatusCode::CONFLICT,
+            format!(
+                "This thread runs on {}. Connect this machine to the hub to {}.",
+                home.name,
+                ending.what()
+            ),
+        );
+    }
+    let hub = state.sync.hub_id();
+    let at_hub = hub.as_deref().is_none_or(|hub| hub == home.machine);
+    if let Some(link) = link.filter(|_| at_hub) {
+        if let Some(answer) = end_now(state, &link, id, ending, hub.is_some()).await {
+            return answer;
+        }
+    }
+    match end_later(state, home, id, ending) {
+        Ok(answer) => answer,
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// why: the hub's plain routes work across versions, while syncing stops when they differ.
+async fn end_now(
+    state: &ServerState,
+    link: &Link,
+    id: &str,
+    ending: Ending,
+    hub_is_known: bool,
+) -> Option<Response> {
+    let (method, path) = ending.route(id);
+    let answer = link
+        .request(method, &path)
+        .timeout(END_ANSWER)
+        .send()
+        .await
+        .ok()?;
+    let status = answer.status();
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return Some(refuse(
+            StatusCode::BAD_GATEWAY,
+            "The hub did not accept the token. Pair this machine with it again in Settings, Workers, Hub.",
+        ));
+    }
+    let gone = matches!(
+        status,
+        StatusCode::NOT_FOUND
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT
+    );
+    if gone || (!status.is_success() && !hub_is_known) {
+        return None;
+    }
+    let body: Value = answer.json().await.ok()?;
+    if status.is_success() {
+        if let Err(e) = show_ended(state, id, ending, &body) {
+            eprintln!("[sync] could not show what the hub did: {e}");
+        }
+        state.sync.nudge();
+    }
+    Some((status, Json(body)).into_response())
+}
+
+/// why: while syncing is stopped the hub's own rows cannot arrive, and the old copy would come back.
+fn show_ended(
+    state: &ServerState,
+    id: &str,
+    ending: Ending,
+    body: &Value,
+) -> Result<(), String> {
+    if state.sync.is_reachable() || body["waiting_for"].is_string() {
+        return Ok(());
+    }
+    let journal = state.sync.journal()?;
+    if ending == Ending::Delete {
+        let deleted: BTreeSet<&str> = body["deleted_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .chain([id])
+            .collect();
+        state.db.with_conn(|conn| {
+            journal
+                .without_recording(conn, || {
+                    for id in &deleted {
+                        conn.execute("DELETE FROM orch_tasks WHERE id=?1", [id])?;
+                    }
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())
+        })?;
+        for id in deleted {
+            arrivals::announce_deleted(state, id);
+        }
+        return Ok(());
+    }
+    let task = if ending == Ending::CancelMerge {
+        &body["task"]
+    } else {
+        body
+    };
+    state.db.with_conn(|conn| {
+        journal
+            .without_recording(conn, || {
+                conn.execute(
+                    "UPDATE orch_tasks SET status=COALESCE(?2,status), merge_queued=?3,
+                        current_activity=?4 WHERE id=?1",
+                    rusqlite::params![
+                        id,
+                        task["status"].as_str(),
+                        task["merge_queued"].as_bool().unwrap_or(false),
+                        task["current_activity"].as_str()
+                    ],
+                )?;
+                Ok(())
+            })
+            .map_err(|e| e.to_string())
+    })?;
+    arrivals::announce_subject(state, Subject::Task, id)
+}
+
+fn end_later(
+    state: &ServerState,
+    home: &AwayHome,
+    id: &str,
+    ending: Ending,
+) -> Result<Response, String> {
+    let (method, path) = ending.route(id);
+    let synced = requests::new_request(state, id, method.as_str(), &path, Value::Null)?;
+    state.db.with_conn(|conn| {
+        if requests::waiting_already(conn, method.as_str(), &path)? {
+            return Ok(());
+        }
+        requests::remember(conn, &synced)?;
+        requests::show(&state.sync, conn, &synced).map(|_| ())
+    })?;
+    arrivals::announce_subject(state, Subject::Task, id)?;
+    state.sync.nudge();
+    let Some(task) = store::get_task(&state.db, id)? else {
+        return Ok(refuse(StatusCode::NOT_FOUND, "It is no longer here."));
+    };
+    Ok(match ending {
+        Ending::Cancel | Ending::Stop => Json(task).into_response(),
+        Ending::CancelMerge => Json(json!({
+            "queued": task.merge_queued,
+            "merging": task.merge_in_progress,
+            "cancelled": false,
+            "task": task,
+            "waiting_for": home.name,
+        }))
+        .into_response(),
+        Ending::Delete => Json(DeleteTaskResponse {
+            id: id.to_string(),
+            waiting_for: Some(home.name.clone()),
+            ..DeleteTaskResponse::default()
+        })
+        .into_response(),
+    })
 }
 
 fn away_proposal_start_id<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
@@ -328,18 +533,11 @@ async fn send_from_tool(
     let path = format!("/api/orchestrator/tasks/{task_id}/send");
     let request = Request::new(Body::from(json!({ "content": content }).to_string()));
     let answer = act_away(state, home, task_id, &Method::POST, &path, request).await;
-    let status = answer.status();
-    let bytes = to_bytes(answer.into_body(), MAX_BODY_BYTES)
-        .await
-        .map_err(|e| e.to_string())?;
-    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    let (status, body) = read_answer(answer).await?;
     if status.is_success() {
         Ok(json!({ "task": body, "runs_on": home.name }))
     } else {
-        Err(body["error"]
-            .as_str()
-            .unwrap_or("It was refused.")
-            .to_string())
+        Err(refusal_in(&body))
     }
 }
 

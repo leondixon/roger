@@ -313,6 +313,10 @@ impl Journal {
         )?)
     }
 
+    pub fn hub(&self, conn: &Connection) -> Result<Option<String>> {
+        Ok(text_state(conn, "hub")?.filter(|hub| !hub.is_empty()))
+    }
+
     pub fn pulled(&self, conn: &Connection) -> Result<i64> {
         int_state(conn, "pulled")
     }

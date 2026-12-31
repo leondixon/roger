@@ -1,5 +1,5 @@
 use roger_core::{Color, PaintCommand, PaintList, Rect, Size};
-use roger_phone::wire::{ClientMessage, Frame, PaintPatch, ServerMessage};
+use roger_phone::wire::{ClientMessage, Frame, PaintPatch, ServerMessage, Status};
 
 fn list(xs: &[f32]) -> PaintList {
     PaintList {
@@ -26,7 +26,7 @@ fn a_patched_frame_survives_the_wire() {
             surfaces: Vec::new(),
             caret: None,
             text_fields: Vec::new(),
-            status: String::new(),
+            status: Status::default(),
         }));
         let got = ServerMessage::decode(&sent.encode().unwrap()).unwrap();
         assert_eq!(got, sent);

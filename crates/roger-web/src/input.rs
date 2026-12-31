@@ -46,7 +46,10 @@ impl InputBatch {
 pub fn is_urgent(event: &InputEvent) -> bool {
     !matches!(
         event,
-        InputEvent::PointerMove(_) | InputEvent::PointerLeave | InputEvent::Scroll { .. }
+        InputEvent::PointerMove(_)
+            | InputEvent::PointerLeave
+            | InputEvent::Scroll { .. }
+            | InputEvent::PanStart(_)
     )
 }
 

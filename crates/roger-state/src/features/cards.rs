@@ -123,6 +123,8 @@ pub struct CardsState {
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
     pub(crate) listed_side_chats: HashSet<String>,
     pub confirm_unmerged: Option<String>,
+    #[serde(skip)]
+    pub confirm_close: Option<String>,
     pub approve_after_merge: Option<String>,
     pub side_plan: HashMap<String, SidePlanView>,
     pub plan_edit: Option<plan_edit::PlanEdit>,
@@ -354,6 +356,8 @@ impl AppState {
             CardsAction::OpenCatchUp(task_id) => return self.toggle_catch_up(task_id),
             CardsAction::CloseCatchUp(task_id) => self.close_catch_up(&task_id),
             CardsAction::RefreshCatchUp(task_id) => return self.refresh_catch_up(task_id),
+            CardsAction::AskClose(card_id) => return self.ask_close(card_id),
+            CardsAction::KeepOpen => self.features.cards.confirm_close = None,
             CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
             CardsAction::TerminalCard { card_id, action } => {
                 return self.apply_terminal_card(&card_id, action)

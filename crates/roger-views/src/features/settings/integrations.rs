@@ -301,6 +301,9 @@ fn statuses(view: &View<'_>) -> Element {
 }
 
 fn bitwarden_vault(view: &View<'_>) -> Element {
+    if view.state.is_paired_device() {
+        return super::mac_only(view, "vault-mac-only", "Bitwarden is managed on your Mac.");
+    }
     let settings = &view.state.features.settings;
     let status = &settings.vault_status;
     let busy = settings.vault_busy;

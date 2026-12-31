@@ -4,7 +4,8 @@ use axum::http::StatusCode;
 use futures_util::{SinkExt, StreamExt};
 use roger_core::{Color, Size};
 use roger_phone::wire::{
-    ClientMessage, Frame, PaintPatch, ServerMessage, MAX_CLIENT_MESSAGE_BYTES, WIRE_VERSION,
+    ClientMessage, Frame, PaintPatch, ServerMessage, Status, MAX_CLIENT_MESSAGE_BYTES,
+    WIRE_VERSION,
 };
 use roger_phone::{Attachment, SessionConfig};
 use serde_json::json;
@@ -44,7 +45,10 @@ fn echo(session: usize, seq: u64) -> ServerMessage {
         surfaces: Vec::new(),
         caret: None,
         text_fields: Vec::new(),
-        status: format!("session {session}"),
+        status: Status {
+            connection: format!("session {session}"),
+            ..Status::default()
+        },
     }))
 }
 
@@ -180,7 +184,7 @@ async fn next_frame(socket: &mut Socket) -> Frame {
 
 async fn say_hello(socket: &mut Socket) -> String {
     socket.send(hello()).await.unwrap();
-    next_frame(socket).await.status
+    next_frame(socket).await.status.connection
 }
 
 async fn close_code(socket: &mut Socket) -> Option<u16> {
@@ -540,7 +544,7 @@ async fn a_paired_phone_sees_the_real_ui_connect() {
                 .send(Message::Binary(ack.encode().unwrap().into()))
                 .await
                 .unwrap();
-            if frame.status == "Connected" && painted.commands.len() > 20 {
+            if frame.status.connection == "Connected" && painted.commands.len() > 20 {
                 break;
             }
         }

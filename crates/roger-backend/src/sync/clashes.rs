@@ -1,5 +1,5 @@
 use super::catalog::Subject;
-use super::requests::{self, target_of};
+use super::requests::{self, target_of, Ending};
 use super::wire::{OutcomeState, Request};
 use crate::app::ServerState;
 use crate::coordination::orchestrator::home::machine_name;
@@ -107,6 +107,15 @@ pub async fn check(state: &ServerState, request: &Request) -> Result<Step, Strin
         return Ok(Step::Gone);
     }
     let run = || Ok(Step::Run(request.body.clone()));
+    if let Some((Ending::Cancel, id)) = Ending::of(&request.method, &request.path) {
+        // why: a late cancel must not mark finished work as cancelled.
+        let over = store::get_task(&state.db, &id)?.is_some_and(|task| {
+            task.status == OrchTaskStatus::Cancelled
+                || task.merged_at.is_some()
+                || task.acknowledged_at.is_some()
+        });
+        return if over { Ok(Step::Already) } else { run() };
+    }
     match target_of(&request.method, &request.path) {
         Some((Subject::Decision, id)) => {
             let Some(decision) = store::get_decision(&state.db, &id)? else {
@@ -365,7 +374,17 @@ pub async fn raise(state: &ServerState, request: &Request, clash: Clash) -> Resu
 }
 
 pub async fn not_done(state: &ServerState, request: &Request, reason: &str) -> Result<(), String> {
+    let ending = Ending::of(&request.method, &request.path).map(|(ending, _)| ending);
     let (what, detail) = match target_of(&request.method, &request.path) {
+        Some(_) if ending.is_some() => (
+            match ending {
+                Some(Ending::Stop) => "This thread was not stopped",
+                Some(Ending::CancelMerge) => "The merge was not cancelled",
+                Some(Ending::Delete) => "This thread was not deleted",
+                _ => "This thread was not cancelled",
+            },
+            "",
+        ),
         Some((Subject::Task, _)) => (
             "A message was not delivered",
             request.body["content"].as_str().unwrap_or_default(),
@@ -387,8 +406,14 @@ pub async fn not_done(state: &ServerState, request: &Request, reason: &str) -> R
             task_id: &request.task_id,
             kind: Kind::NotDone,
             title: what.to_string(),
-            question: "It was written while this Mac was away. What should happen to it?"
-                .to_string(),
+            question: match ending {
+                Some(ending) => format!(
+                    "Another machine asked to {} while this one was away. Do it now?",
+                    ending.what()
+                ),
+                None => "It was written while this Mac was away. What should happen to it?"
+                    .to_string(),
+            },
             summary: format!("{reason}{quoted}"),
             options: vec![
                 option("retry", "Try again".into(), String::new(), false),
@@ -426,6 +451,7 @@ pub fn removed(state: &ServerState, task_id: &str) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             }
         }
+        waiting.retain(|request| Ending::of(&request.method, &request.path).is_none());
         // why: a message closes the questions that are still open, so answers go first.
         waiting.sort_by_key(|request| request.path.ends_with("/send"));
         // why: its folder and branch are on the other Mac, so this one starts from a fresh copy.
@@ -624,7 +650,10 @@ pub async fn settle(
     )
     .await?;
 
-    if choice == "delete" {
+    let deleted = store::get_task(&state.db, &decision.task_id)
+        .map_err(internal)?
+        .is_none();
+    if deleted {
         return Ok(decision);
     }
     let settled = store::resolve_decision(

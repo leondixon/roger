@@ -1,4 +1,4 @@
-use crate::client::ApiError;
+use crate::client::{ApiError, ClientAccess};
 use crate::{AppState, BackendEffect};
 use roger_protocol::ApiCommand;
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,10 @@ impl Requests {
 }
 
 impl AppState {
+    pub fn is_paired_device(&self) -> bool {
+        self.access == ClientAccess::PairedDevice
+    }
+
     pub fn is_loading(&self, command: impl Into<ApiCommand>) -> bool {
         self.requests.is_loading(&command.into())
     }
@@ -59,6 +63,12 @@ impl AppState {
             return None;
         }
         if !self.connection.is_live() {
+            return None;
+        }
+        if !self.access.allows(&request) {
+            if request.mutating {
+                self.set_info_toast("Do this on your Mac");
+            }
             return None;
         }
         let key = request.key();
@@ -103,6 +113,12 @@ impl AppState {
             .finished(&request.key(), Some(error.message.clone()));
         self.features.cards.on_success.remove(&request.key());
         self.bump_rev();
+        if self.access.is_refusal(&error.message) {
+            if request.mutating {
+                self.set_info_toast("Do this on your Mac");
+            }
+            return;
+        }
         if self.failure_handled(command, error) {
             return;
         }

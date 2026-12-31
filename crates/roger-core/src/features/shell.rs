@@ -163,6 +163,7 @@ pub enum ShellAction {
     ClearField(String),
     OpenChatTarget(String),
     Reload,
+    Refresh,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

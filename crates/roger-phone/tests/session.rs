@@ -12,6 +12,7 @@ use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(20);
 const QUIET: Duration = Duration::from_millis(400);
+const NOTICE: Duration = Duration::from_secs(9);
 const PHONE: Size = Size {
     width: 390.0,
     height: 844.0,
@@ -96,6 +97,16 @@ impl Phone {
 
     async fn frame(&mut self) -> Frame {
         self.frame_within(WAIT).await.expect("a frame arrives")
+    }
+
+    async fn frame_where(&mut self, wanted: impl Fn(&Frame) -> bool) -> Frame {
+        loop {
+            let frame = self.frame().await;
+            if wanted(&frame) {
+                return frame;
+            }
+            self.painted(frame.seq);
+        }
     }
 
     async fn settle(&mut self) {
@@ -244,7 +255,8 @@ async fn settings_offer_no_pairing() {
     phone.tap_text("Open Workers").await;
     phone.send(ClientMessage::Resize(Size::new(390.0, 8000.0)));
     phone.settle().await;
-    assert!(phone.shows("Hub"), "{:?}", phone.texts());
+    let instead = "Workers and devices are managed on your Mac.";
+    assert!(phone.shows(instead), "{:?}", phone.texts());
     for hidden in ["Phone app", "Pair a phone", "Devices", "Pair a Mac"] {
         assert!(!phone.shows(hidden), "{hidden} is shown");
     }
@@ -299,4 +311,24 @@ async fn dropping_the_last_handle_closes_its_connections() {
     let rest = timeout(WAIT, connection.read(&mut heard)).await.unwrap();
     assert!(matches!(rest, Ok(0) | Err(_)));
     assert_eq!(timeout(WAIT, link.from_session.recv()).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_notice_goes_away_without_a_tap_but_waits_while_the_page_is_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = demo(dir.path());
+    write_a_draft(&session).await;
+    let mut phone = Phone::open(&session);
+    phone.settle().await;
+    phone.input(tap(phone.find("Start thread")));
+    let shown = phone.frame_where(|frame| frame.status.notices == 1).await;
+
+    phone.input([InputEvent::WindowFocus(false)]);
+    phone.painted(shown.seq);
+    phone.settle().await;
+    let hidden = phone.frame_within(NOTICE).await;
+    assert!(hidden.is_none(), "{hidden:?}");
+
+    phone.input([InputEvent::WindowFocus(true)]);
+    phone.frame_where(|frame| frame.status.notices == 0).await;
 }

@@ -20,7 +20,7 @@ impl BackendClient {
     /// why: a failed optional part is named in `failures`, so callers keep what they had for it.
     pub async fn fetch_bootstrap(&self) -> Result<StateSnapshotBundle, ApiError> {
         let snapshot: ApiCommand = TaskCommand::Snapshot {}.into();
-        let secondary: Vec<ApiCommand> = vec![
+        let mut secondary: Vec<ApiCommand> = vec![
             ProjectCommand::List {}.into(),
             ProjectCommand::RepoIndexes {}.into(),
             SettingsCommand::Get {}.into(),
@@ -33,6 +33,7 @@ impl BackendClient {
             HubCommand::Info {}.into(),
             HubCommand::Workers {}.into(),
         ];
+        secondary.retain(|command| self.access.allows(&command.request()));
         let (orchestrator, replies) = tokio::join!(
             self.execute(&snapshot),
             futures_util::future::join_all(secondary.iter().map(|command| self.execute(command)))
@@ -58,6 +59,10 @@ impl BackendClient {
         for (command, reply) in secondary.iter().zip(replies) {
             absorb(&mut bundle, command, reply);
         }
+        // why: a newer hub may refuse more routes than this app knows about.
+        bundle
+            .failures
+            .retain(|failure| !self.access.is_refusal(&failure.error));
         Ok(bundle)
     }
 }

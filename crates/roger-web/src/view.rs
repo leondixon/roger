@@ -8,7 +8,7 @@ use crate::{handoff, surfaces, text_input};
 use gloo_timers::callback::Timeout;
 use roger_core::{Color, InputEvent, PaintList, Point, Rect, Size};
 use roger_phone::wire::{
-    ClientMessage, Frame, ServerMessage, MAX_CLIENT_MESSAGE_BYTES, VIEW_PATH, WIRE_VERSION,
+    ClientMessage, Frame, ServerMessage, Status, MAX_CLIENT_MESSAGE_BYTES, VIEW_PATH, WIRE_VERSION,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -70,7 +70,7 @@ struct View {
     background: Color,
     surfaces: Vec<surfaces::Placed>,
     text_fields: Vec<Rect>,
-    status: String,
+    status: Status,
     seq: u64,
     painted: Option<u64>,
     unpainted: bool,
@@ -164,7 +164,7 @@ impl LiveView {
                 background: START_BACKGROUND,
                 surfaces: Vec::new(),
                 text_fields: Vec::new(),
-                status: String::new(),
+                status: Status::default(),
                 seq: 0,
                 painted: None,
                 unpainted: false,
@@ -249,10 +249,19 @@ impl FrameSource for LiveView {
     fn status(&self) -> String {
         let view = self.view.borrow();
         if view.live {
-            view.status.clone()
+            view.status.connection.clone()
         } else {
             "Reconnecting".to_owned()
         }
+    }
+
+    fn attributes(&self) -> Vec<(&'static str, String)> {
+        let status = &self.view.borrow().status;
+        vec![
+            ("data-tab", status.tab.clone()),
+            ("data-card", status.card.clone()),
+            ("data-notices", status.notices.to_string()),
+        ]
     }
 
     fn seq(&self) -> Option<u64> {
@@ -293,7 +302,10 @@ fn watch_page(shared: &Shared) -> Result<(), JsValue> {
         "visibilitychange",
         move |_: web_sys::Event| {
             if page.visibility_state() == VisibilityState::Hidden {
-                view.borrow_mut().hidden_at = Some(wall_ms());
+                let mut view = view.borrow_mut();
+                view.hidden_at = Some(wall_ms());
+                view.flush();
+                view.send(&seen(false));
             } else {
                 wake(&view);
             }
@@ -308,6 +320,10 @@ fn watch_page(shared: &Shared) -> Result<(), JsValue> {
         reconnect_now(&view);
     })?;
     Ok(())
+}
+
+fn seen(visible: bool) -> ClientMessage {
+    ClientMessage::Input(vec![InputEvent::WindowFocus(visible)])
 }
 
 fn wake(shared: &Shared) {
@@ -327,6 +343,8 @@ fn wake(shared: &Shared) {
     };
     if stale {
         reconnect_now(shared);
+    } else {
+        shared.borrow().send(&seen(true));
     }
 }
 
@@ -378,6 +396,9 @@ fn open_socket(shared: &Shared, demo: bool) -> Result<Socket, JsValue> {
             version: WIRE_VERSION,
             viewport: view.viewport,
         });
+        if view.hidden_at.is_some() {
+            view.send(&seen(false));
+        }
     });
     ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
 

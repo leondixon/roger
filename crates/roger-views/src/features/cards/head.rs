@@ -1,11 +1,14 @@
 use super::deck::deck_card_inner_width;
+use super::shell::key_hint;
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind,
-    InspectorTab, ResolvedTokens, Role, SettingsAction, TextAlign, TextMeasurer, TextStyle,
+    InspectorTab, ResolvedTokens, Role, ScrollAxis, SettingsAction, TextAlign, TextMeasurer, TextStyle,
     ThemeMode, UiAction, UiCommand,
 };
-use roger_kit::{button, hstack, menu, status_dot, ButtonVariant, MenuItem, Tone};
+use roger_kit::{
+    button, hstack, menu, scroll_area, scroll_axis, status_dot, ButtonVariant, MenuItem, Tone,
+};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{is_every_machine, HubWorkerView, NodeRoutingMode, OrchTask, WorkerNodeStatus};
 use roger_state::features::settings::hub::{HubStatusTone, HUB_NODE};
@@ -168,6 +171,84 @@ pub(crate) fn wrap_head_items(
                 .clip(),
         )
         .children(rows.into_iter().map(make_row))
+}
+
+pub(super) fn compact_head(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    scroll_key: &str,
+    lead: Vec<Element>,
+    actions: Vec<Element>,
+    title: Option<Element>,
+    chips: Vec<Element>,
+) -> Element {
+    let tokens = ctx.tokens;
+    let top = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .align(Align::Center)
+                .gap(8.0)
+                .shrink(0.0),
+        )
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .gap(7.0)
+                        .align(Align::Center)
+                        .clip(),
+                )
+                .children(lead),
+        )
+        .children(actions);
+    let mut head = Element::column(Role::Region)
+        .with_test_id(test_id)
+        .with_normal_tracking()
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(22.0, 10.0))
+                .gap(6.0)
+                .shrink(0.0),
+        )
+        .child(top)
+        .children(title.map(|mut title| {
+            title.style.max_width = Dim::Percent(100.0);
+            title.style.min_width = Dim::Px(0.0);
+            title.style.flex_shrink = 0.0;
+            title
+        }));
+    if chips.is_empty() {
+        return head;
+    }
+    let id = format!("card-head-chips:{scroll_key}");
+    let mut line = scroll_axis(scroll_area(ctx.ui, &id, tokens), ScrollAxis::Horizontal)
+        .with_test_id("card-head-chips")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .gap(7.0)
+                .align(Align::Center)
+                .shrink(0.0)
+                .clip(),
+        );
+    if let Some(scroll) = line.interact_mut().scroll.as_mut() {
+        scroll.thumb = Color::TRANSPARENT;
+    }
+    for (i, mut chip) in chips.into_iter().enumerate() {
+        if i > 0 {
+            line = line.child(meta_sep(tokens));
+        }
+        chip.style.flex_shrink = 0.0;
+        line = line.child(chip);
+    }
+    head = head.child(line);
+    head
 }
 
 fn meta(ctx: &RenderCtx<'_>, text: impl Into<String>) -> Element {
@@ -648,6 +729,7 @@ pub(super) fn request_head(
         12.0 + measure_head_text(kind, kind_font, 11.0, FontWeight::SemiBold),
     )];
 
+    let mut title_item = None;
     match task {
         None => {
             let launcher = ctx.state.chat.as_ref().map(|chat| chat.id.as_str());
@@ -676,7 +758,7 @@ pub(super) fn request_head(
                     FontWeight::Medium,
                 )
                 .min(262.0);
-                items.push(HeadItem::new(
+                title_item = Some(HeadItem::new(
                     title.with_tooltip(task.title.clone()),
                     width,
                 ));
@@ -757,6 +839,22 @@ pub(super) fn request_head(
         }
     }
 
+    if ctx.is_compact() {
+        let mut elements = items.into_iter().map(|item| item.element);
+        let lead = elements.by_ref().take(2).collect();
+        return compact_head(
+            ctx,
+            "request-head",
+            heading,
+            lead,
+            Vec::new(),
+            title_item.map(|item| item.element),
+            elements.collect(),
+        );
+    }
+    if let Some(title) = title_item {
+        items.insert(1, title);
+    }
     let pos_text = format!("{} / {total}", index + 1);
     let right_w =
         measure_head_text(&pos_text, FontKind::Mono.normal(), 11.0, FontWeight::Regular) + 12.0;
@@ -950,7 +1048,7 @@ pub(super) fn request_action_button(
                 )),
         );
     }
-    if let Some(key) = kbd {
+    if let Some(key) = key_hint(ctx, kbd) {
         el = el.child(Element::text(
             key,
             TextStyle {

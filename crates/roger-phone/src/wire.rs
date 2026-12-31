@@ -34,7 +34,16 @@ pub struct Frame {
     pub caret: Option<Rect>,
     // why: phones only raise the keyboard inside the tap itself, before the server can answer it.
     pub text_fields: Vec<Rect>,
-    pub status: String,
+    pub status: Status,
+}
+
+// why: the page cannot read the painted picture, so it shows this on the canvas for tests and debugging.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub connection: String,
+    pub tab: String,
+    pub card: String,
+    pub notices: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

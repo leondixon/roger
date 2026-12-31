@@ -73,12 +73,16 @@ const frame = ({ head = 0, tail = 0, commands = page0, surfaces = [], caret = nu
     option(caret && f32(...caret)),
     list([f32(...field)]),
     text("Connected"),
+    text("threads"),
+    text(""),
+    varint(0),
   );
 const same = (extra = {}) => frame({ head: page0.length, commands: [], ...extra });
 
 const kinds = ["Hello", "Resize", "Input", "Painted"];
-const names = ["Move", "Down", "Up", "Leave", "Scroll", "Text", "Key", "Ime"];
-const sizes = [8, 13, 9, 0, 13];
+const names = ["Move", "Down", "Up", "Leave", "Scroll", "PanStart", "PanEnd", "Text", "Key", "Ime"];
+names[14] = "Seen";
+const sizes = { Move: 8, Down: 13, Up: 9, Leave: 0, Scroll: 13, PanStart: 8, PanEnd: 1, Seen: 1 };
 const parse = (bytes) => {
   let at = 0;
   const number = () => {
@@ -106,7 +110,8 @@ const parse = (bytes) => {
       break;
     } else {
       if (name === "Scroll") event.dy = bytes.readFloatLE(at + 4);
-      at += sizes[names.indexOf(name)];
+      if (name === "Seen") event.visible = bytes[at] === 1;
+      at += sizes[name];
     }
     events.push(event);
   }

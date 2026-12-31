@@ -194,6 +194,9 @@ impl Host {
             .canvas
             .set_attribute("data-frames", &self.frames.to_string());
         let _ = self.canvas.set_attribute("data-status", &self.source.status());
+        for (name, value) in self.source.attributes() {
+            let _ = self.canvas.set_attribute(name, &value);
+        }
         if let Some(seq) = self.source.seq() {
             let _ = self.canvas.set_attribute("data-seq", &seq.to_string());
         }
@@ -294,7 +297,8 @@ fn install_pointer(host: &Shared, canvas: &HtmlCanvasElement) -> Result<(), JsVa
 
     let h = Rc::clone(host);
     listen(target, "pointercancel", move |_: PointerEvent| {
-        h.borrow_mut().gestures.cancel();
+        let events = h.borrow_mut().gestures.cancel();
+        deliver(&h, events);
     })?;
 
     let h = Rc::clone(host);

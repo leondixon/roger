@@ -4,7 +4,7 @@ use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CursorKind, Edges, FontWeight, IconKind, Role, ShellAction, SubmitKey, UiAction,
 };
-use roger_kit::{label, paragraph, spacer, text_field, FieldProps};
+use roger_kit::{label, paragraph, scroll_area, scroll_into_view, spacer, text_field, FieldProps};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_state::features::composer::LAUNCHER_DRAFT;
 
@@ -256,8 +256,7 @@ pub(crate) fn sheet(ctx: &RenderCtx<'_>) -> Element {
             .is_some_and(|extras| *extras != Default::default());
     let options_open = state.features.shell.new_thread_options_open;
 
-    let mut body = Element::column(Role::Region)
-        .with_test_id("new-thread-body")
+    let mut body = scroll_area(ctx.ui, "new-thread-body", tokens)
         .with_style(
             LayoutStyle::column()
                 .w_full()
@@ -343,11 +342,18 @@ pub(crate) fn sheet(ctx: &RenderCtx<'_>) -> Element {
         if state.can_choose_machine() {
             chips = chips.child(launcher::node_chip(ctx));
         }
-        body = body.child(chips);
+        body = scroll_into_view(body.child(chips), "new-thread-options");
     }
     body = body
-        .children(launcher::option_popovers(ctx))
-        .child(spacer())
+        .children(launcher::option_popovers(ctx));
+    let footer = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(12.0, 10.0))
+                .shrink(0.0),
+        )
+        .with_border(Border::new(1.0, tokens.border_subtle))
         .child(start_button(ctx, can_start, has_goal));
 
     Element::column(Role::Region)
@@ -357,6 +363,7 @@ pub(crate) fn sheet(ctx: &RenderCtx<'_>) -> Element {
         .with_background(tokens.bg_chat)
         .child(header(ctx, can_start, has_goal))
         .child(body)
+        .child(footer)
 }
 
 #[cfg(test)]

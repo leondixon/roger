@@ -25,7 +25,9 @@ use reqwest::header::HeaderName;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use roger_protocol::{
     encode_component, ApiCommand, ApiRequest, ApiResponse, Attachment, HealthResponse, HttpMethod,
+    DEVICE_FORBIDDEN,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -36,6 +38,24 @@ const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 const CATCH_UP_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFINE_HTTP_TIMEOUT: Duration = Duration::from_secs(18);
 
+/// why: a paired phone is refused some routes, so it must not ask for them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientAccess {
+    #[default]
+    Full,
+    PairedDevice,
+}
+
+impl ClientAccess {
+    pub fn allows(self, request: &ApiRequest) -> bool {
+        self == Self::Full || request.allowed_for_device()
+    }
+
+    pub(crate) fn is_refusal(self, message: &str) -> bool {
+        self == Self::PairedDevice && message.starts_with(DEVICE_FORBIDDEN)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BackendClient {
     base_url: String,
@@ -43,6 +63,7 @@ pub struct BackendClient {
     read_only: bool,
     #[cfg(not(target_arch = "wasm32"))]
     handshake_headers: HeaderMap,
+    access: ClientAccess,
     http: reqwest::Client,
 }
 
@@ -112,12 +133,18 @@ impl BackendClient {
             read_only: false,
             #[cfg(not(target_arch = "wasm32"))]
             handshake_headers: HeaderMap::new(),
+            access: ClientAccess::Full,
             http,
         }
     }
 
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    pub fn with_access(mut self, access: ClientAccess) -> Self {
+        self.access = access;
         self
     }
 

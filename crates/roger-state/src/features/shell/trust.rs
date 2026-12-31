@@ -37,6 +37,10 @@ impl AppState {
         if !self.connection.is_connected() || self.view_mode != ViewMode::Main {
             return;
         }
+        // why: trusting a folder lets its MCP servers run, which stays a choice made on the Mac.
+        if self.is_paired_device() {
+            return;
+        }
         let target = self.trust_target();
         if self.features.shell.trust.project_id == target {
             return;

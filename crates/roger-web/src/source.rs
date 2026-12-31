@@ -18,6 +18,9 @@ pub trait FrameSource {
     fn status(&self) -> String {
         String::new()
     }
+    fn attributes(&self) -> Vec<(&'static str, String)> {
+        Vec::new()
+    }
     fn seq(&self) -> Option<u64> {
         None
     }

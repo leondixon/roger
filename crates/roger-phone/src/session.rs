@@ -100,6 +100,11 @@ async fn run(config: SessionConfig, mut attached: UnboundedReceiver<SessionSide>
     let mut phone: Option<Phone> = None;
     loop {
         let due = phone.as_ref().and_then(|phone| phone.due(&screen));
+        let tick = phone
+            .as_ref()
+            .filter(|phone| phone.greeted)
+            .and_then(|_| screen.next_tick())
+            .map(Instant::from_std);
         // why: rendering comes before reading, so a flood of input cannot stop the picture.
         tokio::select! {
             biased;
@@ -113,6 +118,12 @@ async fn run(config: SessionConfig, mut attached: UnboundedReceiver<SessionSide>
             () = at(due) => {
                 if phone.as_mut().is_some_and(|phone| phone.render(&mut screen).is_err()) {
                     detach(&mut phone, &mut screen);
+                }
+            }
+            () = at(tick) => {
+                let changed = screen.tick();
+                if let Some(phone) = &mut phone {
+                    phone.dirty |= changed;
                 }
             }
             message = next_message(&mut phone) => {
@@ -217,6 +228,7 @@ impl Phone {
                 }
                 self.greeted = true;
                 self.dirty = true;
+                screen.set_visible(true);
                 screen.resize(viewport);
             }
             _ if !self.greeted => return Err(Detached),
@@ -295,5 +307,59 @@ impl Phone {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Phone, SessionSide};
+    use crate::screen::Look;
+    use crate::wire::Status;
+    use roger_core::{Color, FrameOutput, Rect, Size, WebContent, WebSurface};
+    use std::rc::Rc;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    fn look(pages: &[&str]) -> Look {
+        let bounds = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let web_surfaces = pages.iter().map(|id| WebSurface {
+            id: (*id).to_owned(),
+            content: WebContent::Html {
+                html: format!("<p>{id}</p>"),
+            },
+            bounds,
+            clip: None,
+            occluders: Vec::new(),
+            corner_radius: 0.0,
+            zoom: 1.0,
+        });
+        Look {
+            background: Color::TRANSPARENT,
+            caret: None,
+            text_fields: Vec::new(),
+            status: Status::default(),
+            viewport: Size::new(390.0, 844.0),
+            frame: Rc::new(FrameOutput {
+                web_surfaces: web_surfaces.collect(),
+                ..FrameOutput::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn a_page_is_sent_once_and_again_after_it_left_the_screen() {
+        let (to_phone, _phone) = unbounded_channel();
+        let (_to_session, from_phone) = unbounded_channel();
+        let mut phone = Phone::new(SessionSide {
+            from_phone,
+            to_phone,
+        });
+        let mut has_content = |pages: &[&str]| -> Vec<bool> {
+            let sent = phone.surfaces(&look(pages));
+            sent.iter().map(|page| page.content.is_some()).collect()
+        };
+        assert_eq!(has_content(&["a"]), [true]);
+        assert_eq!(has_content(&["a", "b"]), [false, true]);
+        assert_eq!(has_content(&["b"]), [false]);
+        assert_eq!(has_content(&["a", "b"]), [true, false]);
     }
 }

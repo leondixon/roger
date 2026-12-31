@@ -1,23 +1,25 @@
 use crate::link::Link;
 use crate::session::SessionConfig;
-use crate::wire::ServerMessage;
+use crate::wire::{ServerMessage, Status};
 use roger_core::{
-    Color, FrameOutput, InputEvent, KeyCode, LayerKind, Modifiers, NativeAction, PaintList, Rect,
-    Size, UiAction, ViewMode, WebSurface,
+    Color, FrameOutput, InputEvent, KeyCode, LayerKind, Modifiers, NativeAction, NativeEvent,
+    PaintList, Rect, Size, UiAction, ViewMode, WebSurface,
 };
 use roger_kit::{Clipboard, Host, Interaction, MemoryClipboard};
-use roger_state::{AppState, BackendClient, BackendEffect, WakeCallback};
+use roger_state::clock::now_ms;
+use roger_state::{AppState, BackendClient, BackendEffect, ClientAccess, WakeCallback};
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use url::Url;
 
 const MAX_SETTLE_PASSES: usize = 6;
 const MAX_SIDE: f32 = 8192.0;
+const MIN_TICK: Duration = Duration::from_millis(100);
 
 fn shared_fonts() -> Arc<FontEngine> {
     static FONTS: OnceLock<Arc<FontEngine>> = OnceLock::new();
@@ -40,6 +42,7 @@ pub(crate) struct Screen {
     moved: bool,
     viewport: Size,
     started: Instant,
+    ticked: Instant,
 }
 
 impl Screen {
@@ -53,7 +56,8 @@ impl Screen {
             Some(access) => {
                 let mut state = AppState::empty_live(public_origin.clone(), false);
                 load_prefs(&mut state, &prefs_dir);
-                let client = BackendClient::with_headers(access.base_url, access.headers);
+                let client = BackendClient::with_headers(access.base_url, access.headers)
+                    .with_access(ClientAccess::PairedDevice);
                 (state, Some(Link::open(client, wake)))
             }
             None => {
@@ -63,7 +67,7 @@ impl Screen {
                 (state, None)
             }
         };
-        state.on_phone = true;
+        state.access = ClientAccess::PairedDevice;
         Self {
             state,
             tokens: TokenStore::embedded(),
@@ -79,6 +83,7 @@ impl Screen {
             moved: false,
             viewport: Size::new(390.0, 844.0),
             started: Instant::now(),
+            ticked: Instant::now(),
         }
     }
 
@@ -105,24 +110,57 @@ impl Screen {
         let changed = link.drain(&mut self.state);
         if changed {
             self.stale = true;
-            let frame = Rc::clone(&self.last);
-            for effect in self.state.take_effects() {
-                self.run_effect(effect, &frame);
-            }
+            self.run_queued(&Rc::clone(&self.last));
         }
         changed
     }
 
+    fn run_queued(&mut self, frame: &FrameOutput) -> bool {
+        let effects = self.state.take_effects();
+        let any = !effects.is_empty();
+        for effect in effects {
+            self.run_effect(effect, frame);
+        }
+        any
+    }
+
+    pub(crate) fn tick(&mut self) -> bool {
+        self.ticked = Instant::now();
+        let changed = self.state.tick(now_ms());
+        let changed = self.run_queued(&Rc::clone(&self.last)) || changed;
+        self.stale |= changed;
+        changed
+    }
+
+    // why: a phone in a pocket should not keep polling; it catches up when it is shown again.
+    pub(crate) fn next_tick(&self) -> Option<Instant> {
+        let wait = self
+            .state
+            .next_tick_in()
+            .filter(|_| self.state.native.window_focused)?;
+        let wait = Duration::from_millis(u64::try_from(wait).unwrap_or(0));
+        Some(self.ticked + wait.max(MIN_TICK))
+    }
+
+    pub(crate) fn set_visible(&mut self, visible: bool) {
+        self.state
+            .apply_native_event(NativeEvent::WindowFocused(visible));
+        self.run_queued(&Rc::clone(&self.last));
+        self.stale = true;
+    }
+
     pub(crate) fn layout(&mut self) {
+        self.tick();
         self.drain();
         let mut frame = self.render_once();
         for _ in 0..MAX_SETTLE_PASSES {
+            let queued = self.run_queued(&frame);
             let mut actions = self.ui.take_actions();
             if actions.is_empty() {
                 let focused = self.ui.focus.focused_test_id.as_deref();
                 actions = self.state.terminal_sync(&frame, focused, &*self.fonts);
             }
-            if actions.is_empty() {
+            if actions.is_empty() && !queued {
                 break;
             }
             self.apply(actions, &frame);
@@ -223,6 +261,13 @@ impl Screen {
         ) {
             return;
         }
+        // why: hiding the page must not end what the user is typing, so only the state hears of it.
+        if let InputEvent::WindowFocus(visible) = event {
+            self.set_visible(visible);
+            return;
+        }
+        self.tick();
+        self.state.note_user_activity();
         // why: moves and scrolls come in bursts and add up without a new layout.
         let is_motion = matches!(event, InputEvent::PointerMove(_) | InputEvent::Scroll { .. });
         if self.stale || (self.moved && !is_motion) {
@@ -260,12 +305,6 @@ impl Screen {
         }
         let handled = response.handled;
         self.apply(response.actions, &frame);
-        let focus = &self.ui.focus;
-        let holds = self.state.hover_actions(
-            focus.hovered_test_id.as_deref(),
-            focus.focused_test_id.as_deref(),
-        );
-        self.apply(holds, &frame);
         if handled {
             return;
         }
@@ -296,6 +335,7 @@ impl Screen {
         // why: the pointer leaving ends the hover but not a drag.
         self.ui.cancel_pointer();
         self.input(InputEvent::PointerLeave);
+        self.set_visible(false);
         self.messages.clear();
     }
 
@@ -303,6 +343,19 @@ impl Screen {
         self.ui.is_animating()
             || self.ui.is_settling(self.now())
             || self.link.as_ref().is_some_and(Link::has_pending)
+    }
+
+    fn status(&self) -> Status {
+        let shell = &self.state.features.shell;
+        Status {
+            connection: format!("{:?}", self.state.connection),
+            tab: shell.compact_tab.slug().to_owned(),
+            card: self
+                .state
+                .selected_deck_card()
+                .map_or_else(String::new, |card| card.task_id),
+            notices: shell.toasts.len(),
+        }
     }
 
     pub(crate) fn look(&mut self) -> Look {
@@ -314,7 +367,7 @@ impl Screen {
             },
             caret: self.ui.ime_area(&self.last),
             text_fields: text_fields(&self.last, self.viewport),
-            status: format!("{:?}", self.state.connection),
+            status: self.status(),
             viewport: self.viewport,
             frame: Rc::clone(&self.last),
         }
@@ -325,9 +378,9 @@ pub(crate) struct Look {
     pub(crate) background: Color,
     pub(crate) caret: Option<Rect>,
     pub(crate) text_fields: Vec<Rect>,
-    pub(crate) status: String,
-    viewport: Size,
-    frame: Rc<FrameOutput>,
+    pub(crate) status: Status,
+    pub(crate) viewport: Size,
+    pub(crate) frame: Rc<FrameOutput>,
 }
 
 impl Look {

@@ -11,14 +11,13 @@ use super::super::runner::{
 use super::super::store::{self, UpdateOrchTaskParams};
 use super::super::subthreads;
 use super::super::task_lifecycle::{
-    delete_thread, spawn_followup_task, SpawnFollowupTaskBody, DEFAULT_RESUME_PROMPT,
+    spawn_followup_task, SpawnFollowupTaskBody, DEFAULT_RESUME_PROMPT,
 };
 use super::super::thread_catch_up::{self, CatchUpError, ThreadCatchUpRequest};
 use super::super::types::{
     AutonomyMode, OrchEvent, OrchLoopConfig, OrchTaskStatus, StartTaskTestRunReq,
     TaskRunTargetsResponse,
 };
-use super::super::waits::{self, WaitRule};
 use crate::state::AppState;
 use crate::models::Attachment;
 use axum::{
@@ -167,42 +166,11 @@ pub(super) async fn api_get_task(State(state): State<AppState>, Path(id): Path<S
 
 
 pub(super) async fn api_delete_task(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    let task = match store::get_task(&state.db, &id) {
-        Ok(Some(t)) => t,
-        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    let mut threads = match store::list_subthreads(&state.db, &id) {
-        Ok(subs) => subs,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    // why: Otherwise the parent would start a turn once its first sub-thread is gone.
-    if let Err(e) = waits::remove_waits(&state.db, &id, None, WaitRule::Finished) {
-        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    match subthreads::delete_with_subthreads(&state, &id).await {
+        Ok(Some(deleted)) => Json(deleted).into_response(),
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
-    let parent_id = task.parent_task_id.clone();
-    threads.push(task);
-    let mut deleted_ids = Vec::with_capacity(threads.len());
-    let mut cleaned_worktree = false;
-    for thread in threads {
-        match delete_thread(&state, &thread).await {
-            Ok(cleaned) => cleaned_worktree = cleaned,
-            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-        }
-        deleted_ids.push(thread.id);
-    }
-    if let Some(parent_id) = parent_id {
-        if let Err(e) = subthreads::on_subthread_deleted(&state, &parent_id).await {
-            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
-        }
-    }
-    Json(json!({
-        "deleted": true,
-        "id": id,
-        "deleted_ids": deleted_ids,
-        "cleaned_worktree": cleaned_worktree,
-    }))
-    .into_response()
 }
 
 
