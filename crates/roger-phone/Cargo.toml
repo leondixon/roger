@@ -21,6 +21,7 @@ roger-views.workspace = true
 futures-util.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
