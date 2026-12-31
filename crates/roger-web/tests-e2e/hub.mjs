@@ -21,7 +21,7 @@ const backendBin = process.env.ROGER_BACKEND_BIN || join(root, "target/debug/rog
 const outDir = join(root, "target/web-check");
 const master = `e2e-${Math.random().toString(36).slice(2)}${Date.now()}`;
 
-const ROWS = [200, 260];
+const ROWS = [165, 205];
 
 const failures = [];
 const check = (ok, message) => {
@@ -91,6 +91,36 @@ const seedThreads = () => {
   ])
     insert.run(id, title, title, at, at);
   db.close();
+};
+const seedQuestions = () => {
+  const db = new DatabaseSync(join(dataDir, "clankers.db"));
+  const at = "2026-12-28T12:00:00Z";
+  // why: a question this long fills the card, so its footer sits at the bottom on every phone size.
+  const question = "Which way should the till round a sale? ".repeat(40);
+  const options = JSON.stringify([
+    { id: "a", label: "Round once at the end of the sale", recommended: true },
+    { id: "b", label: "Round every line", recommended: false },
+  ]);
+  for (const kind of ["plan", "decision"]) {
+    db.prepare(
+      "INSERT OR REPLACE INTO orch_tasks (id, title, goal, status, created_at, updated_at) VALUES (?, ?, ?, 'needs_decision', ?, ?)",
+    ).run(`otask_e2e_${kind}`, `Round till totals ${kind}`, "Round till totals", at, at);
+    db.prepare(
+      "INSERT INTO orch_decisions (id, task_id, kind, title, question, options_json, status, created_at) VALUES (?, ?, ?, 'Round till totals', ?, ?, 'pending', ?)",
+    ).run(`odec_e2e_${kind}`, `otask_e2e_${kind}`, kind, question, options, at);
+  }
+  db.close();
+};
+const clearThreads = () => {
+  const db = new DatabaseSync(join(dataDir, "clankers.db"));
+  db.exec("DELETE FROM orch_decisions; DELETE FROM orch_tasks;");
+  db.close();
+};
+const questionStatus = (kind) => {
+  const db = new DatabaseSync(join(dataDir, "clankers.db"));
+  const row = db.prepare("SELECT status FROM orch_decisions WHERE id = ?").get(`odec_e2e_${kind}`);
+  db.close();
+  return row?.status;
 };
 const api = (path, init = {}) =>
   fetch(`${origin}${path}`, { ...init, headers: { Authorization: `Bearer ${master}`, ...(init.headers || {}) } });
@@ -242,6 +272,109 @@ try {
     page.off("response", sawResync);
     await shoot("reconnected");
     check(most === 0, `${size}: reconnecting raises no error notice`);
+  }
+  // why: the robots are animated and the heading changes shade, so only the strip of row text can be compared.
+  const titles = (shot) => {
+    const png = PNG.sync.read(shot);
+    const scale = phone.deviceScaleFactor;
+    const [x, y, width, height] = [44, 125, 180, 165].map((v) => v * scale);
+    const strip = new PNG({ width, height });
+    PNG.bitblt(png, strip, x, y, width, height, 0, 0);
+    return strip.data;
+  };
+  const swipe = async (x, from, to) => {
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, y) =>
+      cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y === null ? [] : [{ x, y }] });
+    await touch("touchStart", from);
+    for (let i = 1; i <= 12; i++) {
+      await touch("touchMove", from + ((to - from) * i) / 12);
+      await sleep(25);
+    }
+    await touch("touchEnd", null);
+    await cdp.detach();
+  };
+  for (const [width, height] of [
+    [390, 844],
+    [320, 568],
+  ]) {
+    const size = `${width}x${height}`;
+    const shoot = async (name) => {
+      const png = await page.screenshot();
+      await writeFile(join(outDir, `hub-${size}-${name}.png`), png);
+      return png;
+    };
+    const press = async (x, y) => {
+      await page.touchscreen.tap(x, y);
+      await sleep(600);
+    };
+    await stopBackend();
+    clearThreads();
+    seedQuestions();
+    await startBackend();
+    await page.setViewportSize({ width, height });
+    await page.reload();
+    await connected();
+    await sleep(2000);
+
+    const before = await shoot("list-before-touch");
+    await press(width / 2, height - 90);
+    check(titles(before).equals(titles(await shoot("list-after-touch"))), `${size}: the first touch does not move the list`);
+
+    if (engine === chromium) {
+      let reads = 0;
+      const count = (r) => (reads += r.url().endsWith("/api/orchestrator") ? 1 : 0);
+      page.on("request", count);
+      await swipe(width / 2, 150, 185);
+      await sleep(800);
+      check(reads === 0, `${size}: a short pull does not refresh`);
+      await swipe(width / 2, 150, 320);
+      await sleep(1200);
+      check(reads === 1, `${size}: pulling the list down refreshes once (${reads})`);
+      await press(width - 34, 102);
+      await sleep(800);
+      check(reads === 2, `${size}: the refresh button refreshes once (${reads - 1})`);
+      page.off("request", count);
+    }
+
+    const seen = [];
+    for (let i = 0; i < 2; i++) {
+      await waitFor("notices", "0");
+      await press(width * 0.3, height - 28);
+      const kind = (await data("card")).replace("otask_e2e_", "");
+      seen.push(kind);
+      await shoot(`question-${kind}`);
+      await press(width - 28, 72);
+      check(
+        (await data("tab")) === "threads" && questionStatus(kind) === "pending",
+        `${size}: the close button leaves the ${kind} waiting`,
+      );
+      await press(width * 0.3, height - 28);
+      await press(62, height - 89);
+      await shoot(`question-${kind}-asks`);
+      check(questionStatus(kind) === "pending", `${size}: Dismiss on the ${kind} asks first`);
+      await press(width - 163, height - 90);
+      check(questionStatus(kind) === "pending", `${size}: Keep it leaves the ${kind} waiting`);
+      await press(62, height - 89);
+      await press(width - 77, height - 90);
+      await sleep(1200);
+      check(questionStatus(kind) !== "pending", `${size}: Close thread dismisses the ${kind} (${questionStatus(kind)})`);
+    }
+    check(seen.sort().join() === "decision,plan", `${size}: both question cards were tried (${seen.join()})`);
+
+    await waitFor("notices", "0");
+    await press(width * 0.1, height - 28);
+    await press(width - 28, 22);
+    await page.keyboard.type("Add a guava");
+    await press(80, 453);
+    await shoot("new-thread");
+    const starts = [];
+    const sent = (r) => r.method() === "POST" && starts.push(new URL(r.url()).pathname);
+    page.on("request", sent);
+    await press(width / 2, height - 36);
+    await sleep(800);
+    page.off("request", sent);
+    check(starts.length > 0, `${size}: Start thread works with More options open (${starts.join()})`);
   }
   check(refused.length === 0, `the phone asked for nothing it is refused${refused.length ? `: ${[...new Set(refused)].join(", ")}` : ""}`);
 

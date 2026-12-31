@@ -24,6 +24,7 @@ use roger_state::logic::integrations::provider_usage::{
 };
 
 const COMPUTE_POPOVER: &str = "dock-compute";
+const SUMMARY_HEIGHT: f32 = 32.0;
 const COMPUTE_STRIP: &str = "dock-compute-strip";
 const FORCE_UPDATE_KEY: &str = "dock-force-update:";
 
@@ -801,6 +802,18 @@ fn badge_text(compute: Option<&ComputeSnapshot>, metrics: &[Metric; 3]) -> Strin
     format!("{}/{} slots", c.active_tasks, c.max_concurrent_tasks)
 }
 
+fn compute_summary(compute: Option<&ComputeSnapshot>, metrics: &[Metric; 3]) -> String {
+    format!(
+        "Performance: {}, {}",
+        metrics
+            .iter()
+            .map(|m| format!("{} {}", m.label, pct_text(m.pct)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        badge_text(compute, metrics)
+    )
+}
+
 struct WorkerSummary {
     online: usize,
     outdated: usize,
@@ -955,14 +968,7 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
     let metrics = metrics(compute);
     let badge = badge_text(compute, &metrics);
     let paused = is_paused(compute);
-    let summary = format!(
-        "Performance: {}, {badge}",
-        metrics
-            .iter()
-            .map(|m| format!("{} {}", m.label, pct_text(m.pct)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    let summary = compute_summary(compute, &metrics);
     let compact = ctx.state.perf_display_style == PerfDisplayStyle::Compact;
     let pad = if dock.elevated {
         Edges::new(6.0, 8.0, 8.0, 8.0)
@@ -1264,18 +1270,179 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
         }
         section = section.child(pill);
     }
-    section.children(popover(
-        ctx.ui,
-        COMPUTE_POPOVER,
+    section.children(compute_popover(ctx, compute, &metrics))
+}
+
+fn compute_popover(
+    ctx: &RenderCtx<'_>,
+    compute: Option<&ComputeSnapshot>,
+    metrics: &[Metric; 3],
+) -> Option<Element> {
+    let placement = if ctx.is_compact() {
+        Placement {
+            side: Side::Bottom,
+            align: Align::End,
+            ..Default::default()
+        }
+    } else {
         // why: beside the dock the panel gets the window's full height, which its workers need.
         Placement {
             side: Side::Left,
             align: Align::End,
             offset: 10.0,
-        },
-        tokens,
-        || compute_panel(ctx, compute, &metrics),
+        }
+    };
+    popover(ctx.ui, COMPUTE_POPOVER, placement, ctx.tokens, || {
+        compute_panel(ctx, compute, metrics)
+    })
+}
+
+fn summary_half(ctx: &RenderCtx<'_>, id: &str, name: String, action: Option<UiAction>) -> Element {
+    let tokens = ctx.tokens;
+    let role = if action.is_some() {
+        Role::Button
+    } else {
+        Role::Region
+    };
+    let hovered = action.is_some() && (ctx.is_hovered(id) || ctx.is_focused(id));
+    let mut half = Element::row(role)
+        .with_test_id(id)
+        .with_label(name)
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .w(0.0)
+                .min_w(0.0)
+                .h(SUMMARY_HEIGHT)
+                .px(8.0)
+                .gap(6.0)
+                .align(Align::Center)
+                .clip(),
+        )
+        .with_background(if hovered {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_surface.with_alpha(0.78)
+        })
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_sm);
+    if let Some(action) = action {
+        half = half
+            .with_action(action)
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer);
+    }
+    half
+}
+
+fn summary_value(text: String, color: Color) -> Element {
+    label(text, 11.0, FontWeight::SemiBold, color).with_style(LayoutStyle::default().shrink(0.0))
+}
+
+fn usage_half(ctx: &RenderCtx<'_>, item: Option<&ProviderUsageSummary>) -> Element {
+    let tokens = ctx.tokens;
+    let id = "dock-summary-usage";
+    let (icon, icon_color, name, value, tone) = match item {
+        Some(item) => {
+            let (icon, color) = brand_icon_and_color(ctx, item.provider);
+            let value = match item.headline_pct {
+                Some(_) if item.state == UsageState::Ready => format!("{} left", chip_value(item)),
+                _ => chip_value(item),
+            };
+            (icon, color, item.provider.label(), value, item.tone)
+        }
+        None => (
+            IconKind::Gauge,
+            tokens.text_muted,
+            "Usage",
+            "—".to_string(),
+            UsageTone::Muted,
+        ),
+    };
+    let spoken = match item {
+        Some(_) => format!("{name} usage: {value}"),
+        None => format!("Usage: {value}"),
+    };
+    let action = item.map(|item| {
+        UiAction::Ui(UiCommand::TogglePopover {
+            id: format!("dock-usage-{}", item.provider.label().to_lowercase()),
+            anchor: AnchorTo::Node(id.to_string()),
+        })
+    });
+    summary_half(ctx, id, spoken, action)
+        .child(Element::icon(icon, icon_color, 11.0))
+        .child(label(name, 11.0, FontWeight::Medium, tokens.text_secondary).ellipsis())
+        .child(spacer())
+        .child(summary_value(value, tone_text_color(ctx, tone)))
+}
+
+fn compute_half(
+    ctx: &RenderCtx<'_>,
+    compute: Option<&ComputeSnapshot>,
+    metrics: &[Metric; 3],
+) -> Element {
+    let tokens = ctx.tokens;
+    let slots = match compute {
+        None => "— slots".to_string(),
+        Some(c) if c.queue_paused || c.throttled => "Paused".to_string(),
+        Some(c) if c.auto_paused_tasks > 0 => format!("Paused ({})", c.auto_paused_tasks),
+        Some(c) => format!("{}/{} slots", c.active_tasks, c.max_concurrent_tasks),
+    };
+    let ink = if is_paused(compute) {
+        tokens.warning
+    } else if compute.is_some() {
+        tokens.text_primary
+    } else {
+        tokens.text_muted
+    };
+    let ram = &metrics[2];
+    let caps = compute.is_some_and(|c| c.caps_enabled);
+    summary_half(
+        ctx,
+        COMPUTE_STRIP,
+        compute_summary(compute, metrics),
+        Some(toggle_compute()),
+    )
+    .child(summary_value(slots, ink))
+    .child(spacer())
+    .child(summary_value(
+        format!("{} {}", ram.label, pct_text(ram.pct)),
+        metric_val_color(ctx, metric_tone(ram, caps)),
     ))
+}
+
+pub(super) fn summary(dock: &Dock<'_, '_>) -> Element {
+    let ctx = dock.ctx;
+    let items = ctx.state.provider_usage();
+    let lowest = items
+        .iter()
+        .min_by_key(|item| item.headline_pct.unwrap_or(i64::MAX));
+    let reading = ctx.state.compute_reading();
+    let compute = reading.as_ref();
+    let metrics = metrics(compute);
+    let pad = if dock.elevated {
+        Edges::new(8.0, 8.0, 4.0, 8.0)
+    } else {
+        Edges::new(4.0, 3.0, 0.0, 3.0)
+    };
+    Element::column(Role::Region)
+        .with_label("Usage and performance")
+        .with_style(LayoutStyle::column().w_full().padding(pad).shrink(0.0))
+        .child(
+            Element::row(Role::Region)
+                .with_test_id("dock-summary")
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .h(SUMMARY_HEIGHT)
+                        .gap(6.0)
+                        .shrink(0.0),
+                )
+                .child(usage_half(ctx, lowest))
+                .child(compute_half(ctx, compute, &metrics)),
+        )
+        .children(items.iter().filter_map(|item| usage_popover(ctx, item)))
+        .children(compute_popover(ctx, compute, &metrics))
 }
 
 fn switch_row(

@@ -384,12 +384,12 @@ pub fn build_reply_card(
         copy_button(ctx, reply),
         (active_idx, total),
     );
-    if let Some(left) = reply_head.children.first_mut() {
-        if let Some(kind_row) = left.children.first_mut() {
-            if let Some(dot) = kind_row.children.first_mut() {
-                *dot = Element::pixel_art(PixelSpriteKind::RogerAppIcon, 16.0);
-            }
-        }
+    let depth = if ctx.is_compact() { 3 } else { 2 };
+    let dot = (0..depth).fold(reply_head.children.first_mut(), |el, _| {
+        el?.children.first_mut()
+    });
+    if let Some(dot) = dot {
+        *dot = Element::pixel_art(PixelSpriteKind::RogerAppIcon, 16.0);
     }
     base.with_label("Roger Reply")
         .child(reply_head)

@@ -1,7 +1,7 @@
-use super::head::{head_text_style, measure_head_text, meta_sep};
+use super::head::{compact_head, head_text_style, measure_head_text, meta_sep};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, DockAction, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
+    Border, CardsAction, Color, CursorKind, DockAction, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
     Role, ScrollAxis, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{
@@ -12,6 +12,68 @@ use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     CheckoutFailure, CheckoutState, OrchTask, OrchTaskStatus, SettingsCommand, TaskCommand,
 };
+
+pub(super) fn key_hint<'a>(ctx: &RenderCtx<'_>, kbd: Option<&'a str>) -> Option<&'a str> {
+    kbd.filter(|_| !ctx.is_compact())
+}
+
+pub(super) fn dismiss_action(ctx: &RenderCtx<'_>, card_id: &str) -> UiAction {
+    if ctx.is_compact() {
+        CardsAction::AskClose(card_id.to_string()).into()
+    } else {
+        UiAction::DismissDeckCard(card_id.to_string())
+    }
+}
+
+pub(super) fn close_question(ctx: &RenderCtx<'_>, card_id: &str, detail: &str) -> Option<Element> {
+    let asked = ctx.is_compact()
+        && ctx.state.features.cards.confirm_close.as_deref() == Some(card_id);
+    if !asked {
+        return None;
+    }
+    let tokens = ctx.tokens;
+    let keep = UiAction::from(CardsAction::KeepOpen);
+    let mut actions = row()
+        .child(spacer())
+        .child(CardButton::new("deck-close-keep", "Keep it", keep.clone()).build(ctx))
+        .child(
+            CardButton::new(
+                "deck-close-confirm-btn",
+                "Close thread",
+                UiAction::DismissDeckCard(card_id.to_string()),
+            )
+            .variant(ButtonVariant::Danger)
+            .build(ctx),
+        );
+    actions.style.flex_shrink = 0.0;
+    Some(
+        Element::column(Role::Dialog)
+            .with_test_id("deck-close-confirm")
+            .with_label("Close this thread?")
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .px(22.0)
+                    .py(12.0)
+                    .gap(8.0)
+                    .shrink(0.0),
+            )
+            .child(label(
+                "Close this thread?",
+                13.0,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            ))
+            .child(prose(
+                detail,
+                12.0,
+                FontWeight::Regular,
+                tokens.text_secondary,
+            ))
+            .child(actions)
+            .on_escape(keep),
+    )
+}
 
 pub(super) fn head(
     ctx: &RenderCtx<'_>,
@@ -37,6 +99,33 @@ pub(super) fn head_with_controls(
     } else {
         ink
     };
+    let kind_row = hstack(6.0)
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(ink)
+                .with_radius(3.0),
+        )
+        .child(
+            Element::text(
+                kind,
+                head_text_style(FontKind::Sans, FontWeight::SemiBold, label_ink),
+            )
+            .with_letter_spacing_em(0.02),
+        );
+    if ctx.is_compact() {
+        let mut details = details.into_iter();
+        let lead = std::iter::once(kind_row).chain(details.next()).collect();
+        return compact_head(
+            ctx,
+            "card-head",
+            kind,
+            lead,
+            controls.into_iter().collect(),
+            None,
+            details.collect(),
+        );
+    }
     let mut left = Element::row(Role::Region)
         .with_normal_tracking()
         .with_style(
@@ -47,22 +136,7 @@ pub(super) fn head_with_controls(
                 .shrink(1.0)
                 .clip(),
         )
-        .child(
-            hstack(6.0)
-                .child(
-                    Element::container(Role::Region)
-                        .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
-                        .with_background(ink)
-                        .with_radius(3.0),
-                )
-                .child(
-                    Element::text(
-                        kind,
-                        head_text_style(FontKind::Sans, FontWeight::SemiBold, label_ink),
-                    )
-                    .with_letter_spacing_em(0.02),
-                ),
-        );
+        .child(kind_row);
     for detail in details {
         left = left.child(meta_sep(tokens)).child(detail);
     }
@@ -183,7 +257,7 @@ impl<'a> CardButton<'a> {
         if self.icon.is_some() {
             width += 19.0;
         }
-        if let Some(kbd) = self.kbd {
+        if let Some(kbd) = key_hint(ctx, self.kbd) {
             width +=
                 21.0 + measure_head_text(kbd, FontKind::Mono.normal(), 10.0, FontWeight::Medium);
         }
@@ -197,7 +271,7 @@ impl<'a> CardButton<'a> {
             self.variant,
             self.icon,
             None,
-            self.kbd,
+            key_hint(ctx, self.kbd),
             self.action,
             self.enabled && ctx.is_hovered(self.id),
             ctx.is_focused(self.id),

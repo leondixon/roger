@@ -1,6 +1,6 @@
 use crate::Interaction;
 use roger_core::{
-    CursorKind, Point, ResolvedTokens, Role, RowWindow, ScrollAxis, ScrollRegion, Size, ThemeMode,
+    CursorKind, Point, ResolvedTokens, Role, RowWindow, ScrollAxis, ScrollRegion, Size, ThemeMode, UiAction,
 };
 use roger_layout::{Element, LayoutStyle, ScrollSpec};
 use serde::{Deserialize, Serialize};
@@ -489,6 +489,7 @@ pub fn scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) -> Eleme
             follow: None,
             follow_smooth: false,
             measure_height: false,
+            on_pull: None,
             thumb: ink,
             rows: None,
         })
@@ -518,6 +519,11 @@ fn spec_mut(area: &mut Element) -> &mut ScrollSpec {
         .scroll
         .as_mut()
         .expect("called on a scroll area")
+}
+
+pub fn pull_to_refresh(mut area: Element, action: UiAction) -> Element {
+    spec_mut(&mut area).on_pull = Some(action);
+    area
 }
 
 pub fn scroll_axis(mut area: Element, axis: ScrollAxis) -> Element {
