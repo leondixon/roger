@@ -1,4 +1,8 @@
 #[cfg(not(target_arch = "wasm32"))]
+mod link;
+#[cfg(not(target_arch = "wasm32"))]
+mod screen;
+#[cfg(not(target_arch = "wasm32"))]
 mod session;
 pub mod wire;
 

@@ -34,7 +34,7 @@ fn line(test_id: &str, text: &str, color: roger_core::Color) -> Element {
 
 pub(super) fn section(view: &View<'_>) -> Vec<Element> {
     // why: saving the new hub needs the local app's token file, which the web app does not have.
-    if cfg!(target_arch = "wasm32") {
+    if view.state.on_phone {
         return Vec::new();
     }
     let transfer = &view.state.features.settings.transfer;

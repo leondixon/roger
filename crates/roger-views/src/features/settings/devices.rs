@@ -12,7 +12,7 @@ const PAIR: &str = "hub-pair-mac";
 
 pub(super) fn section(view: &View<'_>) -> Vec<Element> {
     // why: a paired phone may not manage devices.
-    if cfg!(target_arch = "wasm32") {
+    if view.state.on_phone {
         return Vec::new();
     }
     let state = view.state;

@@ -20,6 +20,8 @@ pub use hub::{validate_hub_address, HubProbeOutcome, HUB_PROBE_TIMEOUT};
 pub use socket::{parse_server_event, reconnect_backoff_ms, LinkEvent, LinkHandle, WakeCallback};
 pub use urls::{artifact_preview_token, ArtifactPreviewOptions};
 
+#[cfg(not(target_arch = "wasm32"))]
+use reqwest::header::HeaderName;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use roger_protocol::{
     encode_component, ApiCommand, ApiRequest, ApiResponse, Attachment, HealthResponse, HttpMethod,
@@ -39,6 +41,8 @@ pub struct BackendClient {
     base_url: String,
     auth_token: Option<String>,
     read_only: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    handshake_headers: HeaderMap,
     http: reqwest::Client,
 }
 
@@ -50,13 +54,6 @@ impl Default for BackendClient {
 
 impl BackendClient {
     pub fn new(base_url: impl Into<String>, auth_token: Option<String>) -> Self {
-        let raw_base = base_url.into();
-        let trimmed = raw_base.trim().trim_end_matches('/');
-        let base_url = if trimmed.is_empty() {
-            DEFAULT_BACKEND_URL.to_string()
-        } else {
-            trimmed.to_string()
-        };
         let auth_token = auth_token
             .map(|token| token.trim().to_string())
             .filter(|token| !token.is_empty());
@@ -71,6 +68,37 @@ impl BackendClient {
                 Err(error) => tracing::warn!(%error, "the backend token is not a valid header"),
             }
         }
+        Self::build(&base_url.into(), auth_token, headers)
+    }
+
+    // why: a caller acting for someone else passes on that person's own credentials.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_headers(base_url: impl Into<String>, headers: Vec<(String, String)>) -> Self {
+        let mut sent = HeaderMap::new();
+        for (name, value) in headers {
+            match (
+                HeaderName::from_bytes(name.as_bytes()),
+                HeaderValue::from_str(&value),
+            ) {
+                (Ok(name), Ok(mut value)) => {
+                    value.set_sensitive(true);
+                    sent.append(name, value);
+                }
+                _ => tracing::warn!(header = %name, "a backend request header is not valid"),
+            }
+        }
+        let mut client = Self::build(&base_url.into(), None, sent.clone());
+        client.handshake_headers = sent;
+        client
+    }
+
+    fn build(raw_base: &str, auth_token: Option<String>, headers: HeaderMap) -> Self {
+        let trimmed = raw_base.trim().trim_end_matches('/');
+        let base_url = if trimmed.is_empty() {
+            DEFAULT_BACKEND_URL.to_string()
+        } else {
+            trimmed.to_string()
+        };
         // why: no total timeout. Replies stream for minutes, and merges, summaries and
         // installs finish in their own time.
         let builder = reqwest::Client::builder().default_headers(headers);
@@ -82,6 +110,8 @@ impl BackendClient {
             base_url,
             auth_token,
             read_only: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            handshake_headers: HeaderMap::new(),
             http,
         }
     }
