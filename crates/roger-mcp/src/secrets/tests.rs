@@ -1,56 +1,9 @@
 #![cfg(unix)]
 
 use super::key_file::{resolve_linux_key_path, KeyPlace};
-use super::legacy_keychain::OldKeychain;
 use super::*;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::atomic::AtomicUsize;
 use std::sync::Barrier;
-
-#[derive(Default)]
-struct FakeKeychain {
-    item: Mutex<Option<String>>,
-    locked: AtomicBool,
-    delete_fails: AtomicBool,
-    reads: AtomicUsize,
-}
-
-impl FakeKeychain {
-    fn holding(key: &Key) -> Arc<Self> {
-        let keychain = Self::default();
-        *keychain.item.lock().unwrap() = Some(B64.encode(key));
-        Arc::new(keychain)
-    }
-
-    fn has_item(&self) -> bool {
-        self.item.lock().unwrap().is_some()
-    }
-
-    fn reads(&self) -> usize {
-        self.reads.load(Ordering::SeqCst)
-    }
-}
-
-impl OldKeychain for FakeKeychain {
-    fn read(&self, _data_dir: &Path) -> Result<Option<String>, String> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        if self.locked.load(Ordering::SeqCst) {
-            return Err("locked".to_string());
-        }
-        self.item
-            .lock()
-            .map(|item| item.clone())
-            .map_err(|e| e.to_string())
-    }
-
-    fn delete(&self, _data_dir: &Path) -> Result<(), String> {
-        if self.delete_fails.load(Ordering::SeqCst) {
-            return Err("locked".to_string());
-        }
-        *self.item.lock().map_err(|e| e.to_string())? = None;
-        Ok(())
-    }
-}
 
 struct Machine {
     root: PathBuf,
@@ -68,16 +21,16 @@ impl Machine {
         self.root.join("data")
     }
 
-    fn place(&self, keychain: &Arc<FakeKeychain>) -> KeyPlace {
-        KeyPlace::per_folder(
-            &self.root.join("home"),
-            &self.data(),
-            Some(keychain.clone()),
-        )
+    fn place(&self) -> KeyPlace {
+        KeyPlace::per_folder(&self.root.join("home"), &self.data())
     }
 
-    fn store(&self, keychain: &Arc<FakeKeychain>) -> SecretStore {
-        SecretStore::open_at(&self.data(), self.place(keychain))
+    fn store(&self) -> SecretStore {
+        SecretStore::open_at(&self.data(), self.place())
+    }
+
+    fn save_key(&self, key: &Key) {
+        write_private(&self.place().path, B64.encode(key).as_bytes()).unwrap();
     }
 
     fn save_sealed(&self, key: &Key, values: &[(&str, &str)]) {
@@ -154,100 +107,15 @@ fn assert_every_use_fails(store: &SecretStore, expected: &str) {
 }
 
 #[test]
-fn the_old_key_moves_to_a_private_file_and_leaves_the_keychain() {
-    let machine = Machine::new();
-    let key = new_key();
-    let keychain = FakeKeychain::holding(&key);
-    machine.save_sealed(&key, &VALUES);
-
-    let store = machine.store(&keychain);
-    assert_eq!(store.get("github/acme").unwrap().as_deref(), Some("first"));
-    let path = machine.place(&keychain).path;
-    assert_eq!(mode(&path), 0o600);
-    assert_eq!(mode(path.parent().unwrap()), 0o700);
-    assert!(!keychain.has_item());
-    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
-
-    let later = machine.store(&keychain);
-    assert_eq!(later.export_prefix("").unwrap().len(), 2);
-    later.set("mcp/new", "third").unwrap();
-    assert_eq!(keychain.reads(), 1);
-}
-
-#[test]
-fn a_locked_keychain_changes_nothing_and_a_later_run_finishes() {
-    let machine = Machine::new();
-    let key = new_key();
-    let keychain = FakeKeychain::holding(&key);
-    keychain.locked.store(true, Ordering::SeqCst);
-    machine.save_sealed(&key, &VALUES);
-    let before = machine.files();
-
-    let store = machine.store(&keychain);
-    assert_every_use_fails(
-        &store,
-        "Roger couldn't move its saved keys out of the Keychain",
-    );
-    assert!(store.import_old_key().is_err());
-    assert_eq!(machine.files(), before);
-    assert!(keychain.has_item());
-
-    keychain.locked.store(false, Ordering::SeqCst);
-    assert_eq!(store.export_prefix("").unwrap().len(), 2);
-    assert!(!keychain.has_item());
-}
-
-#[test]
-fn an_import_stopped_before_the_delete_finishes_on_the_next_run() {
-    let machine = Machine::new();
-    let key = new_key();
-    let keychain = FakeKeychain::holding(&key);
-    keychain.delete_fails.store(true, Ordering::SeqCst);
-    machine.save_sealed(&key, &VALUES);
-
-    let store = machine.store(&keychain);
-    assert_eq!(store.get("github/acme").unwrap().as_deref(), Some("first"));
-    assert!(keychain.has_item());
-
-    keychain.delete_fails.store(false, Ordering::SeqCst);
-    let later = machine.store(&keychain);
-    assert_eq!(later.get("github/acme").unwrap().as_deref(), Some("first"));
-    assert!(!keychain.has_item());
-    assert_eq!(keychain.reads(), 1);
-    let folder = machine
-        .place(&keychain)
-        .path
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
-}
-
-#[test]
-fn an_old_key_that_opens_nothing_is_neither_saved_nor_deleted() {
-    let machine = Machine::new();
-    let keychain = FakeKeychain::holding(&new_key());
-    machine.save_sealed(&new_key(), &VALUES);
-    let before = machine.files();
-
-    let store = machine.store(&keychain);
-    assert_every_use_fails(&store, "The old key in the Keychain can't open");
-    store.import_old_key().unwrap();
-    assert_eq!(machine.files(), before);
-    assert!(keychain.has_item());
-}
-
-#[test]
 fn a_damaged_entry_is_named_and_the_rest_stay_usable() {
     let machine = Machine::new();
     let key = new_key();
-    let keychain = FakeKeychain::holding(&key);
+    machine.save_key(&key);
     machine.save_sealed(&key, &VALUES);
     machine.damage("mcp/api/oauth");
 
-    let store = machine.store(&keychain);
+    let store = machine.store();
     assert_eq!(store.get("github/acme").unwrap().as_deref(), Some("first"));
-    assert!(!keychain.has_item());
     for error in [
         store.get("mcp/api/oauth").unwrap_err(),
         store.export_prefix("").unwrap_err(),
@@ -266,9 +134,8 @@ fn a_damaged_entry_is_named_and_the_rest_stay_usable() {
 #[test]
 fn a_missing_damaged_or_wrong_key_fails_every_use_and_keeps_every_entry() {
     let machine = Machine::new();
-    let keychain = Arc::new(FakeKeychain::default());
     machine.save_sealed(&new_key(), &VALUES);
-    let path = machine.place(&keychain).path;
+    let path = machine.place().path;
     let command = format!(
         "roger-backend secrets reset --data-dir '{}'",
         machine.data().display()
@@ -284,7 +151,7 @@ fn a_missing_damaged_or_wrong_key_fails_every_use_and_keeps_every_entry() {
             write_private(&path, content.as_bytes()).unwrap();
         }
         let before = machine.files();
-        let store = machine.store(&keychain);
+        let store = machine.store();
         assert_every_use_fails(&store, expected);
         let error = store.get("github/acme").unwrap_err();
         assert!(error.contains(&path.display().to_string()), "{error}");
@@ -297,47 +164,44 @@ fn a_missing_damaged_or_wrong_key_fails_every_use_and_keeps_every_entry() {
 #[test]
 fn replacing_every_entry_needs_no_old_key() {
     let machine = Machine::new();
-    let keychain = Arc::new(FakeKeychain::default());
     machine.save_sealed(&new_key(), &VALUES);
 
     let replacement = BTreeMap::from([("mcp/new".to_string(), "new".to_string())]);
-    let store = machine.store(&keychain);
+    let store = machine.store();
     assert_eq!(store.replace_prefix("", &replacement).unwrap(), 1);
     assert_eq!(store.export_prefix("").unwrap(), replacement);
-    assert_eq!(keychain.reads(), 0);
 }
 
 #[test]
-fn a_fresh_folder_makes_its_own_key_without_asking_the_keychain() {
+fn a_fresh_folder_makes_its_own_private_key_file() {
     let machine = Machine::new();
-    let keychain = FakeKeychain::holding(&new_key());
 
-    let store = machine.store(&keychain);
+    let store = machine.store();
     assert_eq!(store.get("github/acme").unwrap(), None);
     assert!(store.export_prefix("").unwrap().is_empty());
     store.set("github/acme", "first").unwrap();
     assert_eq!(
         machine
-            .store(&keychain)
+            .store()
             .get("github/acme")
             .unwrap()
             .as_deref(),
         Some("first")
     );
-    assert_eq!(keychain.reads(), 0);
-    assert!(keychain.has_item());
+    let path = machine.place().path;
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(mode(path.parent().unwrap()), 0o700);
 }
 
 #[test]
 fn creators_at_the_same_time_end_with_one_key() {
     let machine = Machine::new();
-    let keychain = Arc::new(FakeKeychain::default());
     let barrier = Barrier::new(8);
     let keys: Vec<Key> = std::thread::scope(|scope| {
         let creators: Vec<_> = (0..8)
             .map(|_| {
                 scope.spawn(|| {
-                    let store = machine.store(&keychain);
+                    let store = machine.store();
                     barrier.wait();
                     store
                         .current_or_new(&mut None)
@@ -349,7 +213,7 @@ fn creators_at_the_same_time_end_with_one_key() {
     });
     assert!(keys.iter().all(|key| *key == keys[0]));
     let folder = machine
-        .place(&keychain)
+        .place()
         .path
         .parent()
         .unwrap()
@@ -360,23 +224,22 @@ fn creators_at_the_same_time_end_with_one_key() {
 #[test]
 fn files_other_users_can_open_are_refused_with_the_fix() {
     let machine = Machine::new();
-    let keychain = Arc::new(FakeKeychain::default());
     machine
-        .store(&keychain)
+        .store()
         .set("github/acme", "first")
         .unwrap();
 
     for path in [
-        machine.place(&keychain).path,
+        machine.place().path,
         machine.data().join("mcp_secrets.json"),
     ] {
         chmod(&path, 0o640);
-        let store = machine.store(&keychain);
+        let store = machine.store();
         let fix = format!("chmod 600 '{}'", path.display());
         for error in [
             store.get("github/acme").unwrap_err(),
             store.set("github/acme", "other").unwrap_err(),
-            store.reset(true).unwrap_err(),
+            store.reset().unwrap_err(),
         ] {
             assert!(error.contains(&fix), "{error}");
         }
@@ -389,7 +252,7 @@ fn files_other_users_can_open_are_refused_with_the_fix() {
 fn each_data_folder_has_its_own_key_file_whatever_path_leads_to_it() {
     let machine = Machine::new();
     let home = machine.root.join("home");
-    let place = |data: &Path| KeyPlace::per_folder(&home, data, None).path;
+    let place = |data: &Path| KeyPlace::per_folder(&home, data).path;
 
     let later = machine.root.join("later");
     let link = machine.root.join("link");
@@ -405,11 +268,10 @@ fn each_data_folder_has_its_own_key_file_whatever_path_leads_to_it() {
 #[test]
 fn forgetting_a_folder_key_never_removes_the_shared_one() {
     let machine = Machine::new();
-    let keychain = Arc::new(FakeKeychain::default());
-    let store = machine.store(&keychain);
+    let store = machine.store();
     store.set("check", "ok").unwrap();
     store.forget_folder_key().unwrap();
-    assert!(!machine.place(&keychain).path.exists());
+    assert!(!machine.place().path.exists());
 
     let home = machine.root.join("home");
     let shared = KeyPlace::shared(None, Some(&home), &machine.data());
@@ -425,29 +287,23 @@ fn forgetting_a_folder_key_never_removes_the_shared_one() {
 fn reset_refuses_while_every_key_opens_and_otherwise_sets_files_aside() {
     let machine = Machine::new();
     let key = new_key();
-    let keychain = FakeKeychain::holding(&key);
+    machine.save_key(&key);
     machine.save_sealed(&key, &VALUES);
     let before = machine.files();
 
-    let error = machine.store(&keychain).reset(false).unwrap_err();
+    let error = machine.store().reset().unwrap_err();
     assert!(error.starts_with("There is nothing to reset"), "{error}");
     assert_eq!(machine.files(), before);
-    assert!(keychain.has_item());
 
-    keychain.locked.store(true, Ordering::SeqCst);
-    let error = machine.store(&keychain).reset(false).unwrap_err();
-    assert!(error.contains("--force"), "{error}");
-    assert_eq!(machine.files(), before);
-
-    let report = machine.store(&keychain).reset(true).unwrap();
+    fs::remove_file(machine.place().path).unwrap();
+    let report = machine.store().reset().unwrap();
     let [(from, to)] = report.moved.as_slice() else {
         panic!("{report:?}");
     };
     assert_eq!(from, &machine.data().join("mcp_secrets.json"));
     assert_eq!(Some(&fs::read(to).unwrap()), before.get(from));
     assert_eq!(mode(to), 0o600);
-    assert!(keychain.has_item());
-    machine.store(&keychain).set("github/acme", "new").unwrap();
+    machine.store().set("github/acme", "new").unwrap();
 }
 
 #[test]
@@ -461,7 +317,7 @@ fn reset_moves_the_key_only_when_the_key_itself_is_damaged() {
     }
     machine.damage("mcp/api/oauth");
 
-    let first = store.reset(false).unwrap();
+    let first = store.reset().unwrap();
     assert_eq!(first.moved.len(), 1);
     assert!(shared.path.exists());
 
@@ -470,7 +326,7 @@ fn reset_moves_the_key_only_when_the_key_itself_is_damaged() {
     }
     write_private(&shared.path, b"not a key").unwrap();
     let damaged = SecretStore::open_at(&machine.data(), shared.clone());
-    let second = damaged.reset(false).unwrap();
+    let second = damaged.reset().unwrap();
     assert_eq!(second.moved.len(), 2);
     assert_ne!(first.moved[0].1, second.moved[0].1);
     assert!(first.moved[0].1.exists());
@@ -506,7 +362,8 @@ fn a_linux_key_in_the_data_folder_moves_to_the_config_folder() {
     let place = KeyPlace::shared(None, Some(&machine.root.join("home")), &machine.data());
     let target = place.path.clone();
     let store = SecretStore::open_at(&machine.data(), place);
-    assert_eq!(store.get("github/acme").unwrap().as_deref(), Some("first"));
+    store.settle_key();
     assert!(!legacy.exists());
     assert_eq!(mode(&target), 0o600);
+    assert_eq!(store.get("github/acme").unwrap().as_deref(), Some("first"));
 }

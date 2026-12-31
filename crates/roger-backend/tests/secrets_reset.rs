@@ -87,8 +87,6 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// why: a missing key with saved entries would reach the real Keychain on macOS, so every case
-/// here has a key file.
 #[test]
 fn secrets_reset_only_sets_aside_what_cannot_be_opened() {
     let machine = Machine::new();

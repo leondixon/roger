@@ -4,7 +4,7 @@ Part of [Desktop UI & Shell](../domain.md). Global maps: [domain.md](../../../do
 
 ## Owning Paths
 
-`crates/roger-shell/src/{lib,macos,menu,shortcut,quick_entry,notifications,updater,a11y,clipboard,dialogs,files,hub_token,legacy_keychain,opener,perf,spelling,url_policy,window_state}.rs`, `crates/roger-shell/src/web/`
+`crates/roger-shell/src/{lib,macos,menu,shortcut,quick_entry,notifications,updater,a11y,clipboard,dialogs,files,hub_token,opener,perf,spelling,url_policy,window_state}.rs`, `crates/roger-shell/src/web/`
 
 ## Core Types
 

@@ -5,7 +5,6 @@ use roger_protocol::{
     TransferState, TransferStatus,
 };
 use roger_shell::hub_token::HubTokenStore;
-use roger_shell::legacy_keychain::LegacyHubToken;
 use roger_state::client::hub::SyncApiOutcome;
 use roger_state::clock::now_ms;
 use roger_state::features::settings::hub::{
@@ -82,11 +81,10 @@ fn backoff_delay(base: Duration, max: Duration, consecutive_failures: u32) -> Du
 impl HubManager {
     pub(super) fn new(
         store: Arc<dyn HubTokenStore>,
-        legacy: Option<Arc<dyn LegacyHubToken>>,
         local_client: Option<BackendClient>,
     ) -> Self {
         Self {
-            token: SavedToken::new(store, legacy),
+            token: SavedToken::new(store),
             local_client,
             poll_generation: 0,
             test_generation: 0,
@@ -117,7 +115,7 @@ impl HubManager {
         poll_max_backoff: Duration,
         probe_timeout: Duration,
     ) -> Self {
-        let mut manager = Self::new(store, None, None);
+        let mut manager = Self::new(store, None);
         manager.poll_base_interval = poll_base_interval;
         manager.poll_max_backoff = poll_max_backoff;
         manager.probe_timeout = probe_timeout;
@@ -132,7 +130,7 @@ impl HubManager {
         sync_background_interval: Duration,
         probe_timeout: Duration,
     ) -> Self {
-        let mut manager = Self::new(store, None, local_client);
+        let mut manager = Self::new(store, local_client);
         manager.sync_visible_interval = sync_visible_interval;
         manager.sync_background_interval = sync_background_interval;
         manager.probe_timeout = probe_timeout;
@@ -158,7 +156,6 @@ impl HubManager {
     ) {
         let generation = self.poll_generation;
         if prefs.address.is_some() {
-            self.token.ask_for_import();
             let token = self.token.clone();
             let send_status = Arc::clone(&send);
             runtime.spawn(async move {
@@ -935,10 +932,9 @@ async fn resolve_token(
 mod tests {
     use super::*;
     use roger_shell::hub_token::{hub_token_store, MemoryHubTokenStore};
-    use roger_shell::legacy_keychain::LegacyKeychainError;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::Receiver;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1845,48 +1841,6 @@ mod tests {
             .any(|r| r.starts_with("PUT /api/sync/hub ") && r.contains("good-token")));
     }
 
-    const IMPORT_FAILED: &str = "Roger couldn't move the hub token out of the Keychain";
-
-    #[derive(Default)]
-    struct FakeKeychain {
-        item: Mutex<Option<String>>,
-        read_status: Option<i32>,
-        delete_fails: AtomicBool,
-        reads: AtomicUsize,
-    }
-
-    impl FakeKeychain {
-        fn holding(token: &str) -> Arc<Self> {
-            Arc::new(Self {
-                item: Mutex::new(Some(token.to_string())),
-                ..Self::default()
-            })
-        }
-
-        fn item(&self) -> Option<String> {
-            self.item.lock().unwrap().clone()
-        }
-    }
-
-    impl LegacyHubToken for FakeKeychain {
-        fn read(&self) -> Result<Option<String>, LegacyKeychainError> {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            match self.read_status {
-                Some(status) => Err(LegacyKeychainError(status)),
-                None => Ok(self.item()),
-            }
-        }
-
-        fn delete(&self) -> Result<(), LegacyKeychainError> {
-            if self.delete_fails.load(Ordering::SeqCst) {
-                return Err(LegacyKeychainError(-128));
-            }
-            let mut item = self.item.lock().map_err(|_| LegacyKeychainError(-1))?;
-            *item = None;
-            Ok(())
-        }
-    }
-
     fn token_file(dir: &Path) -> PathBuf {
         dir.join("hub_token")
     }
@@ -1910,16 +1864,8 @@ mod tests {
     }
 
     impl Window {
-        fn open(
-            dir: &Path,
-            keychain: Option<&Arc<FakeKeychain>>,
-            local_client: Option<BackendClient>,
-        ) -> Self {
-            let mut manager = HubManager::new(
-                hub_token_store(Some(dir), false),
-                keychain.map(|keychain| Arc::clone(keychain) as Arc<dyn LegacyHubToken>),
-                local_client,
-            );
+        fn open(dir: &Path, local_client: Option<BackendClient>) -> Self {
+            let mut manager = HubManager::new(hub_token_store(Some(dir), false), local_client);
             manager.sync_visible_interval = Duration::from_millis(30);
             manager.sync_background_interval = Duration::from_millis(30);
             manager.probe_timeout = Duration::from_secs(1);
@@ -2048,13 +1994,13 @@ mod tests {
         let backends = Backends::start();
         let dir = tempfile::tempdir().unwrap();
 
-        let mut window = Window::open(dir.path(), None, backends.client());
+        let mut window = Window::open(dir.path(), backends.client());
         let outcome = window.connect(&backends.rt, &backends.hub, Some("ABCD-EFGH"));
         assert!(matches!(outcome, HubProbeOutcome::Connected(_)), "{outcome:?}");
         assert_saved(dir.path(), "rgd_device-token");
         drop(window);
 
-        let mut restarted = Window::open(dir.path(), None, None);
+        let mut restarted = Window::open(dir.path(), None);
         restarted.start(&backends.rt, &backends.hub, true);
         let health = restarted.wait_for(|event| matches!(event, HubEvent::HealthCheck { .. }));
         assert!(
@@ -2070,105 +2016,25 @@ mod tests {
     }
 
     #[test]
-    fn start_moves_the_old_keychain_item_into_the_file_before_anything_uses_it() {
-        let backends = Backends::start();
-        let dir = tempfile::tempdir().unwrap();
-        let keychain = FakeKeychain::holding("good-token");
-
-        let mut window = Window::open(dir.path(), Some(&keychain), backends.client());
-        window.start(&backends.rt, &backends.hub, true);
-        assert_eq!(window.token_status(), Ok(true));
-        backends.wait_for_push("good-token");
-        assert_saved(dir.path(), "good-token");
-        assert_eq!(keychain.item(), None);
-        assert_eq!(keychain.reads.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn a_refused_import_says_so_and_a_pasted_token_recovers_without_the_keychain() {
-        let backends = Backends::start();
-        let dir = tempfile::tempdir().unwrap();
-        let keychain = Arc::new(FakeKeychain {
-            item: Mutex::new(Some("old-token".to_string())),
-            read_status: Some(-128),
-            ..FakeKeychain::default()
-        });
-
-        let mut window = Window::open(dir.path(), Some(&keychain), backends.client());
-        window.start(&backends.rt, &backends.hub, true);
-        let message = window.token_status().unwrap_err();
-        assert!(message.starts_with(IMPORT_FAILED), "{message}");
-        assert!(message.ends_with("Paste the hub token or pair again."), "{message}");
-        window
-            .manager
-            .on_backend_reconnected(&backends.rt, Arc::clone(&window.send));
-        window.wait_for(|event| {
-            matches!(
-                event,
-                HubEvent::HealthCheck {
-                    outcome: HubProbeOutcome::SecretStoreError(error),
-                    ..
-                } if *error == message
-            )
-        });
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(backends.hub_hits.load(Ordering::SeqCst), 0);
-        assert!(backends.local_requests.lock().unwrap().is_empty());
-        assert_eq!(keychain.reads.load(Ordering::SeqCst), 1);
-        assert!(!token_file(dir.path()).exists());
-
-        let outcome = window.connect(&backends.rt, &backends.hub, Some("good-token"));
-        assert!(matches!(outcome, HubProbeOutcome::Connected(_)), "{outcome:?}");
-        assert_saved(dir.path(), "good-token");
-        backends.wait_for_push("good-token");
-        assert_eq!(keychain.reads.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn an_import_stopped_before_the_delete_finishes_on_the_next_start() {
-        let backends = Backends::start();
-        let dir = tempfile::tempdir().unwrap();
-        let keychain = FakeKeychain::holding("good-token");
-        keychain.delete_fails.store(true, Ordering::SeqCst);
-
-        let mut window = Window::open(dir.path(), Some(&keychain), backends.client());
-        window.start(&backends.rt, &backends.hub, true);
-        assert_eq!(window.token_status(), Ok(true));
-        assert_saved(dir.path(), "good-token");
-        assert_eq!(keychain.item().as_deref(), Some("good-token"));
-        drop(window);
-
-        keychain.delete_fails.store(false, Ordering::SeqCst);
-        let mut restarted = Window::open(dir.path(), Some(&keychain), backends.client());
-        restarted.start(&backends.rt, &backends.hub, true);
-        assert_eq!(restarted.token_status(), Ok(true));
-        assert_eq!(keychain.item(), None);
-        assert_saved(dir.path(), "good-token");
-        assert_eq!(keychain.reads.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn clearing_the_token_removes_the_old_keychain_item_so_a_restart_stays_cleared() {
+    fn clearing_the_token_removes_its_file_so_a_restart_stays_cleared() {
         let backends = Backends::start();
         for effect in [HubEffect::ClearToken, HubEffect::Disconnect] {
             let dir = tempfile::tempdir().unwrap();
-            let keychain = FakeKeychain::holding("old-token");
-            let mut window = Window::open(dir.path(), Some(&keychain), None);
+            let mut window = Window::open(dir.path(), None);
             let outcome = window.connect(&backends.rt, &backends.hub, Some("good-token"));
             assert!(matches!(outcome, HubProbeOutcome::Connected(_)), "{outcome:?}");
 
             window.handle(&backends.rt, effect);
             for _ in 0..200 {
-                if keychain.item().is_none() && !token_file(dir.path()).exists() {
+                if !token_file(dir.path()).exists() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert_eq!(keychain.item(), None);
             assert!(!token_file(dir.path()).exists());
             drop(window);
 
-            let mut restarted = Window::open(dir.path(), Some(&keychain), None);
+            let mut restarted = Window::open(dir.path(), None);
             restarted.start(&backends.rt, &backends.hub, false);
             assert_eq!(restarted.token_status(), Ok(false));
             assert!(!token_file(dir.path()).exists());
@@ -2188,9 +2054,8 @@ mod tests {
             let backends = Backends::start();
             let dir = tempfile::tempdir().unwrap();
             write_token_file(dir.path(), bytes, mode);
-            let keychain = FakeKeychain::holding("old-token");
 
-            let mut window = Window::open(dir.path(), Some(&keychain), backends.client());
+            let mut window = Window::open(dir.path(), backends.client());
             window.start(&backends.rt, &backends.hub, true);
             let message = window.token_status().unwrap_err();
             let path = token_file(dir.path()).display().to_string();
@@ -2209,7 +2074,7 @@ mod tests {
                 matches!(event, HubEvent::TestFinished { outcome, .. } if *outcome == failed)
             });
 
-            let mut remote = Window::open(dir.path(), None, None);
+            let mut remote = Window::open(dir.path(), None);
             remote.start(&backends.rt, &backends.hub, true);
             remote.wait_for(|event| {
                 matches!(event, HubEvent::HealthCheck { outcome, .. } if *outcome == failed)
@@ -2217,7 +2082,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             assert_eq!(backends.hub_hits.load(Ordering::SeqCst), 0);
             assert!(backends.local_requests.lock().unwrap().is_empty());
-            assert_eq!(keychain.item().as_deref(), Some("old-token"));
             drop(remote);
 
             let outcome = window.connect(&backends.rt, &backends.hub, Some("good-token"));

@@ -10,7 +10,6 @@ pub mod dialogs;
 pub mod files;
 pub mod hub_token;
 pub mod input;
-pub mod legacy_keychain;
 pub mod macos;
 pub mod menu;
 pub mod notifications;

@@ -197,6 +197,7 @@ impl AppState {
                     .is_live()
                     .then_some(BackendEffect::Reconnect);
             }
+            ShellAction::Refresh => return self.refresh(),
         }
         None
     }

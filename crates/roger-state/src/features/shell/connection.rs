@@ -1,4 +1,4 @@
-use crate::{AppState, ConnectionStatus};
+use crate::{AppState, BackendEffect, ConnectionStatus};
 
 // why: a socket that comes straight back should not flash a warning.
 const RECONNECT_GRACE_MS: i64 = 1500;
@@ -7,6 +7,7 @@ const RECONNECT_GRACE_MS: i64 = 1500;
 pub(super) struct Load {
     waiting: bool,
     done: bool,
+    refreshing: bool,
     error: Option<String>,
     lost_at: Option<i64>,
 }
@@ -37,10 +38,28 @@ impl AppState {
 
     pub(crate) fn note_loaded(&mut self) {
         self.features.shell.load.done = true;
+        self.features.shell.load.refreshing = false;
         self.features.shell.load.error = None;
     }
 
+    pub fn is_refreshing(&self) -> bool {
+        self.features.shell.load.refreshing
+    }
+
+    pub(crate) fn refresh(&mut self) -> Option<BackendEffect> {
+        if !self.connection.is_live() {
+            return None;
+        }
+        self.features.shell.load.refreshing = true;
+        Some(if self.connection.is_connected() {
+            BackendEffect::RefreshBootstrap
+        } else {
+            BackendEffect::Reconnect
+        })
+    }
+
     pub fn load_failed(&mut self, message: &str) {
+        self.features.shell.load.refreshing = false;
         if self.features.shell.load.done {
             self.set_error_toast_no_autofix(format!("Couldn't reload Roger: {message}"));
         } else {
