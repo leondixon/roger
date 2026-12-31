@@ -30,6 +30,18 @@ impl AppState {
         }
     }
 
+    /// why: the canvas mode is left alone, because the Mac layout follows it and not the tab.
+    pub(crate) fn bring_cards_forward(&mut self) {
+        if self.features.shell.new_thread_open {
+            self.remember_new_thread_draft();
+            self.close_new_thread();
+        }
+        let left = std::mem::replace(&mut self.features.shell.compact_tab, CompactTab::Cards);
+        if left == CompactTab::Linear {
+            self.linear_pane_open = false;
+        }
+    }
+
     pub(super) fn open_new_thread(&mut self) -> Option<BackendEffect> {
         if self.features.shell.new_thread_open {
             return None;

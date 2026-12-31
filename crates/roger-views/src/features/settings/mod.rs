@@ -404,7 +404,24 @@ struct Section {
     blocks: Vec<Element>,
 }
 
+fn mac_only(view: &View<'_>, id: &str, text: &str) -> Element {
+    view.empty_with_icon(id, Some(IconKind::Lock), text, None)
+}
+
 fn build(view: &View<'_>, section: SettingsSection) -> Section {
+    if view.state.is_paired_device() {
+        let text = match section {
+            SettingsSection::McpServers => Some("MCP servers are managed on your Mac."),
+            SettingsSection::Workers => Some("Workers and devices are managed on your Mac."),
+            _ => None,
+        };
+        if let Some(text) = text {
+            return Section {
+                actions: Vec::new(),
+                blocks: vec![mac_only(view, "settings-mac-only", text)],
+            };
+        }
+    }
     match section {
         SettingsSection::General => general::build(view),
         SettingsSection::Shortcuts => shortcuts::build(view),

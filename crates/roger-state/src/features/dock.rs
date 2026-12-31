@@ -554,6 +554,7 @@ impl AppState {
             self.paused_card_task_id = Some(task_id);
             return None;
         }
+        self.bring_cards_forward();
         self.remember_opened_card(&task_id);
         if let Some(index) = self
             .deck_cards()

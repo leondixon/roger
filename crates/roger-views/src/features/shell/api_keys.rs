@@ -40,6 +40,11 @@ pub(super) fn section(ctx: &RenderCtx<'_>) -> Element {
             .child(title)
             .child(note("Save the project first to add keys".to_string()));
     };
+    if ctx.state.is_paired_device() {
+        return section
+            .child(title)
+            .child(note("Keys are managed on your Mac.".to_string()));
+    }
     let list = ctx.state.project_secrets(&project.id);
     let add = form_button(
         ctx,
