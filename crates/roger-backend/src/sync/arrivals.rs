@@ -1,5 +1,5 @@
 use super::catalog::{raise_ticket_counter, Subject};
-use super::requests::remember;
+use super::requests::{holds_changes_for, remember};
 use super::wire::Request;
 use crate::app::ServerState;
 use crate::coordination::orchestrator::types::OrchTaskStatus;
@@ -74,13 +74,7 @@ impl Hooks for Arrivals {
         if change.table != "orch_tasks" {
             return Ok(false);
         }
-        Ok(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sync_requests q WHERE q.task_id=?1
-                AND q.home_machine_id IS NULL AND NOT EXISTS(
-                    SELECT 1 FROM sync_request_results r WHERE r.id=q.id AND r.state<>'gone'))",
-            [&change.id],
-            |r| r.get(0),
-        )?)
+        Ok(holds_changes_for(conn, &change.id)?)
     }
 }
 
@@ -398,6 +392,16 @@ fn artifact_changed(state: &ServerState, id: &str) -> Result<(), String> {
             by_roger: false,
         }));
     Ok(())
+}
+
+pub fn announce_deleted(state: &ServerState, id: &str) {
+    state
+        .events
+        .publish(ServerEvent::OrchestratorEvent(OrchEvent::TaskDeleted {
+            task_id: id.to_string(),
+            title: String::new(),
+            merged: false,
+        }));
 }
 
 pub fn announce_subject(state: &ServerState, subject: Subject, id: &str) -> Result<(), String> {

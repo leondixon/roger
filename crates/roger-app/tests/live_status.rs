@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
-    CanvasMode, FrameOutput, InspectorTab, ResolvedTokens, ShellAction, Size, TextMeasurer,
+    CanvasMode, DockAction, FrameOutput, InspectorTab, ResolvedTokens, ShellAction, Size, TextMeasurer,
     UiAction, ViewMode,
 };
 use roger_kit::Interaction;
@@ -391,4 +391,48 @@ fn a_thread_without_a_repo_never_opens_an_empty_diff() {
         tab: InspectorTab::Diff,
     });
     assert_eq!(state.inspector_tab, InspectorTab::Artifacts);
+}
+
+fn replied(state: &mut AppState, action: DockAction, reply: Value) -> String {
+    let sent = state.apply_action(action.into());
+    let command = sent
+        .into_iter()
+        .chain(state.take_effects())
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command) => Some(command),
+            _ => None,
+        })
+        .unwrap();
+    let reply = command.decode(reply).unwrap();
+    state.apply_response(&command, reply);
+    let toasts = &state.features.shell.toasts;
+    toasts.last().unwrap().message.clone()
+}
+
+#[test]
+fn ending_a_thread_on_a_machine_that_is_away_says_it_waits() {
+    let mut state = live(OrchTask {
+        status: OrchTaskStatus::Paused,
+        ..working()
+    });
+    let waiting = json!({ "id": "t1", "deleted": false, "waiting_for": "Raspberry Pi 5" });
+    assert_eq!(
+        replied(&mut state, DockAction::Remove("t1".into()), waiting),
+        "Raspberry Pi 5 will delete “Count the till” when it can be reached"
+    );
+    assert_eq!(state.tasks.len(), 1);
+
+    let mut state = live(working());
+    let task = OrchTask {
+        current_activity: Some("Waiting for Raspberry Pi 5 to cancel this thread".into()),
+        ..working()
+    };
+    assert_eq!(
+        replied(
+            &mut state,
+            DockAction::Cancel("t1".into()),
+            serde_json::to_value(task).unwrap()
+        ),
+        "“Count the till”: Waiting for Raspberry Pi 5 to cancel this thread"
+    );
 }

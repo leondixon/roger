@@ -1553,7 +1553,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         String::new(),
         "### Orchestrator MCP Tools (`roger-orchestrator`)".to_string(),
         "- Projects: `projects_list`".to_string(),
-        "- Threads: `task_spawn`, `task_spawn_subthreads`, `task_group`, `task_promote_worktree`, `task_list`, `task_get`, `task_send`, `task_diff`, `task_read_file`, `task_stop`, `task_cancel`, `task_block`, `task_unblock`".to_string(),
+        "- Threads: `task_spawn`, `task_spawn_subthreads`, `task_group`, `task_promote_worktree`, `task_list`, `task_get`, `task_send`, `task_diff`, `task_read_file`, `task_stop`, `task_cancel`, `task_delete`, `task_block`, `task_unblock`".to_string(),
         "- Cards & Artifacts: `task_decide`, `task_publish_decision`, `task_publish_artifact`".to_string(),
         "- MCP servers: `mcp_setup_open`".to_string(),
         "- Remote workers: `worker_pair_open`".to_string(),
