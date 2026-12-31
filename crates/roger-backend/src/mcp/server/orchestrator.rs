@@ -749,7 +749,19 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "task_cancel",
-            "Cancel an Orchestrator task and stop any active turn.",
+            "Cancel an Orchestrator task and stop any active turn, on whichever machine it runs.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_delete",
+            "Delete a thread and its sub-threads for good, on whichever machine it runs. This also removes its worktree and branch, including work that was never merged. Use it only when the user asked to delete that thread; use task_cancel to just end one.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3453,6 +3465,17 @@ async fn execute_tool(
             };
             match subthreads::cancel_with_subthreads(state, &task_id).await {
                 Ok(Some(task)) => ToolOutput::ok_json(&task),
+                Ok(None) => ToolOutput::err(format!("Task '{task_id}' not found")),
+                Err(e) => ToolOutput::err(e),
+            }
+        }
+        "task_delete" => {
+            let task_id = match arg_required_str(&args, &["task_id", "id"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            match subthreads::delete_with_subthreads(state, &task_id).await {
+                Ok(Some(deleted)) => ToolOutput::ok_json(&deleted),
                 Ok(None) => ToolOutput::err(format!("Task '{task_id}' not found")),
                 Err(e) => ToolOutput::err(e),
             }

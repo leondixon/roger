@@ -42,6 +42,10 @@ fn affects_provider_limits(patch: &serde_json::Value) -> bool {
     KEYS.iter().any(|key| map.contains_key(*key))
 }
 
+pub(crate) fn waiting_notice(machine: &str, what: &str, title: &str) -> String {
+    format!("{machine} will {what} “{title}” when it can be reached")
+}
+
 impl AppState {
     pub fn apply_response(&mut self, command: &ApiCommand, response: ApiResponse) {
         let key = command.key();
@@ -252,13 +256,17 @@ impl AppState {
                 self.receive_task(reply.task);
                 if !from_dock {
                     self.unacknowledge_task(&task_id);
-                    self.set_info_toast(format!("Cancelled automatic merge for “{title}”"));
+                    self.set_info_toast(match reply.waiting_for {
+                        Some(machine) => waiting_notice(&machine, "cancel the merge for", &title),
+                        None => format!("Cancelled automatic merge for “{title}”"),
+                    });
                 }
             }
             TaskReply::Accept(reply) => {
                 self.acknowledge_task(&reply.task.id);
                 self.receive_task(reply.task);
             }
+            TaskReply::Delete(reply) if reply.waiting_for.is_some() => {}
             TaskReply::Delete(reply) => {
                 self.remove_task(&reply.id);
                 for id in reply.deleted_ids {
