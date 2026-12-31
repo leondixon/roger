@@ -867,6 +867,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "task_read_file",
             "task_stop",
             "task_cancel",
+            "task_delete",
             "task_block",
             "task_unblock",
             "mcp_setup_open",

@@ -12,6 +12,7 @@ use super::runner::{
     require_project_folder, spawn_task_turn,
     spawn_task_turn_with_attachments,
 };
+use super::task_lifecycle::delete_thread;
 use super::settle::{close_task, has_unmerged_changes};
 use super::turbo;
 use super::update_hold::{HELD_MERGE_ERROR, HELD_MERGE_WAIT};
@@ -28,6 +29,7 @@ use crate::state::AppState;
 use crate::models::Attachment;
 use crate::workspace::git_diff;
 use axum::http::StatusCode;
+use roger_protocol::DeleteTaskResponse;
 use std::path::{Path, PathBuf};
 
 pub const MAX_SUBTHREADS: usize = 8;
@@ -1575,6 +1577,33 @@ pub async fn cancel_with_subthreads(
         cancel_task_impl(state, &sub.id).await?;
     }
     Ok(cancelled)
+}
+
+pub async fn delete_with_subthreads(
+    state: &AppState,
+    id: &str,
+) -> Result<Option<DeleteTaskResponse>, String> {
+    let Some(task) = store::get_task(&state.db, id)? else {
+        return Ok(None);
+    };
+    let mut threads = store::list_subthreads(&state.db, id)?;
+    // why: Otherwise the parent would start a turn once its first sub-thread is gone.
+    waits::remove_waits(&state.db, id, None, Finished)?;
+    let parent_id = task.parent_task_id.clone();
+    threads.push(task);
+    let mut reply = DeleteTaskResponse {
+        deleted: true,
+        id: id.to_string(),
+        ..DeleteTaskResponse::default()
+    };
+    for thread in threads {
+        reply.cleaned_worktree = delete_thread(state, &thread).await?;
+        reply.deleted_ids.push(thread.id);
+    }
+    if let Some(parent_id) = parent_id {
+        on_subthread_deleted(state, &parent_id).await?;
+    }
+    Ok(Some(reply))
 }
 
 pub async fn on_subthread_deleted(state: &AppState, parent_id: &str) -> Result<(), String> {
