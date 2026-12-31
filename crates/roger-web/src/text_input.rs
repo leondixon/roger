@@ -9,39 +9,23 @@ pub(crate) type Sink = Rc<dyn Fn(InputEvent)>;
 
 thread_local! {
     static TEXTAREA: RefCell<Option<HtmlTextAreaElement>> = const { RefCell::new(None) };
-    static IN_TAP: Cell<bool> = const { Cell::new(false) };
     static KEYBOARD_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Raise {
+    InTap,
+    OutsideTap,
+    Never,
+}
+
 fn focus(area: &HtmlTextAreaElement) {
-    let opens_keyboard = IN_TAP.get() && !KEYBOARD_OPEN.get();
-    if opens_keyboard {
-        // why: focusing a field that already has focus does not open the keyboard.
-        let _ = area.blur();
-    }
     let options = FocusOptions::new();
     options.set_prevent_scroll(true);
     let _ = area.focus_with_options(&options);
-    if opens_keyboard {
-        KEYBOARD_OPEN.set(true);
-    }
 }
 
-/// why: iOS opens the keyboard only for a focus made while it handles the tap, so the tap draws its frame at once.
-pub(crate) fn during_tap(draw: impl FnOnce() -> bool) {
-    IN_TAP.set(true);
-    let typing = draw();
-    if typing && !KEYBOARD_OPEN.get() {
-        TEXTAREA.with(|slot| {
-            if let Some(area) = slot.borrow().as_ref() {
-                focus(area);
-            }
-        });
-    }
-    IN_TAP.set(false);
-}
-
-pub fn place_text_input(rect: Rect, take_focus: bool) {
+pub(crate) fn place_text_input(rect: Rect, raise: Raise) {
     TEXTAREA.with(|slot| {
         let slot = slot.borrow();
         let Some(area) = slot.as_ref() else {
@@ -52,13 +36,22 @@ pub fn place_text_input(rect: Rect, take_focus: bool) {
         let _ = style.set_property("top", &format!("{}px", rect.y));
         let _ = style.set_property("width", &format!("{}px", rect.width.max(1.0)));
         let _ = style.set_property("height", &format!("{}px", rect.height.max(1.0)));
-        if take_focus {
-            focus(area);
+        match raise {
+            Raise::Never => {}
+            Raise::OutsideTap => focus(area),
+            Raise::InTap => {
+                if !KEYBOARD_OPEN.get() {
+                    // why: focusing a field that already has focus does not open the keyboard.
+                    let _ = area.blur();
+                }
+                focus(area);
+                KEYBOARD_OPEN.set(true);
+            }
         }
     });
 }
 
-pub fn blur_text_input() {
+pub(crate) fn blur_text_input() {
     TEXTAREA.with(|slot| {
         if let Some(area) = slot.borrow().as_ref() {
             let _ = area.blur();

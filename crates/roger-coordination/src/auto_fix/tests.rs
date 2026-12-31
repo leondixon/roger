@@ -898,6 +898,10 @@ fn crates_linked_into_the_backend() -> Vec<String> {
             .unwrap();
         for line in package.lines() {
             let name = line.trim().trim_matches(|c| c == '"' || c == ',');
+            // why: these only draw the phone's screen, so a fix there cannot be what a broken thread waits for.
+            if matches!(name, "roger-phone" | "roger-core") {
+                continue;
+            }
             if name.starts_with("roger-") && !linked.iter().any(|known| known == name) {
                 linked.push(name.to_string());
             }

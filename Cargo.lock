@@ -805,6 +805,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1040,6 +1049,18 @@ name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+
+[[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "endi"
@@ -1451,8 +1472,6 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbb143cf96099802033e0d4f4963b19fd2e0b728bcf076cd9cf7f6634f092994"
 dependencies = [
- "futures-channel",
- "futures-core",
  "js-sys",
  "wasm-bindgen",
 ]
@@ -3012,6 +3031,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3445,9 +3476,11 @@ dependencies = [
  "ring",
  "roger-backend-models",
  "roger-coordination",
+ "roger-core",
  "roger-db",
  "roger-integrations",
  "roger-mcp",
+ "roger-phone",
  "roger-protocol",
  "roger-runtime",
  "roger-sync",
@@ -3580,8 +3613,6 @@ dependencies = [
  "roger-text",
  "serde",
  "unicode-segmentation",
- "vt100",
- "web-time",
 ]
 
 [[package]]
@@ -3614,6 +3645,28 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "roger-phone"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "futures-util",
+ "miniz_oxide 0.8.9",
+ "postcard",
+ "roger-core",
+ "roger-kit",
+ "roger-protocol",
+ "roger-state",
+ "roger-text",
+ "roger-tokens",
+ "roger-views",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -3686,8 +3739,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "futures-util",
- "gloo-timers",
- "js-sys",
  "parking_lot",
  "reqwest",
  "roger-core",
@@ -3703,10 +3754,6 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "url",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
 ]
 
 [[package]]
@@ -3784,21 +3831,15 @@ name = "roger-web"
 version = "0.1.0-alpha.1"
 dependencies = [
  "console_error_panic_hook",
- "futures-util",
+ "gloo-timers",
  "js-sys",
  "roger-core",
  "roger-gpu",
- "roger-kit",
- "roger-protocol",
- "roger-state",
+ "roger-phone",
  "roger-text",
- "roger-tokens",
- "roger-views",
- "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "web-time",
 ]
 
 [[package]]
@@ -4976,17 +5017,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "vt100"
-version = "0.16.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "054ff75fb8fa83e609e685106df4faeffdf3a735d3c74ebce97ec557d5d36fd9"
-dependencies = [
- "itoa",
- "unicode-width",
- "vte",
-]
 
 [[package]]
 name = "vte"

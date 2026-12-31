@@ -8,10 +8,6 @@ use roger_state::features::settings::hub::ACTION_PAIR_PHONE;
 const PAIR: &str = "hub-pair-phone";
 
 pub(super) fn section(view: &View<'_>) -> Vec<Element> {
-    // why: a paired phone may not pair others.
-    if cfg!(target_arch = "wasm32") {
-        return Vec::new();
-    }
     let state = view.state;
     let waiting = state.is_loading(HubCommand::OpenPhoneApp {});
     let button = if waiting || !state.can_pair_phone() {

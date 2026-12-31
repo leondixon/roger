@@ -15,7 +15,7 @@ use alacritty_terminal::vte::ansi::{Color as Ansi, CursorShape, NamedColor, Proc
 use roger_core::{Color, Modifiers, Point, Size, ThemeMode};
 use roger_layout::Element;
 use std::sync::{Arc, Mutex, PoisonError};
-use web_time::Instant;
+use std::time::Instant;
 
 const SPACERS: Flags = Flags::WIDE_CHAR_SPACER.union(Flags::LEADING_WIDE_CHAR_SPACER);
 

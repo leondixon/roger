@@ -22,7 +22,6 @@ pub mod side_chat;
 pub mod stick_to_bottom;
 mod threads;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use client::{default_runtime_manifest_path, discover_runtime_manifest, probe_hub};
 pub use client::{
     ClientAccess,

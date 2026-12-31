@@ -577,10 +577,6 @@ fn block_element(code: u32, cell: Rect, color: Color, out: &mut Vec<PaintCommand
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    target_arch = "wasm32",
-    expect(dead_code, reason = "the vt100 backend only draws block cursors")
-)]
 pub(super) enum CursorShape {
     Block,
     Underline,

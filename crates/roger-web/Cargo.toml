@@ -13,14 +13,8 @@ roger-core.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 roger-gpu.workspace = true
 roger-text.workspace = true
-roger-protocol.workspace = true
-roger-tokens.workspace = true
-roger-kit.workspace = true
-roger-state.workspace = true
-roger-views.workspace = true
-futures-util.workspace = true
-web-time.workspace = true
-tokio = { version = "1", default-features = false, features = ["sync"] }
+roger-phone.workspace = true
+gloo-timers.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
@@ -30,7 +24,9 @@ web-sys = { workspace = true, features = [
     "CssStyleDeclaration", "DomRect", "EventTarget", "Event", "PointerEvent", "MouseEvent",
     "WheelEvent", "KeyboardEvent", "InputEvent", "CompositionEvent", "VisualViewport",
     "Performance", "console", "AddEventListenerOptions", "Location", "Navigator", "Clipboard",
-    "HtmlIFrameElement", "Node", "DomTokenList", "FocusOptions",
+    "HtmlIFrameElement", "Node", "WebSocket", "MessageEvent", "CloseEvent",
+    "BinaryType", "HtmlButtonElement", "Response", "ServiceWorkerContainer",
+    "FocusOptions", "ServiceWorkerRegistration", "ServiceWorker", "VisibilityState", "PageTransitionEvent",
 ] }
 
 [lints]

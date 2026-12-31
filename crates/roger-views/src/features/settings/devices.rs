@@ -11,10 +11,6 @@ use roger_state::features::settings::hub::{
 const PAIR: &str = "hub-pair-mac";
 
 pub(super) fn section(view: &View<'_>) -> Vec<Element> {
-    // why: a paired phone may not manage devices.
-    if cfg!(target_arch = "wasm32") {
-        return Vec::new();
-    }
     let state = view.state;
     if !state.can_pair_phone() && state.devices.is_empty() {
         return Vec::new();

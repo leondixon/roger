@@ -202,7 +202,7 @@ pub enum WebEventKind {
     Left(PageExit),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageExit {
     Next,
     Previous,

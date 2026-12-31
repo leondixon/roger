@@ -1,56 +1,49 @@
 mod gesture;
+mod input;
 mod source;
 
 pub use gesture::{TouchGestures, LONG_PRESS_MS, PAN_THRESHOLD_PX};
-pub use source::{FrameSource, TestFrame};
+pub use input::{
+    is_openable, is_urgent, retry_delay_ms, tapped_point, FieldFocus, FocusChange, InputBatch,
+    FOCUS_GRACE_MS,
+};
+pub use source::{FrameSource, Redraw, TestFrame};
 
 #[cfg(target_arch = "wasm32")]
-mod app;
+mod handoff;
 #[cfg(target_arch = "wasm32")]
 mod host;
 #[cfg(target_arch = "wasm32")]
-mod link;
+mod notices;
 #[cfg(target_arch = "wasm32")]
 mod surfaces;
 #[cfg(target_arch = "wasm32")]
 mod text_input;
+#[cfg(target_arch = "wasm32")]
+mod view;
 
 #[cfg(target_arch = "wasm32")]
-pub use app::RogerFrame;
-#[cfg(target_arch = "wasm32")]
-pub use host::{request_redraw, run};
-#[cfg(target_arch = "wasm32")]
-pub use text_input::{blur_text_input, place_text_input};
+pub use host::run;
 
 #[cfg(target_arch = "wasm32")]
-fn page_mode() -> (String, String) {
-    let location = web_sys::window().map(|w| w.location());
-    let search = location
-        .as_ref()
-        .and_then(|l| l.search().ok())
-        .unwrap_or_default();
-    let origin = location
-        .as_ref()
-        .and_then(|l| l.origin().ok())
-        .unwrap_or_default();
-    (search, origin)
+fn has_flag(search: &str, name: &str) -> bool {
+    search
+        .trim_start_matches('?')
+        .split('&')
+        .any(|pair| pair.split('=').next() == Some(name))
 }
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
-    let (search, origin) = page_mode();
-    let source: Box<dyn FrameSource> = if search.contains("test-frame") {
+    let search = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .unwrap_or_default();
+    let source: Box<dyn FrameSource> = if has_flag(&search, "test-frame") {
         Box::new(TestFrame::default())
-    } else if search.contains("demo") {
-        Box::new(RogerFrame::demo(host::bundled_fonts()))
     } else {
-        Box::new(RogerFrame::live(
-            &origin,
-            host::bundled_fonts(),
-            std::sync::Arc::new(request_redraw),
-        ))
+        Box::new(view::LiveView::new(has_flag(&search, "demo")))
     };
     wasm_bindgen_futures::spawn_local(async move {
         if let Err(err) = run(source).await {

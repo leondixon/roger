@@ -4,6 +4,7 @@
   "type": "module",
   "devDependencies": {
     "playwright": "1.42.1",
-    "pngjs": "7.0.0"
+    "pngjs": "7.0.0",
+    "ws": "8.18.0"
   }
 }

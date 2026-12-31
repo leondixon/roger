@@ -28,11 +28,7 @@ impl ApiError {
 
     pub(super) fn transport(request: &str, error: &reqwest::Error) -> Self {
         tracing::warn!(%request, detail = %chain(error), "could not talk to the backend");
-        #[cfg(not(target_arch = "wasm32"))]
-        let unreachable = error.is_connect();
-        #[cfg(target_arch = "wasm32")]
-        let unreachable = !error.is_timeout();
-        Self::local(if unreachable {
+        Self::local(if error.is_connect() {
             UNREACHABLE
         } else if error.is_timeout() {
             TIMED_OUT

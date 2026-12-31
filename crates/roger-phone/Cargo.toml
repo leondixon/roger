@@ -1,0 +1,30 @@
+[package]
+name = "roger-phone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+roger-core.workspace = true
+roger-text.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+miniz_oxide = { version = "0.8", features = ["with-alloc"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+roger-protocol.workspace = true
+roger-tokens.workspace = true
+roger-kit.workspace = true
+roger-state.workspace = true
+roger-views.workspace = true
+futures-util.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
