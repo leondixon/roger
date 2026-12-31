@@ -107,6 +107,15 @@ impl RogerFrame {
         }
     }
 
+    fn run_queued(&mut self, frame: &FrameOutput) -> bool {
+        let effects = self.state.take_effects();
+        let any = !effects.is_empty();
+        for effect in effects {
+            self.run_effect(effect, frame);
+        }
+        any
+    }
+
     fn run_effect(&mut self, effect: BackendEffect, frame: &FrameOutput) {
         match effect {
             BackendEffect::Ui(command) => self.ui.command(command, frame),
@@ -164,12 +173,13 @@ impl FrameSource for RogerFrame {
         }
         let mut frame = self.render_once();
         for _ in 0..MAX_SETTLE_PASSES {
+            let queued = self.run_queued(&frame);
             let mut actions = self.ui.take_actions();
             if actions.is_empty() {
                 let focused = self.ui.focus.focused_test_id.as_deref();
                 actions = self.state.terminal_sync(&frame, focused, &self.fonts);
             }
-            if actions.is_empty() {
+            if actions.is_empty() && !queued {
                 break;
             }
             self.apply(actions, &frame);
