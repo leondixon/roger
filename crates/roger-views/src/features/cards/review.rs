@@ -4,6 +4,7 @@ mod run;
 
 use super::controls::{thread_controls, Notice};
 use super::live::status_line;
+use super::progress::progress;
 use super::steps::steps;
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
 use super::head::compact_head;
@@ -204,6 +205,7 @@ pub fn build_review_card(
             Notice::Resumed => true,
             _ => false,
         }))
+        .children(progress(ctx, task))
         .child(steps(ctx, task));
     body = body.children(card.suggestions());
     body = body.children(card.warning());

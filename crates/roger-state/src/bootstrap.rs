@@ -274,7 +274,9 @@ impl AppState {
             .insert(detail.task.id.clone(), detail.messages);
         self.model_changes
             .insert(detail.task.id.clone(), detail.model_changes);
+        let task_id = detail.task.id.clone();
         self.receive_task(detail.task);
+        self.reveal_pending_step(&task_id);
         for decision in detail.decisions {
             self.receive_decision(decision);
         }

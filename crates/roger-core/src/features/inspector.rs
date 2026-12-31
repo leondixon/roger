@@ -35,6 +35,11 @@ pub enum InspectorAction {
     RetryPush(String),
     ToggleSteps(String),
     OpenSteps(String),
+    OpenStep {
+        task_id: String,
+        message_id: Option<String>,
+    },
+    ToggleStepList(String),
     EditQueued {
         task_id: String,
         message_id: String,

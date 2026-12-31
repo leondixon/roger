@@ -12,10 +12,10 @@ use roger_protocol::{
     LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState, LoadCaps, LoadStage,
     OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion, OrchStandaloneChat,
     OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchSuggestedAction, OrchTask,
-    OrchTaskBlocker, OrchTaskStatus, OrchThreadProposal, OriginSync, PermissionOption,
+    OrchTaskBlocker, OrchTaskMessage, OrchTaskStatus, OrchTaskStep, OrchThreadProposal, OriginSync, PermissionOption,
     PermissionRequestEvent, Project, ProjectOriginStatus, ProjectRepoIndex, RepoDomainNode,
     RoutingSlot, SlackConversationKind, SlackMessage, SlackStatus, SlackThread,
-    SlackThreadMessage, ThreadCatchUp, ThreadProposalKind, ThreadProposalStatus, WorkerLoad,
+    SlackThreadMessage, StepState, ThreadCatchUp, ThreadProposalKind, ThreadProposalStatus, WorkerLoad,
     WorkerNodeStatus, WorkerNodeView, WorkerTelemetry,
 };
 use serde_json::json;
@@ -442,6 +442,7 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-25T13:20:00Z".to_string(),
             updated_at: "2026-12-25T14:18:00Z".to_string(),
+            steps: demo_watermelon_steps(),
 ..Default::default()
 },
         OrchTask {
@@ -855,6 +856,7 @@ pub fn build_demo_state() -> AppState {
         tasks,
         decisions: vec![decision_fruit_4, decision_plan_fruit_5],
         artifacts,
+        task_messages: demo_task_messages(),
         selected_task_id: Some("otask_fruit_5".to_string()),
         selected_deck_index: 1,
         selected_options,
@@ -902,6 +904,74 @@ pub fn build_demo_state() -> AppState {
         this_machine: HubInfo::default(),
         ..AppState::default()
     }
+}
+
+fn demo_watermelon_steps() -> Vec<OrchTaskStep> {
+    let steps = [
+        ("read", "Read how the catalogue is laid out", StepState::Completed, "omsg_fruit_3_read"),
+        ("entry", "Add the watermelon catalogue entry", StepState::Completed, "omsg_fruit_3_entry"),
+        ("palette", "Pick colours that match the other fruit", StepState::Completed, "omsg_fruit_3_palette"),
+        ("sprite", "Draw the 16x16 watermelon sprite", StepState::InProgress, "omsg_fruit_3_sprite"),
+        ("basket", "Show the watermelon in the basket and cart", StepState::Pending, "omsg_fruit_3_sprite"),
+        ("tests", "Add tests for the new catalogue entry", StepState::Pending, "omsg_fruit_3_sprite"),
+        ("check", "Run the full suite and check the screenshots", StepState::Pending, "omsg_fruit_3_sprite"),
+    ];
+    steps
+        .into_iter()
+        .map(|(id, label, state, anchor)| OrchTaskStep {
+            id: id.to_string(),
+            label: label.to_string(),
+            state,
+            anchor_message_id: Some(anchor.to_string()),
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn demo_task_messages() -> HashMap<String, Vec<OrchTaskMessage>> {
+    let message = |id: &str, role: &str, at: &str, content: &str| OrchTaskMessage {
+        id: id.to_string(),
+        task_id: "otask_fruit_3".to_string(),
+        role: role.to_string(),
+        content: content.to_string(),
+        created_at: at.to_string(),
+        ..Default::default()
+    };
+    HashMap::from([(
+        "otask_fruit_3".to_string(),
+        vec![
+            message(
+                "omsg_fruit_3_goal",
+                "user",
+                "2026-12-25T13:20:00Z",
+                "Add watermelon to the catalogue with its own 16x16 sprite.",
+            ),
+            message(
+                "omsg_fruit_3_read",
+                "assistant",
+                "2026-12-25T13:30:00Z",
+                "The catalogue is one list in `src/catalogue.js` and each fruit points at a sprite.",
+            ),
+            message(
+                "omsg_fruit_3_entry",
+                "assistant",
+                "2026-12-25T13:45:00Z",
+                "Added the watermelon entry with a price and a sprite reference.",
+            ),
+            message(
+                "omsg_fruit_3_palette",
+                "assistant",
+                "2026-12-25T14:00:00Z",
+                "Using the same five-colour palette as the other fruit.",
+            ),
+            message(
+                "omsg_fruit_3_sprite",
+                "assistant",
+                "2026-12-25T14:15:00Z",
+                "The catalogue entry is in. Drawing the sprite next.",
+            ),
+        ],
+    )])
 }
 
 fn demo_standalone_chats() -> Vec<OrchStandaloneChat> {

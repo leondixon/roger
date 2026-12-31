@@ -22,6 +22,7 @@ mod plan_editor;
 mod plan_replies;
 mod plan_side_chats;
 mod plan_steps;
+mod progress;
 mod reply;
 mod results;
 mod routing;

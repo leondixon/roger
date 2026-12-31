@@ -4,6 +4,7 @@ use super::{model_flag, tool_buttons, tool_note};
 use super::shell::{
     body, checkout_progress_section, footer, head, heading, markdown, CardButton,
 };
+use super::progress::progress;
 use super::steps::steps;
 use crate::features::status_chips::{relations_strip, status_chip};
 use crate::features::widgets::{banner, small_button};
@@ -205,6 +206,7 @@ pub fn build_failed_card(
 
     content = content
         .children(thread_controls(ctx, task, |_| true))
+        .children(progress(ctx, task))
         .child(steps(ctx, task));
 
     let retrying = ctx.state.is_loading(TaskCommand::Resume {

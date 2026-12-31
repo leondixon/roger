@@ -1,6 +1,7 @@
 use super::controls::{open_work_button, thread_controls};
 use super::live::parent_line;
 use super::shell::{body, footer, head_with_controls, heading, markdown, prose, row, CardButton};
+use super::progress::progress;
 use super::steps::steps;
 use crate::features::composer::hover_preview;
 use crate::features::status_chips::relations_strip;
@@ -152,6 +153,7 @@ pub fn build_blocked_card(
 
     content = content
         .children(thread_controls(ctx, task, |_| true))
+        .children(progress(ctx, task))
         .child(steps(ctx, task));
 
     let starting = ctx.state.is_loading(TaskCommand::Unblock {

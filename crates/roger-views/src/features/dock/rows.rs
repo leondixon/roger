@@ -1063,6 +1063,21 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         .with_radius(tokens.radius_sm)
         .child(indicator_slot)
         .child(text);
+    if let Some(count) = progress_count(line.task) {
+        main = main.child(
+            Element::row(Role::Region)
+                .with_test_id(format!("task-progress-{}", line.task.id))
+                .with_label(format!("{count} steps done"))
+                .with_style(LayoutStyle::row().h(16.0).align(Align::Center).shrink(0.0))
+                .child(text_line(
+                    count,
+                    9.5,
+                    FontWeight::Medium,
+                    1.25,
+                    tokens.text_muted,
+                )),
+        );
+    }
     if let Some((bot_name, accent)) = line.crew_tag {
         let tag = Element::row(Role::Badge)
             .with_style(
@@ -1116,6 +1131,14 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         main = main.child(age_wrap);
     }
     main
+}
+
+fn progress_count(task: &OrchTask) -> Option<String> {
+    if !task.status.is_live() || task.steps.is_empty() {
+        return None;
+    }
+    let done = task.steps.iter().filter(|s| s.state.is_done()).count();
+    Some(format!("{done}/{}", task.steps.len()))
 }
 
 fn is_selected(ctx: &RenderCtx<'_>, dock: &Dock<'_, '_>, task_id: &str) -> bool {
