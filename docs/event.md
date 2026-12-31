@@ -62,6 +62,7 @@ Defined in `crates/roger-coordination/src/orchestrator/types.rs` and `crates/rog
 | `task_created` | P | `spawn`, `subthreads`, `work_types`, `node_routing`, `ticket_manager`, `auto_fix`, MCP | `orch_events` | `{ task: OrchTask }` |
 | `task_updated` | P | `runner`, `task_lifecycle`, `settle`, `merging`, `decisions`, `blockers`, `linear_blockers`, `loop_runner`, `nodes`, `sync/arrivals`, MCP | `subthreads::on_event` | `{ task: OrchTask }` |
 | `task_progress` | E | `runner.rs` (250ms throttle; instant on tool call) | UI WS (coalesced by `roger-app`) | `{ task_id, activity, tool_call?, delta_preview? }` |
+| `task_steps` | E | `runner.rs` (on each worker `plan` / TodoWrite update, merged by `steps.rs`) | UI WS; state saved in `orch_tasks.steps_json` | `{ task_id, steps: OrchTaskStep[] }` |
 | `task_turn_finished` | P, W | `settle.rs`, `sync/arrivals.rs` | `wakeups.rs` | `{ task_id, title, summary, assistant_message }` |
 | `task_completed` | P, W | `mcp/server/orchestrator.rs`, `settle.rs` | `plan_explainer`, `wakeups.rs` | `{ task_id, title, summary, artifacts[] }` |
 | `task_failed` | P, W | `runner.rs` (`TaskRunGuard` / stream error) | `wakeups.rs` | `{ task_id, title, error }` |

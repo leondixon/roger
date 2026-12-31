@@ -3125,7 +3125,14 @@ async fn run_remote_turn(
                         Some(AcpStreamEvent::Error(e)) => {
                             last_error = Some(e);
                         }
-                        Some(AcpStreamEvent::Plan(_)) | Some(AcpStreamEvent::Usage(_)) => {}
+                        Some(AcpStreamEvent::Plan(entries)) => {
+                            fwd_state.send_ws_frame(WorkerToHubFrame::TaskPlan {
+                                task_id: fwd_task_id.clone(),
+                                run_id: fwd_run_id.clone(),
+                                entries,
+                            });
+                        }
+                        Some(AcpStreamEvent::Usage(_)) => {}
                         None => break,
                     }
                 }

@@ -6,12 +6,19 @@ use roger_protocol::{
     TaskRunTargetsResponse, TaskTestRun, ToolCallRecord, UpdateQueuedMessageBody,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const QUEUED_EDIT_FIELD: &str = "queued-edit";
 
 pub fn queued_edit_draft(message_id: &str) -> String {
     format!("queued-edit:{message_id}")
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepFocus {
+    pub task_id: String,
+    pub message_id: String,
+    pub scroll_pending: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -37,6 +44,8 @@ pub struct InspectorState {
     pub drafts: HashMap<String, String>,
     pub loop_output_open: bool,
     pub steps_open: Option<String>,
+    pub step_lists_expanded: HashSet<String>,
+    pub step_focus: Option<StepFocus>,
     pub queued_edit: Option<String>,
 }
 
@@ -138,6 +147,7 @@ impl AppState {
             InspectorAction::ToggleSteps(task_id) => {
                 if self.steps_shown(&task_id) {
                     self.features.inspector.steps_open = None;
+                    self.features.inspector.step_focus = None;
                     return None;
                 }
                 self.open_steps(task_id)
@@ -147,6 +157,17 @@ impl AppState {
                     return None;
                 }
                 self.open_steps(task_id)
+            }
+            InspectorAction::OpenStep {
+                task_id,
+                message_id,
+            } => self.open_step(task_id, message_id),
+            InspectorAction::ToggleStepList(task_id) => {
+                let expanded = &mut self.features.inspector.step_lists_expanded;
+                if !expanded.remove(&task_id) {
+                    expanded.insert(task_id);
+                }
+                None
             }
             InspectorAction::EditQueued {
                 task_id,
@@ -301,6 +322,54 @@ impl AppState {
         self.request(TaskCommand::Detail { task_id })
     }
 
+    pub fn step_list_expanded(&self, task_id: &str) -> bool {
+        self.features
+            .inspector
+            .step_lists_expanded
+            .contains(task_id)
+    }
+
+    pub fn focused_step_message(&self, task_id: &str) -> Option<&str> {
+        self.features
+            .inspector
+            .step_focus
+            .as_ref()
+            .filter(|focus| focus.task_id == task_id)
+            .map(|focus| focus.message_id.as_str())
+    }
+
+    fn open_step(&mut self, task_id: String, message_id: Option<String>) -> Option<BackendEffect> {
+        let loaded = self.task_messages.contains_key(&task_id);
+        self.features.inspector.step_focus = message_id.clone().map(|message_id| StepFocus {
+            task_id: task_id.clone(),
+            message_id,
+            scroll_pending: !loaded,
+        });
+        if let Some(message_id) = message_id.filter(|_| loaded) {
+            self.pending_effects
+                .push(BackendEffect::Ui(roger_core::UiCommand::ScrollIntoView {
+                    id: format!("card-message-{message_id}"),
+                }));
+        }
+        if self.steps_shown(&task_id) {
+            return None;
+        }
+        self.open_steps(task_id)
+    }
+
+    pub(crate) fn reveal_pending_step(&mut self, task_id: &str) {
+        let Some(focus) = self.features.inspector.step_focus.as_mut() else {
+            return;
+        };
+        if focus.task_id != task_id || !focus.scroll_pending {
+            return;
+        }
+        focus.scroll_pending = false;
+        let id = format!("card-message-{}", focus.message_id);
+        self.pending_effects
+            .push(BackendEffect::Ui(roger_core::UiCommand::ScrollIntoView { id }));
+    }
+
     pub(crate) fn close_left_steps(&mut self) {
         let Some(open) = self.features.inspector.steps_open.clone() else {
             return;
@@ -310,6 +379,7 @@ impl AppState {
             .is_some_and(|card| card.task_ids().any(|id| id == open));
         if !still_viewed {
             self.features.inspector.steps_open = None;
+            self.features.inspector.step_focus = None;
         }
     }
 

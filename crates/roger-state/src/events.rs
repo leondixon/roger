@@ -598,6 +598,9 @@ impl AppState {
             OrchEvent::ModelChanged { task_id, change } => {
                 self.record_model_change(task_id, change);
             }
+            OrchEvent::TaskSteps { task_id, steps } => {
+                self.edit_task(&task_id, |task| task.steps = steps);
+            }
             OrchEvent::Unknown => {
                 tracing::warn!("ignoring an unknown orchestrator event from the backend");
             }

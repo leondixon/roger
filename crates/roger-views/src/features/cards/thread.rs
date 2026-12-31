@@ -6,6 +6,7 @@ use super::model_flag;
 use super::shell::{
     body, checkout_progress_section, footer, head, heading, markdown, prose, CardButton,
 };
+use super::progress::progress;
 use super::steps::steps;
 use crate::features::composer::{composer, Composer, Stop};
 use crate::features::inspector::followup::queued_tray;
@@ -139,7 +140,8 @@ pub fn build_thread_card(
 
     content = content
         .children(status_line(ctx, task))
-        .children(parent_line(ctx, task));
+        .children(parent_line(ctx, task))
+        .children(progress(ctx, task));
 
     if let Some(note) = ctx.state.kept_worktree_note(task) {
         content = content.child(

@@ -1,6 +1,6 @@
 use roger_mcp::registry::McpServerConfig;
 use roger_backend_models::models::{
-    AgentConfig, AppSettings, GitDiffResponse, PermissionRequestEvent, ToolCallRecord,
+    AgentConfig, AppSettings, GitDiffResponse, PermissionRequestEvent, PlanEntry, ToolCallRecord,
 };
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
@@ -623,6 +623,13 @@ pub enum WorkerToHubFrame {
         #[serde(default)]
         files_changed: bool,
     },
+    #[serde(rename = "task:plan")]
+    TaskPlan {
+        task_id: String,
+        run_id: String,
+        #[serde(default)]
+        entries: Vec<PlanEntry>,
+    },
     #[serde(rename = "task:permission_requested")]
     TaskPermissionRequested {
         task_id: String,
@@ -771,6 +778,16 @@ impl std::fmt::Debug for WorkerToHubFrame {
                 .field("thought", thought)
                 .field("tool_call", tool_call)
                 .field("files_changed", files_changed)
+                .finish(),
+            Self::TaskPlan {
+                task_id,
+                run_id,
+                entries,
+            } => f
+                .debug_struct("TaskPlan")
+                .field("task_id", task_id)
+                .field("run_id", run_id)
+                .field("entries", entries)
                 .finish(),
             Self::TaskPermissionRequested {
                 task_id,

@@ -4,7 +4,9 @@ use roger_core::{
     Border, Color, CursorKind, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
     InspectorAction, MdEvent, Role, TextAlign, TextStyle,
 };
-use roger_kit::{label, rich::MarkdownView, virtual_list, wrapping_row, ButtonVariant, Tone};
+use roger_kit::{
+    label, rich::MarkdownView, virtual_list_around, wrapping_row, ButtonVariant, Tone,
+};
 use roger_layout::{Align, Dim, Element, LayoutStyle};
 use roger_protocol::{ModelChange, OrchTask, OrchTaskMessage, TaskCommand, ToolCallRecord};
 use roger_state::logic::integrations::models::format_task_model_label;
@@ -96,7 +98,20 @@ fn toggle(ctx: &RenderCtx<'_>, task: &OrchTask, open: bool) -> Element {
 fn log(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let rows = rows(ctx, task);
     let id = format!("card-steps-{}", task.id);
-    let mut list = virtual_list(ctx.ui, &id, rows.len(), 36.0, ctx.tokens, |index| {
+    let at_top = ctx
+        .ui
+        .scroll
+        .get(&id)
+        .is_none_or(|scroll| scroll.offset().y <= 0.5);
+    let focus_row = ctx
+        .state
+        .focused_step_message(&task.id)
+        .filter(|_| at_top)
+        .and_then(|focus| {
+            rows.iter()
+                .position(|row| matches!(row, Row::Message(m) if m.id == focus))
+        });
+    let mut list = virtual_list_around(ctx.ui, &id, rows.len(), 36.0, focus_row, ctx.tokens, |index| {
         let top = if index == 0 { 0.0 } else { 10.0 };
         Element::column(Role::ListItem)
             .with_style(
@@ -310,6 +325,7 @@ fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) 
             label(model, tokens.size_2xs, FontWeight::Regular, tokens.text_muted)
                 .with_test_id(format!("card-message-model-{}", message.id))
         }));
+    let focused = ctx.state.focused_step_message(&task.id) == Some(message.id.as_str());
     let mut column = Element::column(Role::ListItem)
         .with_test_id(format!("card-message-{}", message.id))
         .with_label(if worker { "Thread worker" } else { "Prompt" })
@@ -320,12 +336,22 @@ fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) 
                 .padding(Edges::xy(14.0, 12.0)),
         )
         .with_radius(tokens.radius_md)
-        .with_background(if worker {
+        .with_selected(focused)
+        .with_background(if focused {
+            tokens.accent_soft
+        } else if worker {
             tokens.bg_elevated
         } else {
             tokens.bg_surface
         })
-        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_border(Border::new(
+            1.0,
+            if focused {
+                tokens.accent_border
+            } else {
+                tokens.border_subtle
+            },
+        ))
         .child(heading)
         .children(message.tool_calls.iter().map(|c| tool_row(ctx, c)));
     if !message.attachments.is_empty() {
