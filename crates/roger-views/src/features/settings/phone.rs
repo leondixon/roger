@@ -9,7 +9,7 @@ const PAIR: &str = "hub-pair-phone";
 
 pub(super) fn section(view: &View<'_>) -> Vec<Element> {
     // why: a paired phone may not pair others.
-    if cfg!(target_arch = "wasm32") {
+    if view.state.on_phone {
         return Vec::new();
     }
     let state = view.state;
