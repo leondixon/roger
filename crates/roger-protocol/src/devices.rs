@@ -100,3 +100,46 @@ pub fn looks_like_pairing_code(raw: &str) -> bool {
     let kept: Vec<char> = raw.trim().chars().filter(|c| *c != '-' && *c != ' ').collect();
     kept.len() == 8 && kept.iter().all(|c| c.is_ascii_alphanumeric())
 }
+
+fn under(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+pub fn device_route_allowed(method: &str, path: &str) -> bool {
+    if under(path, "/mcp")
+        || under(path, "/api/mcp")
+        || under(path, "/api/vault")
+        || under(path, "/api/workers")
+        || under(path, "/api/sync")
+        || under(path, "/api/dev")
+    {
+        return false;
+    }
+    if under(path, "/api/devices") {
+        return method == "GET" && path == "/api/devices/me";
+    }
+    if under(path, "/api/hub/devices") {
+        return false;
+    }
+    if under(path, "/api/hub") {
+        return method == "GET";
+    }
+    if let Some(rest) = path.strip_prefix("/api/projects/") {
+        let mut segs = rest.split('/');
+        if segs.nth(1) == Some("secrets") {
+            return false;
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/api/terminal-cards/") {
+        if rest.ends_with("/handover-env") {
+            return false;
+        }
+    }
+    !matches!(
+        path,
+        "/api/integrations/test" | "/api/integrations/browser/install"
+    )
+}

@@ -37,6 +37,11 @@ impl ApiRequest {
     pub fn key(&self) -> String {
         format!("{} {}", self.method.as_str(), self.path)
     }
+
+    pub fn allowed_for_device(&self) -> bool {
+        let path = self.path.split('?').next().unwrap_or_default();
+        crate::device_route_allowed(self.method.as_str(), path)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]

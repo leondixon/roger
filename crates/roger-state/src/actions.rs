@@ -137,6 +137,9 @@ impl AppState {
             },
             UiAction::SelectTask(task_id) => {
                 self.restore_dismissed_task(&task_id);
+                if self.task_by_id(&task_id).is_some() {
+                    self.bring_cards_forward();
+                }
                 self.selected_task_id = Some(task_id.clone());
                 let cards = self.deck_cards();
                 if let Some(idx) = cards.iter().position(|c| c.task_id == task_id) {
@@ -779,6 +782,7 @@ impl AppState {
             } => self.plan_in_repo(&source_task_id, project_id),
             UiAction::StartAuditThreads => self.start_audit_threads(),
             UiAction::OpenBlockedCard(task_id) => {
+                self.bring_cards_forward();
                 self.blocked_card_task_id = Some(task_id.clone());
                 let cards = self.deck_cards();
                 if let Some(idx) = cards.iter().position(|c| c.task_id == task_id) {
