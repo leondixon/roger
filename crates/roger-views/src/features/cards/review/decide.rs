@@ -1,3 +1,4 @@
+use super::super::shell::key_hint;
 use super::super::{hold_buttons, tool_buttons, tool_note};
 use super::{disabled, line, Card, PAD_X};
 use roger_core::{
@@ -76,7 +77,7 @@ impl Card<'_, '_> {
             act.variant,
             act.icon,
             None,
-            act.kbd,
+            key_hint(ctx, act.kbd),
             act.action,
             ctx.is_hovered(act.id),
             ctx.is_focused(act.id),

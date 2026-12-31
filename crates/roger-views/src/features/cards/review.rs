@@ -6,6 +6,7 @@ use super::controls::{thread_controls, Notice};
 use super::live::status_line;
 use super::steps::steps;
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
+use super::head::compact_head;
 use crate::features::cards::{flat_composer, measure_head_text, model_flag, wrap_head_items, HeadItem};
 use crate::features::composer::Composer;
 use crate::features::status_chips::{relations_strip, status_chip, status_linked_text, status_marks};
@@ -357,6 +358,7 @@ impl<'a, 'c> Card<'a, 'c> {
                 width,
             ));
         }
+        let before_ticket = items.len();
         if let Some(key) = assigned_issue_key(task) {
             let width = measure_head_text(key, FontKind::Sans.normal(), 11.0, FontWeight::SemiBold);
             items.push(HeadItem::new(
@@ -399,6 +401,7 @@ impl<'a, 'c> Card<'a, 'c> {
                 ));
             }
         }
+        let ticket_at = (items.len() > before_ticket).then_some(before_ticket);
         let auto_fix = is_auto_fix_task(task);
         for source in &task.source_task_ids {
             let name = ctx.state.format_source_thread_ref(source);
@@ -522,6 +525,24 @@ impl<'a, 'c> Card<'a, 'c> {
                 ctx.is_hovered("card-autonomy-toggle"),
                 tokens,
             ), &task.id));
+        }
+        if ctx.is_compact() {
+            let mut lead = items;
+            let mut chips = lead.split_off(1);
+            if let Some(at) = ticket_at {
+                lead.push(chips.remove(at - 1));
+            }
+            let elements = |items: Vec<HeadItem>| items.into_iter().map(|i| i.element).collect();
+            let head = compact_head(
+                ctx,
+                "card-head",
+                &task.id,
+                elements(lead),
+                vec![right],
+                None,
+                elements(chips),
+            );
+            return head.children(super::head::node_menu(ctx, task));
         }
         let pos_text = format!("{} / {total}", index + 1);
         right = right.child(

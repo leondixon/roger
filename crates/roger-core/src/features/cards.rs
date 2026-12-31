@@ -137,6 +137,8 @@ pub enum CardsAction {
     StopSideChat(String),
     MergeSideChats(String),
     CancelUnmergedApprove,
+    AskClose(String),
+    KeepOpen,
     OpenDeckCard(usize),
     ToggleTicketContext(String),
     OpenCatchUp(String),
