@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use web_time::Instant;
+use std::time::Instant;
 
 const SCREEN_PREFIX: &str = "terminal-screen:";
 const FONT_SIZE: f32 = 12.5;

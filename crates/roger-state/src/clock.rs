@@ -1,7 +1,7 @@
 //! why: the state never reads the system clock itself.
 
 use crate::AppState;
-use web_time::{SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
