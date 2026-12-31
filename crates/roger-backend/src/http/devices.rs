@@ -107,10 +107,15 @@ async fn revoke_device(
     revoke_local(&state, &id)
 }
 
+fn end_device(state: &ServerState, id: &str) {
+    state.devices.close_sockets(id);
+    state.views.forget_device(id);
+}
+
 fn revoke_local(state: &ServerState, id: &str) -> Response {
     match state.db.revoke_device(id, now_unix()) {
         Ok(true) => {
-            state.devices.close_sockets(id);
+            end_device(state, id);
             publish_devices(state);
             StatusCode::NO_CONTENT.into_response()
         }
@@ -215,7 +220,7 @@ pub(crate) async fn join_hub(
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     for old in &replaced {
-        state.devices.close_sockets(old);
+        end_device(&state, old);
     }
     publish_devices(&state);
     let mut resp = Json(JoinHubResponse {

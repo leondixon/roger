@@ -3478,6 +3478,7 @@ dependencies = [
  "ring",
  "roger-backend-models",
  "roger-coordination",
+ "roger-core",
  "roger-db",
  "roger-integrations",
  "roger-mcp",

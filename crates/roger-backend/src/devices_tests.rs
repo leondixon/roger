@@ -17,13 +17,13 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Error as WsError;
 
-const MASTER: &str = "hub-secret-token";
+pub(crate) const MASTER: &str = "hub-secret-token";
 
-struct Hub {
-    addr: std::net::SocketAddr,
+pub(crate) struct Hub {
+    pub(crate) addr: std::net::SocketAddr,
     dir: PathBuf,
-    state: ServerState,
-    client: reqwest::Client,
+    pub(crate) state: ServerState,
+    pub(crate) client: reqwest::Client,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -45,16 +45,24 @@ async fn start_with(
     devices: Option<DeviceService>,
     web_dir: Option<PathBuf>,
 ) -> Hub {
+    start_custom(token, |state| {
+        if let Some(devices) = devices {
+            state.devices = devices;
+        }
+        state.web_dir = web_dir;
+    })
+    .await
+}
+
+pub(crate) async fn start_custom(token: &str, customize: impl FnOnce(&mut ServerState)) -> Hub {
     let dir = temp_dir("hub");
     let db = Database::open(&dir).unwrap();
     let agents = AgentRegistry::open(&dir).unwrap();
     let mut state = ServerState::new_with_data_dir(db, agents, dir.clone(), 0);
-    if let Some(devices) = devices {
-        state.devices = devices;
-    }
-    state.web_dir = web_dir;
+    customize(&mut state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    state.views.set_address(addr);
     let app = build_app(state.clone(), Arc::new(token.to_string()));
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -73,11 +81,11 @@ async fn start() -> Hub {
 }
 
 impl Hub {
-    fn url(&self, path: &str) -> String {
+    pub(crate) fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.addr)
     }
 
-    fn origin(&self) -> String {
+    pub(crate) fn origin(&self) -> String {
         format!("http://{}", self.addr)
     }
 
@@ -102,7 +110,7 @@ impl Hub {
             .unwrap()
     }
 
-    async fn pair(&self) -> (String, String) {
+    pub(crate) async fn pair(&self) -> (String, String) {
         let code = self.new_code().await;
         let resp = self.pair_raw(&code).await;
         assert_eq!(resp.status(), StatusCode::OK);
@@ -156,7 +164,7 @@ impl Hub {
     }
 }
 
-fn status_of(err: WsError) -> StatusCode {
+pub(crate) fn status_of(err: WsError) -> StatusCode {
     match err {
         WsError::Http(resp) => resp.status(),
         other => panic!("expected an HTTP rejection, got {other:?}"),
@@ -487,6 +495,7 @@ fn route_deny_list_decisions() {
     assert!(allowed(Method::GET, "/api/integrations/linear/issues"));
     assert!(allowed(Method::GET, "/api/settings"));
     assert!(allowed(Method::GET, "/api/ws"));
+    assert!(allowed(Method::GET, "/api/view"));
 }
 
 #[tokio::test]

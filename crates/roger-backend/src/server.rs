@@ -194,6 +194,7 @@ async fn wait_for_shutdown(shutdown_state: ServerState, exit_with_launcher: bool
         .await;
     shutdown_state.sandboxes.stop_all().await;
     http::hand_off_threads_for_shutdown(&shutdown_state).await;
+    shutdown_state.views.close();
 }
 
 pub(crate) async fn serve(config: ServeConfig) {
@@ -290,6 +291,7 @@ pub(crate) async fn serve(config: ServeConfig) {
     let startup_state = state.clone();
     let shutdown_state = state.clone();
     let hub_updater = state.hub_updater.clone();
+    let views = state.views.clone();
     let app = build_app(state, auth_token);
     sync::start(&startup_state);
 
@@ -299,6 +301,7 @@ pub(crate) async fn serve(config: ServeConfig) {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("Failed to bind TCP listener");
+    views.set_address(listener.local_addr().expect("the listener has an address"));
     // why: agents kept warm on a small hub hold memory for threads that run on its workers.
     let coordinates_only = hub_mode && initial_settings.local_no_project_work;
     if !sandbox_mode::enabled() && !coordinates_only {

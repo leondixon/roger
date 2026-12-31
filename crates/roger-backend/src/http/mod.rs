@@ -8,6 +8,10 @@ pub mod projects;
 pub mod settings;
 pub mod system;
 pub mod vault;
+pub mod view;
+pub(crate) mod view_sessions;
+#[cfg(test)]
+mod view_tests;
 pub mod workers;
 pub mod web;
 pub mod workspace;
@@ -32,6 +36,7 @@ pub fn build_router(state: impl Into<ServerState>) -> Router {
     let state = state.into();
     Router::new()
         .route("/api/ws", get(ws::ws_handler))
+        .merge(view::router())
         .merge(settings::router())
         .merge(crate::hub::router())
         .merge(crate::hub::phone_app::router())

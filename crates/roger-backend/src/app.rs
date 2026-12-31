@@ -1,6 +1,7 @@
 use crate::auth::devices::DeviceService;
 use crate::db::Database;
 use crate::hub::transfer::run::TransferService;
+use crate::http::view_sessions::ViewSessions;
 use crate::hub::HubIdentity;
 use crate::mcp::oauth::McpOAuth;
 use crate::mcp::setup::McpSetups;
@@ -31,6 +32,7 @@ pub struct ServerState {
     pub hub_transfer: Arc<TransferService>,
     pub phone_app: Arc<crate::hub::phone_app::PhoneAppService>,
     pub hub_updater: Arc<crate::hub::updater::HubUpdater>,
+    pub views: ViewSessions,
 }
 
 impl ServerState {
@@ -66,6 +68,7 @@ impl ServerState {
             hub_transfer: Arc::default(),
             phone_app: Arc::default(),
             hub_updater: Arc::new(crate::hub::updater::HubUpdater::new(&app.data_dir)),
+            views: ViewSessions::new(app.data_dir.clone(), app.port),
             app,
         }
     }

@@ -48,6 +48,7 @@ roger-workspace.workspace = true
 tokio-tungstenite.workspace = true
 
 [dev-dependencies]
+roger-core.workspace = true
 roger-integrations = { workspace = true, features = ["test-support"] }
 roger-mcp = { workspace = true, features = ["test-support"] }
 roger-runtime = { workspace = true, features = ["test-support"] }

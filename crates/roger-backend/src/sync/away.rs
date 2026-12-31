@@ -11,6 +11,7 @@ use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use roger_phone::wire::VIEW_PATH;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -26,7 +27,8 @@ pub async fn away_middleware(
         request.extensions().get::<AuthContext>(),
         Some(AuthContext::AgentSession(_))
     );
-    if by_agent {
+    // why: a phone's view runs in this process, whichever machine its threads are on.
+    if by_agent || request.uri().path() == VIEW_PATH {
         return next.run(request).await;
     }
     let path = request.uri().path().to_string();
