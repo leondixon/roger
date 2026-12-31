@@ -10,6 +10,10 @@ Part of [Runtime](../domain.md). Global maps: [domain.md](../../../domain.md) ·
 
 `AcpTransport`, `AcpSessionManager`, `AcpTurnRequest`, `AcpStreamEvent`, `SessionTokenStore`, `SessionTokenInfo`, `ChatMcpProfile`, `McpServerProvider`, `AcpMcpCapabilities`, `AcpSessionCapabilities`, `AcpSessionOpenMode`, `McpSignInRequest`, `DetachedSessions`
 
+## Lost Connection
+
+When a turn ends because the agent could not reach its API (`engine_errors::is_connection_lost`), `run_turn` waits 2s, 15s, 30s, 60s, 120s, then 300s, and each time asks the same live session to continue. A tool call resets the count. Stopping the turn ends the wait. After the last try the turn fails with the agent's error. The `claude_cli` transport has no such retry.
+
 ## Events
 
 ### Produced
