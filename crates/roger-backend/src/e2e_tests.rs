@@ -3561,3 +3561,60 @@ async fn a_key_the_agent_prints_never_reaches_the_stream_or_its_artifacts() {
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn a_turn_that_loses_its_connection_carries_on_in_the_same_session() {
+    let (_addr, state, server_handle) = spawn_test_server("").await;
+    std::env::set_var("MOCK_ACP_FAST", "1");
+    let request = |chat_id: &str| AcpTurnRequest {
+        chat_id: chat_id.into(),
+        agent_id: "mock".into(),
+        model: Some("mock-default".into()),
+        project: None,
+        workspace_override: None,
+        branch: None,
+        extra_dirs: Vec::new(),
+        history: vec![mock_user_message("m1", chat_id, "trigger_connection_lost")],
+        context_block: String::new(),
+        settings: AppSettings::default(),
+        attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
+    };
+
+    let (tx, mut rx) = mpsc::channel::<AcpStreamEvent>(64);
+    let (_cancel_tx, cancel_rx) = oneshot::channel::<()>();
+    let (manager, req) = (state.acp_manager.clone(), request("chat-reconnect"));
+    let turn = tokio::spawn(async move { manager.stream_turn(req, tx, cancel_rx).await });
+    let (mut reply, mut waits) = (String::new(), 0);
+    while let Some(event) = rx.recv().await {
+        match event {
+            AcpStreamEvent::Delta(text) => reply.push_str(&text),
+            AcpStreamEvent::Thought(text) if text.starts_with("Connection lost.") => waits += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(turn.await.unwrap(), Ok(()));
+    assert_eq!(waits, 1);
+    let (_, resumed) = reply.split_once("(ENOTFOUND)\n\n").expect(&reply);
+    assert!(!resumed.trim().is_empty(), "{reply}");
+
+    let (tx, mut rx) = mpsc::channel::<AcpStreamEvent>(64);
+    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+    let (manager, req) = (state.acp_manager.clone(), request("chat-reconnect-stop"));
+    let turn = tokio::spawn(async move { manager.stream_turn(req, tx, cancel_rx).await });
+    let mut cancel_tx = Some(cancel_tx);
+    let mut after_stop = Vec::new();
+    while let Some(event) = rx.recv().await {
+        match event {
+            AcpStreamEvent::Thought(text) if text.starts_with("Connection lost.") => {
+                cancel_tx.take().unwrap().send(()).unwrap();
+            }
+            AcpStreamEvent::Delta(text) if cancel_tx.is_none() => after_stop.push(text),
+            _ => {}
+        }
+    }
+    assert_eq!(turn.await.unwrap(), Ok(()));
+    assert!(after_stop.is_empty(), "{after_stop:?}");
+
+    server_handle.abort();
+}

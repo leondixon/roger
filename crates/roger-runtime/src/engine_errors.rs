@@ -53,6 +53,26 @@ pub fn is_auth_required(message: &str) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
+pub fn is_connection_lost(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("api error")
+        && [
+            "can't reach the api server",
+            "unable to connect to api",
+            "connection error",
+            "enotfound",
+            "eai_again",
+            "econnreset",
+            "econnrefused",
+            "etimedout",
+            "enetdown",
+            "enetunreach",
+            "ehostunreach",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
 /// Error for an engine whose command could not be resolved.
 pub fn missing_command_error(agent: &AgentConfig, settings: &AppSettings) -> String {
     if agent.command == roger_backend_models::sandbox_env::MISSING_ADAPTER_COMMAND {
