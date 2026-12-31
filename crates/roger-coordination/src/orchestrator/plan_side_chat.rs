@@ -3549,6 +3549,7 @@ mod tests {
             node_name: None,
             vault_secret_keys: Vec::new(),
             machine_run: None,
+            steps: Vec::new(),
         };
         let decision = OrchDecision {
             id: "odec_sc".into(),

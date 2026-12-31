@@ -452,6 +452,7 @@ fn worker_context_and_task_complete_guide_plain_english_outcome_notes() {
         node_name: None,
         vault_secret_keys: Vec::new(),
         machine_run: None,
+        steps: Vec::new(),
     };
     let ctx = super::super::runner::build_worker_context_block(&task);
     assert!(!ctx.contains("Orchestrator (Opus) Build"));

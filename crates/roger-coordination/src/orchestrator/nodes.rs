@@ -210,6 +210,7 @@ pub enum RemoteTurnEvent {
     Delta(String),
     Thought(String),
     ToolCall(ToolCallRecord),
+    Plan(Vec<crate::models::PlanEntry>),
     FilesChanged,
     Finished {
         outcome: String,
@@ -1611,6 +1612,22 @@ impl WorkerNodeManager {
                     if files_changed {
                         let _ = tx.send(RemoteTurnEvent::FilesChanged).await;
                     }
+                }
+            }
+            WorkerToHubFrame::TaskPlan {
+                task_id,
+                run_id,
+                entries,
+            } => {
+                let tx = {
+                    let guard = self.active_runs.lock().await;
+                    guard
+                        .get(&task_id)
+                        .filter(|r| r.run_id == run_id)
+                        .map(|r| r.progress_tx.clone())
+                };
+                if let Some(tx) = tx {
+                    let _ = tx.send(RemoteTurnEvent::Plan(entries)).await;
                 }
             }
             WorkerToHubFrame::TaskPermissionRequested {
@@ -5596,6 +5613,9 @@ impl WorkerNodeManager {
                         Some(RemoteTurnEvent::ToolCall(tc)) => {
                             let _ = acp_tx.send(AcpStreamEvent::ToolCall(tc)).await;
                         }
+                        Some(RemoteTurnEvent::Plan(entries)) => {
+                            let _ = acp_tx.send(AcpStreamEvent::Plan(entries)).await;
+                        }
                         Some(RemoteTurnEvent::FilesChanged) => {
                             if project.is_some() {
                                 if let Ok(true) = store::mark_files_changed(&state.db, &task.id) {
@@ -7625,6 +7645,7 @@ mod tests {
             node_name: None,
             vault_secret_keys: Vec::new(),
             machine_run: None,
+            steps: Vec::new(),
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         }

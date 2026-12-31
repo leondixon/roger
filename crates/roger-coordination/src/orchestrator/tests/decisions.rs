@@ -465,6 +465,7 @@ fn decision_chat_session_id_and_context_block() {
         node_name: None,
         vault_secret_keys: Vec::new(),
         machine_run: None,
+        steps: Vec::new(),
     };
     let decision = OrchDecision {
         id: "odec_1".into(),

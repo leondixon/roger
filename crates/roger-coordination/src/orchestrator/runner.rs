@@ -9,6 +9,7 @@ use super::model_changes;
 use super::nodes::ReattachedRun;
 use super::outcome_text::{compact_outcome_fallback, OUTCOME_FALLBACK_MAX_CHARS};
 use super::store::{self, HeldTurn, QueuedStart, UpdateOrchTaskParams};
+use super::steps::merge_steps;
 use super::subthreads;
 use super::vault_cards;
 use super::types::{
@@ -473,6 +474,7 @@ pub fn build_worker_context_block(task: &OrchTask) -> String {
     lines.push("- `terminal_open`: Open an interactive **Terminal Card** in the user's Card Deck on this thread's machine (or a named machine) when the user must run a command or sign in interactively (e.g. `npx vercel login`, `gh auth login`). Give it a short `title` that says what it is for. When offering a terminal command as an option inside `task_request_decision`, set `terminal_command` on that option so Roger opens a live Terminal Card automatically.".to_string());
     lines.push("- `workspace_repo_card` (`roger-integrations`): Open a card to add a GitHub repo to a workspace, create a workspace with it, or remove it (`action`, `repo`, optional `workspace`). Nothing changes until the user confirms on the card.".to_string());
     lines.push("- Artifact links: when card text or a document mentions an artifact attached to this thread, give the artifact a `ref` and link the words the first time they appear, e.g. `[the events board](artifact:events-board)`, using natural words, not the artifact's title. Reuse the same `ref` when you publish a newer version. An artifact id (`artifact:oart_…`) also works, and is needed for another thread's artifact. In a Plan Card's `summary`, do NOT link the Plan `spec` artifact itself because the user is already reading it inline — only link companion artifacts such as diagrams, mockups, or prototypes. For something not attached, use a normal web link. Never use an artifact link in Slack or Linear posts, where it shows as a raw link.".to_string());
+    lines.push("For work with more than two steps, keep a short to-do list with the TodoWrite tool (or the plan) and update it as each step starts and finishes, because Roger shows it on the thread card.".to_string());
     lines.push("When presenting mockups or visual plans, publish self-contained HTML/CSS/SVG as a `design` (preferred for interactive multi-variant prototypes using `<template data-variant=\"Option A\">...</template>` blocks or a JSON variant bundle) or `mockup` artifact, or a `mermaid` diagram artifact.".to_string());
     lines.push("A mockup of Roger's own UI can be tried against a sandbox; when the user presses Try it live, `window.roger` exists with `api` and `ws` (the clients in `crates/roger-backend/sandbox-client/api.ts` and `ws.ts`); `await window.roger.ready` first; use built-in fake data when `window.roger` is undefined; inline all scripts, styles, images and fonts.".to_string());
     lines.push("Builds and tests share a few slots across all threads. `[roger] Waiting for a build slot` means yours is queued, not stuck: leave it running (in the background if it may take long) instead of cancelling or retrying it.".to_string());
@@ -1698,6 +1700,7 @@ fn spawn_turn_pipeline(
             .as_ref()
             .map_or_else(|| run_id.clone(), |run| run.run_id.clone());
         let messages = store::list_task_messages(&state.db, &task.id).unwrap_or_default();
+        let step_anchor_id = messages.last().map(|m| m.id.clone());
         let sent_message = messages.last().filter(|m| m.role == "user").cloned();
         let model_changes = model_changes::list(&state.db, &task.id).unwrap_or_else(|e| {
             eprintln!("[orchestrator] cannot read the model changes of {}: {e}", task.id);
@@ -1823,6 +1826,10 @@ fn spawn_turn_pipeline(
         let mut stream_err: Option<String> = None;
         let mut last_activity = String::from("Starting…");
         let mut last_progress_emit = Instant::now() - PROGRESS_THROTTLE;
+        let mut steps = store::get_task(&state.db, &task.id)
+            .ok()
+            .flatten()
+            .map_or_else(|| task.steps.clone(), |current| current.steps);
 
         while let Some(ev) = acp_rx.recv().await {
             match ev {
@@ -1933,7 +1940,32 @@ fn spawn_turn_pipeline(
                 AcpStreamEvent::Error(err) => {
                     stream_err = Some(err);
                 }
-                AcpStreamEvent::Plan(_) | AcpStreamEvent::Usage(_) => {}
+                AcpStreamEvent::Plan(entries) => {
+                    let merged = merge_steps(
+                        &steps,
+                        &entries,
+                        &store::now_rfc3339(),
+                        step_anchor_id.as_deref(),
+                    );
+                    if merged != steps {
+                        match store::update_task_steps(&state.db, &task.id, &merged) {
+                            Ok(()) => {
+                                steps = merged.clone();
+                                state.orchestrator.publish_event(
+                                    &state,
+                                    OrchEvent::TaskSteps {
+                                        task_id: task.id.clone(),
+                                        steps: merged,
+                                    },
+                                );
+                            }
+                            Err(e) => {
+                                eprintln!("[orchestrator] cannot save the steps of {}: {e}", task.id)
+                            }
+                        }
+                    }
+                }
+                AcpStreamEvent::Usage(_) => {}
             }
         }
 

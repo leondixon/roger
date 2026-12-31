@@ -42,6 +42,7 @@ pub mod slack_threads;
 pub mod spawn;
 pub mod standalone_chat;
 pub mod status_refs;
+pub mod steps;
 pub mod stills;
 pub mod store;
 pub mod subthreads;

@@ -49,6 +49,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             autonomy_mode TEXT NOT NULL DEFAULT 'off',
             loop_config_json TEXT,
             loop_state_json TEXT,
+            steps_json TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -634,6 +635,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         "requested_node_id",
         "remote_branch_sha",
         "machine_run_json",
+        "steps_json",
     ] {
         if !task_cols.iter().any(|c| c == column) {
             conn.execute(&format!("ALTER TABLE orch_tasks ADD COLUMN {column} TEXT"), [])

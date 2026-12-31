@@ -4,7 +4,7 @@ use super::{now_rfc3339, opt_trimmed, to_optional_json, MAX_SUMMARY_CHARS, MAX_T
 use super::super::media_snapshot;
 use super::super::types::{
     cap_text, AutonomyMode, ConflictResolution, MergeCheck, OrchLoopConfig, OrchLoopState, OrchSuggestedAction,
-    OrchTask, OrchTaskStatus, RoutingSlot,
+    OrchTask, OrchTaskStatus, OrchTaskStep, RoutingSlot,
 };
 use super::super::waits::{finished_outcome_sql, settled_outcome_sql};
 use crate::work::extract_linear_keys;
@@ -184,7 +184,8 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
     repo_id,
     vault_secret_keys_json,
     merge_check_json,
-    machine_run_json");
+    machine_run_json,
+    steps_json");
 
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
@@ -200,6 +201,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
     let merge_blocker_json: Option<String> = r.get(27)?;
     let merge_check_json: Option<String> = r.get(58)?;
     let machine_run_json: Option<String> = r.get(59)?;
+    let steps_json: Option<String> = r.get(60)?;
     let conflict_resolution_json: Option<String> = r.get(28)?;
     let blocked_by_json: String = r.get(30)?;
     let queued_messages_json: String = r.get(38)?;
@@ -282,6 +284,9 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         node_name: r.get(49)?,
         vault_secret_keys: serde_json::from_str(&vault_secret_keys_json).unwrap_or_default(),
         machine_run: machine_run_json.and_then(|raw| serde_json::from_str(&raw).ok()),
+        steps: steps_json
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -1094,12 +1099,13 @@ fn update_task_on(
     let conflict_resolution_json = to_optional_json(task.conflict_resolution.as_ref())?;
     let loop_config_json = to_optional_json(task.loop_config.as_ref())?;
     let loop_state_json = to_optional_json(task.loop_state.as_ref())?;
+    let steps_json = serde_json::to_string(&task.steps).map_err(|e| e.to_string())?;
     let vault_secret_keys_json =
         serde_json::to_string(&task.vault_secret_keys).map_err(|e| e.to_string())?;
 
     conn.execute(
         "UPDATE orch_tasks
-         SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39, vault_secret_keys_json = ?40, merge_check_json = ?41, machine_run_json = ?42
+         SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39, vault_secret_keys_json = ?40, merge_check_json = ?41, machine_run_json = ?42, steps_json = ?43
          WHERE id = ?20",
         params![
             task.status.as_str(),
@@ -1143,12 +1149,26 @@ fn update_task_on(
             if task.is_writer { 1i64 } else { 0i64 },
             vault_secret_keys_json,
             merge_check_json,
-            machine_run_json
+            machine_run_json,
+            steps_json
         ],
     )
     .map_err(|e| e.to_string())?;
     // why: re-read so computed columns reflect the patch.
     task_row(conn, id)
+}
+
+
+pub fn update_task_steps(db: &Database, id: &str, steps: &[OrchTaskStep]) -> Result<(), String> {
+    let steps_json = serde_json::to_string(steps).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_tasks SET steps_json = ?2 WHERE id = ?1",
+            params![id, steps_json],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
 }
 
 
