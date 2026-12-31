@@ -20,7 +20,7 @@ pub use app::RogerFrame;
 #[cfg(target_arch = "wasm32")]
 pub use host::{request_redraw, run};
 #[cfg(target_arch = "wasm32")]
-pub use text_input::{blur_text_input, focus_text_input};
+pub use text_input::{blur_text_input, place_text_input};
 
 #[cfg(target_arch = "wasm32")]
 fn page_mode() -> (String, String) {

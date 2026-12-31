@@ -132,6 +132,36 @@ const after = await page.screenshot();
 await writeFile(join(outDir, "iphone-after.png"), after);
 check(!after.equals(shot), "frame changed after interaction");
 
+await page.addInitScript(() => {
+  let touching = false;
+  addEventListener("touchend", () => (touching = true), true);
+  addEventListener("touchend", () => (touching = false));
+  const focus = HTMLTextAreaElement.prototype.focus;
+  window.keyboardOpens = 0;
+  HTMLTextAreaElement.prototype.focus = function (...args) {
+    if (touching && document.activeElement !== this) window.keyboardOpens++;
+    return focus.apply(this, args);
+  };
+});
+await page.goto(`${base}?demo`);
+await page.waitForFunction(() => Number(document.querySelector("#roger-canvas")?.dataset.frames) > 0, null, {
+  timeout: 30000,
+});
+await sleep(500);
+const opens = () => page.evaluate(() => window.keyboardOpens);
+const typing = () => page.evaluate(() => document.activeElement?.id === "roger-input");
+await page.touchscreen.tap(box.x + box.width - 28, box.y + 22);
+await sleep(600);
+await writeFile(join(outDir, "new-thread.png"), await page.screenshot());
+check((await opens()) === 1 && (await typing()), "tapping New thread opens the keyboard within the tap");
+await page.evaluate(() => document.activeElement.blur());
+await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 110);
+await sleep(300);
+check((await opens()) === 1, "tapping outside the field leaves a closed keyboard closed");
+await page.touchscreen.tap(box.x + box.width / 2, box.y + 180);
+await sleep(300);
+check((await opens()) === 2 && (await typing()), "tapping the field opens a closed keyboard again");
+
 check(errors.length === 0, `no console errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
 
 const manifest = await (await fetch(`${base}manifest.webmanifest`)).json();
