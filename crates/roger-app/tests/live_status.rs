@@ -394,7 +394,7 @@ fn a_thread_without_a_repo_never_opens_an_empty_diff() {
 }
 
 fn replied(state: &mut AppState, action: DockAction, reply: Value) -> String {
-    let sent = state.apply_action(UiAction::Dock(action));
+    let sent = state.apply_action(action.into());
     let command = sent
         .into_iter()
         .chain(state.take_effects())
