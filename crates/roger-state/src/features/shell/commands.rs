@@ -11,6 +11,7 @@ impl AppState {
         }
         let leaving_linear = self.features.shell.compact_tab == CompactTab::Linear;
         self.features.shell.compact_tab = tab;
+        self.features.cards.confirm_close = None;
         match tab {
             CompactTab::Cards => {
                 self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
