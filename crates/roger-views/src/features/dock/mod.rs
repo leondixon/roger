@@ -7,13 +7,17 @@ pub(crate) use rows::live_spinner;
 pub use rows::{robot_face_for_task, robot_tick};
 pub use status::readout;
 
+use crate::features::shell::compact::{STRIP_HEIGHT, TAB_BAR_HEIGHT, TAP};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, ComposerAction, CursorKind, DockAction, Ease, Edges, FontWeight, IconKind,
-    PaintCommand, Point, ResolvedTokens, Role, Shadow, Stroke, ThemeMode, ThreadsDockView,
-    UiAction, VectorPath, Wave,
+    PaintCommand, Point, ResolvedTokens, Role, Shadow, ShellAction, Stroke, ThemeMode,
+    ThreadsDockView, UiAction, VectorPath, Wave,
 };
-use roger_kit::{divider, label, quiet_scroll_area, quiet_virtual_list, wrapping_row};
+use roger_kit::{
+    divider, label, pull_to_refresh, quiet_scroll_area, quiet_virtual_list, wrapping_row,
+    PULL_THRESHOLD,
+};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{ChatCommand, OrchTaskStatus};
 use roger_state::features::dock::DockThreads;
@@ -28,7 +32,8 @@ use roger_state::logic::threads::threads_hud::{
 const TITLEBAR: f32 = 44.0;
 const EDGE: f32 = 16.0;
 const ABOVE_LAUNCHER: f32 = 88.0;
-const COMPACT_BOTTOM: f32 = 104.0;
+const COMPACT_BOTTOM: f32 = 8.0;
+const PULL_ROW_MAX: f32 = 72.0;
 
 pub(crate) fn is_expanded(ctx: &RenderCtx<'_>) -> bool {
     let has_recent = match ctx.precomputed_dock {
@@ -342,6 +347,9 @@ fn header(dock: &Dock<'_, '_>) -> Element {
             heading(ctx, "Threads", selection.visible_count, None, dock.active)
         }
     };
+    if ctx.is_compact() {
+        return compact_header(dock, title);
+    }
     let pad = if dock.elevated {
         Edges::new(8.0, 8.0, 6.0, 11.0)
     } else {
@@ -403,6 +411,104 @@ fn header(dock: &Dock<'_, '_>) -> Element {
     row.child(right.child(actions))
 }
 
+fn compact_header(dock: &Dock<'_, '_>, title: Element) -> Element {
+    let ctx = dock.ctx;
+    let left = if dock.elevated { 11.0 } else { 7.0 };
+    let status = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .w(0.0)
+                .min_w(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .clip(),
+        )
+        .children(crate::features::composer::launcher::echo(ctx));
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(TAP)
+                .padding(Edges::new(0.0, 0.0, 0.0, left))
+                .gap(6.0)
+                .align(Align::Center)
+                .min_w(0.0)
+                .shrink(0.0),
+        )
+        .child(title)
+        .children(queued_filter_applies(ctx).then(|| queued_filter(dock)))
+        .child(status)
+        .child(refresh_button(ctx))
+}
+
+fn refresh_button(ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    let id = "dock-refresh-btn";
+    let refreshing = ctx.state.is_refreshing();
+    let mark = if refreshing {
+        rows::live_spinner(ctx, 14.0, tokens.text_primary.with_alpha(0.75))
+    } else {
+        Element::icon(IconKind::Refresh, tokens.text_secondary, 16.0)
+    };
+    let mut btn = Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label(if refreshing {
+            "Refreshing…"
+        } else {
+            "Refresh"
+        })
+        .with_action(ShellAction::Refresh.into())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .w(TAP)
+                .h(TAP)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_radius(tokens.radius_sm)
+        .child(mark);
+    if ctx.is_hovered(id) || ctx.is_focused(id) {
+        btn = btn.with_background(tokens.bg_surface_hover);
+    }
+    btn
+}
+
+fn pull_row(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let distance = ctx.ui.pull_distance("threads-list");
+    if distance <= 0.0 {
+        return None;
+    }
+    let text = if distance >= PULL_THRESHOLD {
+        "Release to refresh"
+    } else {
+        "Pull to refresh"
+    };
+    Some(
+        Element::row(Role::Region)
+            .with_test_id("dock-pull-indicator")
+            .with_label(text)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .h(distance.min(PULL_ROW_MAX))
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0)
+                    .clip(),
+            )
+            .child(label(
+                text,
+                11.0,
+                FontWeight::Medium,
+                ctx.tokens.text_muted,
+            )),
+    )
+}
+
 fn empty_line(ctx: &RenderCtx<'_>, text: &str) -> Element {
     Element::row(Role::Region)
         .with_label(text)
@@ -422,7 +528,17 @@ fn body(dock: &Dock<'_, '_>) -> Element {
     } else {
         Edges::new(2.0, 3.0, 4.0, 3.0)
     };
-    let list = quiet_scroll_area(ctx.ui, "threads-list", ctx.tokens)
+    let view = ctx.state.threads_dock_view;
+    let fill = if ctx.is_compact() { 1.0 } else { 0.0 };
+    let pulls = ctx.is_compact() && view == ThreadsDockView::Recent;
+    let refreshes = |area: Element| {
+        if pulls {
+            pull_to_refresh(area, ShellAction::Refresh.into())
+        } else {
+            area
+        }
+    };
+    let list = refreshes(quiet_scroll_area(ctx.ui, "threads-list", ctx.tokens))
         .with_role(Role::List)
         .with_label("Threads")
         .with_style(
@@ -430,12 +546,12 @@ fn body(dock: &Dock<'_, '_>) -> Element {
                 .w_full()
                 .gap(8.0)
                 .padding(pad)
+                .grow(fill)
                 .shrink(1.0)
                 .min_h(0.0)
                 .clip(),
         );
     let selection = &dock.threads.selection;
-    let view = ctx.state.threads_dock_view;
     if view == ThreadsDockView::Failed {
         if dock.threads.recent_ended.is_empty() {
             let text = if dock.threads.ended_in_window > 0 {
@@ -460,7 +576,11 @@ fn body(dock: &Dock<'_, '_>) -> Element {
     if ctx.state.every_task().next().is_none() {
         return list.child(empty_line(
             ctx,
-            "No threads yet. Use the bar below to start one.",
+            if ctx.is_compact() {
+                "No threads yet. Tap + to start one."
+            } else {
+                "No threads yet. Use the bar below to start one."
+            },
         ));
     }
     if view == ThreadsDockView::Recent && selection.visible_count == 0 {
@@ -576,10 +696,11 @@ fn body(dock: &Dock<'_, '_>) -> Element {
     vlist.style = LayoutStyle::column()
         .w_full()
         .padding(pad)
+        .grow(fill)
         .shrink(1.0)
         .min_h(0.0)
         .clip();
-    vlist.with_label("Threads")
+    refreshes(vlist).with_label("Threads")
 }
 
 fn footer(dock: &Dock<'_, '_>) -> Option<Element> {
@@ -759,7 +880,7 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
         elevated,
         active,
     };
-    let slack_open = crate::features::slack::is_open(ctx);
+    let slack_open = !compact && crate::features::slack::is_open(ctx);
     let slack_state = match (slack_open, ctx.state.slack_configured()) {
         (true, _) => SlackDockState::Panel,
         (false, true) => SlackDockState::Pill,
@@ -767,19 +888,21 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
     };
     let canvas_height = (ctx.viewport.height - TITLEBAR - 6.0).max(0.0);
     let height = if compact {
-        (ctx.viewport.height - 44.0 - 56.0 - COMPACT_BOTTOM - 8.0).max(200.0)
+        (ctx.viewport.height - STRIP_HEIGHT - TAB_BAR_HEIGHT - COMPACT_BOTTOM).max(200.0)
     } else {
         compute_threads_dock_max_height(canvas_height, lifted, slack_state)
     };
+    let style = LayoutStyle::column()
+        .w(width)
+        .shrink(1.0)
+        .min_h(0.0)
+        .clip();
     let mut card = Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .w(width)
-                .max_h(height)
-                .shrink(1.0)
-                .min_h(0.0)
-                .clip(),
-        )
+        .with_style(if compact {
+            style.h(height)
+        } else {
+            style.max_h(height)
+        })
         .with_motion("dock:width", target_width, target_width, 180, Ease::Out)
         .with_radius(tokens.radius_lg);
     if elevated {
@@ -801,13 +924,19 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
             color: wash,
         });
     }
-    let usage = status::usage(&dock);
-    let has_usage = !usage.is_empty();
-    card = card.children(usage);
-    if elevated && has_usage {
-        card = card.child(divider(tokens));
+    if compact {
+        card = card
+            .children(pull_row(ctx))
+            .child(status::summary(&dock));
+    } else {
+        let usage = status::usage(&dock);
+        let has_usage = !usage.is_empty();
+        card = card.children(usage);
+        if elevated && has_usage {
+            card = card.child(divider(tokens));
+        }
+        card = card.child(status::compute(&dock));
     }
-    card = card.child(status::compute(&dock));
     if elevated {
         card = card.child(divider(tokens));
     }
@@ -849,7 +978,11 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
                 }),
         )
         .with_motion("dock:bottom", target_bottom, target_bottom, 180, Ease::Out)
-        .children(crate::features::slack::section(ctx))
+        .children(
+            (!compact)
+                .then(|| crate::features::slack::section(ctx))
+                .flatten(),
+        )
         .child(card)
         .children(dialogs::overlays(&dock))
 }

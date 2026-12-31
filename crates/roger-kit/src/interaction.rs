@@ -30,6 +30,7 @@ const BLINK_SECS: f64 = 0.53;
 const WHEEL_LATCH_SECS: f64 = 0.15;
 /// why: layout can reveal something that needs another layout; it settles in two or three passes.
 const MAX_PASSES: usize = 5;
+pub const PULL_THRESHOLD: f32 = 64.0;
 
 pub trait Clipboard {
     fn read_text(&mut self) -> Option<String>;
@@ -153,6 +154,12 @@ struct DockHover {
     leave_at: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Pull {
+    scroll: String,
+    distance: f32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Interaction {
     pub focus: FocusState,
@@ -174,6 +181,8 @@ pub struct Interaction {
     guards: HashMap<String, Guarded>,
     spelling: HashMap<String, Spelling>,
     wheel: Option<(f64, String)>,
+    #[serde(default)]
+    pull: Option<Pull>,
     hovered_at: f64,
     tooltip_done: bool,
     active_preview: Option<HoverPreview>,
@@ -230,6 +239,13 @@ impl Interaction {
 
     pub fn window_active(&self) -> bool {
         !self.window_inactive
+    }
+
+    pub fn pull_distance(&self, scroll: &str) -> f32 {
+        self.pull
+            .as_ref()
+            .filter(|pull| pull.scroll == scroll)
+            .map_or(0.0, |pull| pull.distance)
     }
 
     pub fn pointer(&self) -> Option<Point> {
@@ -1104,7 +1120,16 @@ impl Interaction {
             } => {
                 let zooming = modifiers.cmd || modifiers.ctrl;
                 (zooming && self.wheel_zoomed(*delta_y, host.frame))
+                    || self.pulled(*delta_x, *delta_y)
                     || self.scrolled(*delta_x, *delta_y, *precise, host.frame)
+            }
+            InputEvent::PanStart(point) => {
+                self.pan_started(*point, host.frame);
+                true
+            }
+            InputEvent::PanEnd { cancelled } => {
+                self.pan_ended(*cancelled, host.frame);
+                true
             }
             InputEvent::KeyDown { key, modifiers } => self.key_down(*key, *modifiers, host),
             InputEvent::TextInput(text) => self.text_input(text, host.frame),
@@ -1799,6 +1824,46 @@ impl Interaction {
             from_center: Point::new(pointer.x - center.x, pointer.y - center.y),
         });
         true
+    }
+
+    fn pan_started(&mut self, point: Point, frame: &FrameOutput) {
+        self.pull = frame.hit_test(point).and_then(|hit| {
+            let region = frame
+                .interaction
+                .scrolls
+                .iter()
+                .find(|region| region.span.contains(hit.node_id))?;
+            (region.on_pull.is_some() && region.offset.y <= 0.0).then(|| Pull {
+                scroll: region.id.clone(),
+                distance: 0.0,
+            })
+        });
+    }
+
+    fn pulled(&mut self, dx: f32, dy: f32) -> bool {
+        let Some(pull) = self.pull.as_mut() else {
+            return false;
+        };
+        if pull.distance == 0.0 && (dy >= 0.0 || dx.abs() > dy.abs()) {
+            self.pull = None;
+            return false;
+        }
+        pull.distance = (pull.distance - dy).max(0.0);
+        true
+    }
+
+    fn pan_ended(&mut self, cancelled: bool, frame: &FrameOutput) {
+        let Some(pull) = self.pull.take() else {
+            return;
+        };
+        if cancelled || pull.distance < PULL_THRESHOLD {
+            return;
+        }
+        let action = frame
+            .interaction
+            .scroll(&pull.scroll)
+            .and_then(|region| region.on_pull.clone());
+        self.queued.extend(action);
     }
 
     fn scrolled(&mut self, dx: f32, dy: f32, precise: bool, frame: &FrameOutput) -> bool {

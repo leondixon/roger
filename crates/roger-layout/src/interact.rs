@@ -25,6 +25,8 @@ pub struct ScrollSpec {
     pub follow_smooth: bool,
     #[serde(default)]
     pub measure_height: bool,
+    #[serde(default)]
+    pub on_pull: Option<UiAction>,
     pub thumb: Color,
     /// why: layout expects the children to be `[spacer, rows.., spacer]`.
     pub rows: Option<RowWindow>,

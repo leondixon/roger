@@ -179,7 +179,7 @@ pub(crate) fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
             )
             .ellipsis(),
         );
-    if let Some((badge, _, _)) = route_badge {
+    if let Some((badge, _, _)) = route_badge.filter(|_| !ctx.is_compact()) {
         row = row
             .child(
                 label("·", 11.0, FontWeight::Regular, tokens.text_muted)

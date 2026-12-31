@@ -1586,6 +1586,10 @@ pub enum InputEvent {
         precise: bool,
         modifiers: Modifiers,
     },
+    PanStart(Point),
+    PanEnd {
+        cancelled: bool,
+    },
     TextInput(String),
     KeyDown {
         key: KeyCode,
