@@ -600,6 +600,8 @@ pub struct OrchTaskMergeResponse {
     pub cancelled: bool,
     #[serde(default)]
     pub rebased_in_thread: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -618,6 +620,8 @@ pub struct DeleteTaskResponse {
     pub deleted_ids: Vec<String>,
     #[serde(default)]
     pub cleaned_worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
