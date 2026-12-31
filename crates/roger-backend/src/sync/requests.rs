@@ -3,8 +3,9 @@ use super::clashes::{self, Step};
 use super::wire::{Outcome, OutcomeState, Request, REQUEST_HEADER};
 use super::SyncService;
 use crate::app::{ServerState, AuthContext};
+use crate::coordination::orchestrator::home::away_home;
 use axum::body::{to_bytes, Body};
-use axum::http::{header, Request as HttpRequest};
+use axum::http::{header, Method, Request as HttpRequest};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -21,8 +22,60 @@ const HELD_FOR_CALLER: &str = "\"live\"";
 
 const MAX_ANSWER_BYTES: usize = 32 * 1024 * 1024;
 
+/// why: too late, these would hit a later turn or merge than the one the person meant.
+const SOON_OVER_AFTER: chrono::Duration = chrono::Duration::minutes(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    Cancel,
+    Stop,
+    CancelMerge,
+    Delete,
+}
+
+impl Ending {
+    pub fn of(method: &str, path: &str) -> Option<(Self, String)> {
+        let rest = path.strip_prefix("/api/orchestrator/tasks/")?;
+        let parts: Vec<&str> = rest.split('/').collect();
+        let (ending, id) = match (method, parts.as_slice()) {
+            ("POST", [id, "cancel"]) => (Self::Cancel, id),
+            ("POST", [id, "stop"]) => (Self::Stop, id),
+            ("DELETE", [id, "merge"]) => (Self::CancelMerge, id),
+            ("DELETE", [id]) => (Self::Delete, id),
+            _ => return None,
+        };
+        (!id.is_empty()).then(|| (ending, (*id).to_string()))
+    }
+
+    pub fn route(self, id: &str) -> (Method, String) {
+        let task = format!("/api/orchestrator/tasks/{id}");
+        match self {
+            Self::Cancel => (Method::POST, format!("{task}/cancel")),
+            Self::Stop => (Method::POST, format!("{task}/stop")),
+            Self::CancelMerge => (Method::DELETE, format!("{task}/merge")),
+            Self::Delete => (Method::DELETE, task),
+        }
+    }
+
+    pub fn what(self) -> &'static str {
+        match self {
+            Self::Cancel => "cancel this thread",
+            Self::Stop => "stop this thread",
+            Self::CancelMerge => "cancel the merge",
+            Self::Delete => "delete this thread",
+        }
+    }
+
+    fn is_soon_over(self) -> bool {
+        matches!(self, Self::Stop | Self::CancelMerge)
+    }
+}
+
 /// why: only these can wait for a thread's home; anything else needs its files or its running agent.
 pub fn target_of(method: &str, path: &str) -> Option<(Subject, String)> {
+    if let Some((_, id)) = Ending::of(method, path) {
+        return Some((Subject::Task, id));
+    }
     let rest = path.strip_prefix("/api/orchestrator/")?;
     let parts: Vec<&str> = rest.split('/').collect();
     let (subject, id) = match (method, parts.as_slice()) {
@@ -95,6 +148,19 @@ pub fn show(sync: &SyncService, conn: &Connection, request: &Request) -> Result<
         return Ok(false);
     }
     let journal = sync.journal()?;
+    if let Some((ending, id)) = Ending::of(&request.method, &request.path) {
+        let home = away_home(conn, &id)?.map_or_else(|| "its machine".to_string(), |h| h.name);
+        let activity = format!("Waiting for {home} to {}", ending.what());
+        return journal
+            .without_recording(conn, || {
+                conn.execute(
+                    "UPDATE orch_tasks SET current_activity=?2 WHERE id=?1",
+                    [&id, &activity],
+                )?;
+                Ok(true)
+            })
+            .map_err(|e| e.to_string());
+    }
     journal
         .without_recording(conn, || {
             match subject {
@@ -156,6 +222,7 @@ pub fn show(sync: &SyncService, conn: &Connection, request: &Request) -> Result<
 /// why: the home's own rows replace what was shown here once it has dealt with the request.
 pub fn clear_answered(sync: &SyncService, conn: &Connection) -> Result<Vec<String>, String> {
     let journal = sync.journal()?;
+    forget_endings_of_gone_threads(conn)?;
     let answered: Vec<(String, String, Option<String>)> = conn
         .prepare(
             "SELECT q.id, q.task_id, q.shown_json FROM sync_requests q
@@ -182,6 +249,56 @@ pub fn clear_answered(sync: &SyncService, conn: &Connection) -> Result<Vec<Strin
         tasks.push(task_id);
     }
     Ok(tasks)
+}
+
+fn forget_endings_of_gone_threads(conn: &Connection) -> Result<(), String> {
+    let orphans = conn
+        .prepare(
+            "SELECT id,home_machine_id,task_id,method,path,body_json,seen_json,created_at
+             FROM sync_requests q WHERE home_machine_id IS NULL
+               AND NOT EXISTS(SELECT 1 FROM orch_tasks t WHERE t.id=q.task_id)",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([], row_to_request)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|e| e.to_string())?;
+    for request in orphans {
+        if Ending::of(&request.method, &request.path).is_some() {
+            forget(conn, &request.id)?;
+        }
+    }
+    Ok(())
+}
+
+/// why: pressing the button again while the home is away must not line the same thing up twice.
+pub fn waiting_already(conn: &Connection, method: &str, path: &str) -> Result<bool, String> {
+    let since = (Utc::now() - SOON_OVER_AFTER).to_rfc3339();
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_requests q WHERE q.method=?1 AND q.path=?2
+            AND q.home_machine_id IS NULL AND q.created_at>?3
+            AND NOT EXISTS(SELECT 1 FROM sync_request_results r WHERE r.id=q.id))",
+        [method, path, &since],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// why: a thread its home has deleted is kept only for changes, never for a wish to end it.
+pub fn holds_changes_for(conn: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+    let waiting: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT q.method,q.path FROM sync_requests q WHERE q.task_id=?1
+                AND q.home_machine_id IS NULL AND NOT EXISTS(
+                    SELECT 1 FROM sync_request_results r WHERE r.id=q.id AND r.state<>'gone')",
+        )?
+        .query_map([task_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let endings: Vec<Option<Ending>> = waiting
+        .iter()
+        .map(|(method, path)| Ending::of(method, path).map(|(ending, _)| ending))
+        .collect();
+    Ok(endings.contains(&None) && !endings.contains(&Some(Ending::Delete)))
 }
 
 fn row_to_request(r: &rusqlite::Row<'_>) -> rusqlite::Result<Request> {
@@ -231,6 +348,14 @@ pub async fn run_waiting(state: &ServerState) -> Result<(), String> {
         .with_conn(|conn| Ok((waiting_for_us(conn, is_hub)?, untold_refusals(conn)?)))?;
     // why: one that cannot be done must not hold up the rest.
     for request in waiting {
+        if let Some(refused) = misdirected(state, &request)? {
+            eprintln!("[sync] refused {} {}", request.method, request.path);
+            state.db.with_conn(|conn| {
+                finish(conn, &request, &refused)?;
+                tell(conn, &request.id)
+            })?;
+            continue;
+        }
         if let Err(e) = run(state, &request, false).await {
             eprintln!("[sync] could not do {}: {e}", request.id);
         }
@@ -420,6 +545,11 @@ pub async fn run(state: &ServerState, request: &Request, live: bool) -> Result<O
                 drop_held(&state.sync, conn, &request.id).map_err(domain)?;
                 // why: sent again even when unchanged here, to replace what the other Mac shows meanwhile.
                 match target_of(&request.method, &request.path) {
+                    Some((Subject::Task, id))
+                        if Ending::of(&request.method, &request.path).is_some() =>
+                    {
+                        journal.republish(conn, Subject::Task.table(), &id)
+                    }
                     Some((Subject::Task, _)) | None => Ok(()),
                     Some((subject, id)) => journal.republish(conn, subject.table(), &id),
                 }
@@ -433,9 +563,14 @@ pub async fn run(state: &ServerState, request: &Request, live: bool) -> Result<O
 /// why: an error from here means nothing was done; anything the routes answered is an outcome.
 async fn carry_out(state: &ServerState, request: &Request, live: bool) -> Result<Outcome, String> {
     let gone = clashes::is_gone(state, request)?;
-    if !live && !gone && is_old(request) {
-        let reason =
-            format!("It was written more than {ASK_AFTER_DAYS} days ago, so check it first.");
+    let ending = Ending::of(&request.method, &request.path).map(|(ending, _)| ending);
+    let missed = ending.is_some_and(Ending::is_soon_over) && is_older(request, SOON_OVER_AFTER);
+    if !live && !gone && (missed || is_older(request, chrono::Duration::days(ASK_AFTER_DAYS))) {
+        let reason = if missed {
+            "It arrived more than 10 minutes late, and the thread may have moved on.".to_string()
+        } else {
+            format!("It was written more than {ASK_AFTER_DAYS} days ago, so check it first.")
+        };
         clashes::not_done(state, request, &reason).await?;
         return Ok(Outcome {
             state: OutcomeState::Failed,
@@ -486,9 +621,9 @@ async fn carry_out(state: &ServerState, request: &Request, live: bool) -> Result
 }
 
 /// why: after this long the record of an earlier try may be gone, so running it could repeat it.
-fn is_old(request: &Request) -> bool {
+fn is_older(request: &Request, than: chrono::Duration) -> bool {
     chrono::DateTime::parse_from_rfc3339(&request.created_at).is_ok_and(|at| {
-        Utc::now() - at.with_timezone(&Utc) > chrono::Duration::days(ASK_AFTER_DAYS)
+        Utc::now() - at.with_timezone(&Utc) > than
     })
 }
 
@@ -532,6 +667,13 @@ pub async fn recover_interrupted(state: &ServerState) -> Result<(), String> {
         .map_err(|e| e.to_string())
     })?;
     for request in interrupted {
+        // why: ending something twice does no harm, so it is simply done again.
+        if Ending::of(&request.method, &request.path).is_some() {
+            state
+                .db
+                .with_conn(|conn| release_claim(&state.sync, conn, &request.id))?;
+            continue;
+        }
         clashes::not_done(
             state,
             &request,

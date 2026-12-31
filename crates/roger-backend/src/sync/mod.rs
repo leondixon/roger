@@ -312,7 +312,13 @@ pub fn resume(state: &ServerState) -> Result<(), String> {
     if !state.hub_identity.hub && !was_on(state)? {
         return Ok(());
     }
-    turn_on(state).map(|_| ())
+    let journal = turn_on(state)?;
+    // why: versions that differ stop the first sync, and the hub must still be known without it.
+    let known = state
+        .db
+        .with_conn(|conn| journal.hub(conn).map_err(|e| e.to_string()))?;
+    *hold(&state.sync.hub_id) = known;
+    Ok(())
 }
 
 /// why: waiting changes go through the routes, so this has to come after those are ready.
@@ -547,8 +553,10 @@ async fn follow(state: &ServerState, link: Link) -> Result<(), String> {
     }
     stop_loops(&state.sync).await;
     state.sync.forget_shared_files();
-    *hold(&state.sync.link) = Some(link.clone());
-    *hold(&state.sync.hub_id) = None;
+    let had_a_hub = hold(&state.sync.link).replace(link.clone()).is_some();
+    if had_a_hub {
+        *hold(&state.sync.hub_id) = None;
+    }
     state.sync.set_repo_updates_seen(0);
     hold(&state.sync.seen).clear();
     take_asks(state, Asks::default());

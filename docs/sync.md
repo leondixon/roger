@@ -9,6 +9,7 @@ Each Mac runs a full Roger with its own database, and its window only ever talks
 - **The hub runs a thread only when you pick it by name.** The pick covers one thread, then the launcher goes back to Auto. If the hub is away or set to no project work, nothing starts and you are told why. A hub set to no project work is not offered at all.
 - Follow-ups from a card, grouped sub-threads and tickets started in a batch still start here.
 - **Writing to a thread that lives elsewhere** (a message, an answer, a plan edit) is saved here first, then carried out at its home. If that is the hub and it can be reached, this happens at once. Otherwise it waits, and Settings shows how many changes are waiting.
+- **Cancelling, stopping or deleting a thread, or cancelling its merge**, works from any connected Mac, wherever the thread runs, even when the hub runs another version. If its home is away, the request waits and Roger says so. Stop and cancel-merge give up after 10 minutes and a card tells you. The orchestrator chat can cancel, stop and delete too; an agent working on a thread cannot.
 - **Work that needs the thread's files** (diff, merge, terminal) goes through to the hub live, or is refused with the name of the Mac to use.
 - **A change is carried out once.** If a Mac stops halfway, or the change waited over 30 days, a card asks instead of trying again.
 - **Clashes are chosen by a person.** Edits to different lines are combined. Anything else becomes a card with both versions. An agent may recommend one, but agents and Turbo cannot pick.

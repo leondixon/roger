@@ -46,7 +46,7 @@ fn save_and_show(mac: &Mac, request: &Request) {
         .unwrap();
 }
 
-async fn tool(mac: &Mac, name: &str, args: Value) -> String {
+pub(super) async fn tool(mac: &Mac, name: &str, args: Value) -> String {
     let chat = mac
         .state
         .db
