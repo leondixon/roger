@@ -49,7 +49,7 @@ Boundaries are checked in CI by [`scripts/lint-boundaries.py`](../scripts/lint-b
   `roger-protocol` -> `roger-backend-models` -> `roger-workspace` -> `roger-db` -> `{roger-integrations, roger-runtime}` -> `roger-mcp` -> `roger-worker` -> `roger-coordination` (adds `roger-creator`) -> `roger-backend` (adds `roger-sync`).
 - **Asking upwards:** `roger-coordination` reaches the server through the `ServerPorts` trait (`ports.rs`): MCP tunnel, starting a thread on the hub, sync peers and hub name. `roger-backend` binds it as `HubPorts`; with nothing bound there are no peers and no MCP answers.
 - **Desktop UI stack (bottom-up):**
-  `roger-protocol` -> `roger-core` -> `{roger-tokens, roger-text, roger-layout, roger-gpu, roger-shell}` -> `roger-kit` (no `gpu`/`shell`) -> `roger-state` (adds `roger-sync`, no `gpu`/`shell`/`views`) -> `roger-views` (no `gpu`/`shell`) -> `roger-app` (top-level host). `roger-test` sits beside `roger-app` (uses `gpu`, `kit`, `state`; no `views`/`shell` in prod deps).
+  `roger-protocol` -> `roger-core` -> `{roger-tokens, roger-text, roger-layout, roger-gpu, roger-shell}` -> `roger-kit` (no `gpu`/`shell`) -> `roger-state` (adds `roger-sync`, no `gpu`/`shell`/`views`) -> `roger-views` (no `gpu`/`shell`) -> `roger-app` (top-level host). `roger-phone` runs `roger-views` for phones inside `roger-backend`; `roger-web`, the page on the phone, uses only `protocol`/`core`/`text`/`gpu` and the wire types of `roger-phone`. `roger-test` sits beside `roger-app` (uses `gpu`, `kit`, `state`; no `views`/`shell` in prod deps).
 
 ### Backend Module Layering (`BACKEND_ALLOWED`)
 

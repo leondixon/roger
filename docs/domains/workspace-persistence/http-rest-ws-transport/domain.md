@@ -4,7 +4,7 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 
 ## Owning Paths
 
-`crates/roger-backend/src/http/{mod,ws,chats,projects,settings,system,workers,workspace,integrations,devices,web}.rs`
+`crates/roger-backend/src/http/{mod,ws,chats,projects,settings,system,workers,workspace,integrations,devices,web,view,view_sessions}.rs`, `crates/roger-phone/` (session and wire), `crates/roger-web/` (the page)
 
 ## Core Types
 
@@ -40,3 +40,19 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 | Reload / Shutdown Handoff | File `<data_dir>/dev-reload-resume.json` (`http/chats.rs`) | `prepare_dev_reload` / `hand_off_threads_for_shutdown` -> `server.rs::spawn_startup_recovery` -> `resume_after_restart` | `DevReloadHandoff { chat_ids, orchestrator_task_ids, shutdown_task_ids, created_at_unix }` |
 
 - **Devices & PWA shell:** `http/devices.rs` serves `POST /api/devices/pairings`, `GET /api/devices`, `DELETE /api/devices/{id}`, `GET /api/devices/me` `GET|POST|DELETE /api/hub/devices*` (served on the hub, forwarded over the hub link on a member Mac) and the unauthenticated `POST /m/pair` (phones) and `POST /m/join` (Macs, which get a `member` bearer token); `http/web.rs` serves the PWA from `ROGER_WEB_DIR` | `<exe>/web` | `<exe>/../web` | `<exe>/../Resources/web` (where `scripts/bundle-macos.sh` puts it) at `GET /m[/*]` with CSP/nosniff headers and an `index.html` fallback. The `devices` table (`roger-db`) is never synced.
+
+## Phone view
+
+The page at `/m/` holds no app state. It opens one WebSocket, `GET /api/view` (`?demo=1` for demo data), paints what arrives and sends touches and typing back.
+
+```text
+page -> hub   Hello { version, viewport } | Resize | Input([InputEvent]) | Painted { seq }
+hub -> page   Outdated { version } | Frame { seq, background, paint, surfaces, caret, text_fields, status } | Open { url } | Copy { text }
+```
+
+- **Encoding:** `roger_phone::wire`, postcard; messages to the page are deflated. `paint` is a patch on the frame before it. Raise `WIRE_VERSION` when a wire type, `PaintCommand` or `InputEvent` changes; an older page is told `Outdated` and updates itself.
+- **Session:** `http/view_sessions.rs` keeps one session per device, each on its own thread, running `AppState` and `roger-views`. At most 30 frames a second, and one unpainted frame at a time. A closed page pauses it; after 30 minutes away it ends. At most 16 sessions (`503`).
+- **Access:** a paired phone or the hub token (`401`), from an allowed origin (`403`). The session calls `/api/*` with the phone's own cookie, so it can do no more than the phone may.
+- **Close codes:** `4000` opened elsewhere, `1008` revoked, `1003` unreadable, `1001` silent for 60 s or shutting down, `1011` session ended.
+- **Preferences:** `<data_dir>/phone-views/<device id>/ui-prefs.json`, deleted when the phone is revoked.
+- **Stays on the phone:** GPU painting and fonts, embedded pages (iframes), turning touches into `InputEvent`s, the keyboard, the pairing form and the offline shell.
