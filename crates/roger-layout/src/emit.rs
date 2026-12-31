@@ -434,6 +434,7 @@ fn walk_and_emit<'a>(
             follow_smooth: spec.follow_smooth,
             natural_height,
             measure_height: spec.measure_height,
+            on_pull: spec.on_pull.clone(),
             rows: spec.rows.as_ref().map(|window| RowWindow {
                 heights: layout_node.children[1..layout_node.children.len() - 1]
                     .iter()

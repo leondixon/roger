@@ -280,7 +280,8 @@ fn install_pointer(host: &Shared, canvas: &HtmlCanvasElement) -> Result<(), JsVa
 
     let h = Rc::clone(host);
     listen(target, "pointercancel", move |_: PointerEvent| {
-        h.borrow_mut().gestures.cancel();
+        let events = h.borrow_mut().gestures.cancel();
+        deliver(&h, events);
     })?;
 
     let h = Rc::clone(host);
