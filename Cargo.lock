@@ -3841,22 +3841,15 @@ name = "roger-web"
 version = "0.1.0-alpha.1"
 dependencies = [
  "console_error_panic_hook",
- "futures-util",
+ "gloo-timers",
  "js-sys",
  "roger-core",
  "roger-gpu",
- "roger-kit",
  "roger-phone",
- "roger-protocol",
- "roger-state",
  "roger-text",
- "roger-tokens",
- "roger-views",
- "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "web-time",
 ]
 
 [[package]]

@@ -1,13 +1,16 @@
 use roger_core::{
-    Border, Color, CornerRadii, FontKind, FontWeight, FrameOutput, InputEvent, PaintCommand, Point,
+    Border, Color, CornerRadii, FontKind, FontWeight, InputEvent, PaintCommand, PaintList, Point,
     PointerButton, Rect, Size, TextAlign, TextStyle,
 };
 
 pub trait FrameSource {
-    fn frame(&mut self, viewport: Size, scale: f32, time_sec: f64) -> FrameOutput;
-    fn input(&mut self, event: InputEvent);
-    fn wants_redraw(&self) -> bool {
-        false
+    fn paint(&mut self, viewport: Size, time_sec: f64, draw: &mut dyn FnMut(&PaintList));
+    fn input(&mut self, events: Vec<InputEvent>) -> Redraw;
+    fn resize(&mut self, _viewport: Size) {}
+    fn flush(&mut self) {}
+    fn drawn(&mut self) {}
+    fn tap_field(&mut self, _point: Point) -> Option<Rect> {
+        None
     }
     fn background(&self) -> Color {
         Color::rgb(0.07, 0.07, 0.09)
@@ -15,6 +18,15 @@ pub trait FrameSource {
     fn status(&self) -> String {
         String::new()
     }
+    fn seq(&self) -> Option<u64> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redraw {
+    Needed,
+    NotNeeded,
 }
 
 const ROW_HEIGHT: f32 = 56.0;
@@ -64,13 +76,13 @@ impl TestFrame {
 }
 
 impl FrameSource for TestFrame {
-    fn frame(&mut self, viewport: Size, _scale: f32, time_sec: f64) -> FrameOutput {
+    fn paint(&mut self, viewport: Size, time_sec: f64, draw: &mut dyn FnMut(&PaintList)) {
         self.last_viewport = viewport;
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
         let ink = Color::rgb(0.93, 0.93, 0.95);
         let muted = Color::rgb(0.6, 0.62, 0.68);
         let accent = Color::rgb(0.36, 0.52, 1.0);
-        let mut list = roger_core::PaintList::default();
+        let mut list = PaintList::default();
 
         list.push(panel(Rect::new(0.0, 0.0, viewport.width, viewport.height), 0.0, self.background()));
         list.push(text(Rect::new(16.0, 14.0, viewport.width - 32.0, 32.0), "Roger", FontKind::Sans, FontWeight::Bold, 26.0, ink));
@@ -123,22 +135,22 @@ impl FrameSource for TestFrame {
         }
         list.push(PaintCommand::PopClip);
 
-        FrameOutput {
-            paint_list: list,
-            ..FrameOutput::default()
-        }
+        draw(&list);
     }
 
-    fn input(&mut self, event: InputEvent) {
-        match event {
-            InputEvent::PointerMove(point) => self.pointer = point,
-            InputEvent::PointerDown { button: PointerButton::Primary, .. } => self.taps += 1,
-            InputEvent::PointerDown { button: PointerButton::Secondary, .. } => self.context_taps += 1,
-            InputEvent::Scroll { delta_y, .. } => {
-                self.scroll = (self.scroll + delta_y).clamp(0.0, self.max_scroll());
+    fn input(&mut self, events: Vec<InputEvent>) -> Redraw {
+        for event in events {
+            match event {
+                InputEvent::PointerMove(point) => self.pointer = point,
+                InputEvent::PointerDown { button: PointerButton::Primary, .. } => self.taps += 1,
+                InputEvent::PointerDown { button: PointerButton::Secondary, .. } => self.context_taps += 1,
+                InputEvent::Scroll { delta_y, .. } => {
+                    self.scroll = (self.scroll + delta_y).clamp(0.0, self.max_scroll());
+                }
+                _ => {}
             }
-            _ => {}
         }
+        Redraw::Needed
     }
 
     fn status(&self) -> String {

@@ -1,6 +1,7 @@
 use crate::gesture::TouchGestures;
-use crate::source::FrameSource;
-use crate::text_input;
+use crate::input::tapped_point;
+use crate::source::{FrameSource, Redraw};
+use crate::{surfaces, text_input};
 use roger_core::{InputEvent, Modifiers, Point, PointerButton, Size};
 use roger_gpu::{wgpu, GpuDevice, UiRenderer};
 use roger_text::FontEngine;
@@ -10,8 +11,6 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlCanvasElement, PointerEvent, WheelEvent};
 
-const SANS_FONT: &[u8] = include_bytes!("../../roger-phone/assets/fonts/Inter.ttf");
-const MONO_FONT: &[u8] = include_bytes!("../../roger-phone/assets/fonts/JetBrainsMono.ttf");
 const WHEEL_LINE_PX: f32 = 40.0;
 
 struct Host {
@@ -36,14 +35,14 @@ thread_local! {
     static HOST: RefCell<Option<std::rc::Weak<RefCell<Host>>>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn bundled_fonts() -> FontEngine {
-    FontEngine::from_font_bytes(SANS_FONT.to_vec(), MONO_FONT.to_vec())
-}
-
-pub fn request_redraw() {
-    wasm_bindgen_futures::spawn_local(async {
+// why: deferred, because the caller may run while the host is borrowed.
+pub(crate) fn request_frame(redraw: Redraw) {
+    wasm_bindgen_futures::spawn_local(async move {
         let host = HOST.with(|slot| slot.borrow().as_ref().and_then(std::rc::Weak::upgrade));
         if let Some(host) = host {
+            if redraw == Redraw::Needed {
+                host.borrow_mut().dirty = true;
+            }
             schedule(&host);
         }
     });
@@ -62,7 +61,6 @@ fn to_js(err: impl std::fmt::Display) -> JsValue {
 fn schedule(host: &Shared) {
     {
         let mut h = host.borrow_mut();
-        h.dirty = true;
         if h.raf_pending {
             return;
         }
@@ -75,17 +73,24 @@ fn schedule(host: &Shared) {
     }
 }
 
-fn deliver(host: &Shared, events: Vec<InputEvent>) {
+fn send(host: &Shared, events: Vec<InputEvent>) {
     if events.is_empty() {
         return;
     }
-    {
-        let mut h = host.borrow_mut();
-        for event in events {
-            h.source.input(event);
-        }
+    let mut h = host.borrow_mut();
+    if h.source.input(events) == Redraw::Needed {
+        h.dirty = true;
     }
+}
+
+fn deliver(host: &Shared, events: Vec<InputEvent>) {
+    let field = tapped_point(&events).and_then(|point| host.borrow_mut().source.tap_field(point));
+    send(host, events);
     schedule(host);
+    // why: focus() can end a composition, which calls back into `deliver`, so nothing may be borrowed here.
+    if let Some(field) = field {
+        text_input::focus_text_input(surfaces::on_page(field));
+    }
 }
 
 fn on_animation_frame(host: &Shared) {
@@ -94,29 +99,19 @@ fn on_animation_frame(host: &Shared) {
         h.raf_pending = false;
         h.gestures.tick(now_ms())
     };
-    deliver_without_schedule(host, tick);
+    send(host, tick);
     let keep_going = {
         let mut h = host.borrow_mut();
-        if h.dirty || h.source.wants_redraw() {
-            h.dirty = false;
-            h.render();
+        h.source.flush();
+        if h.dirty {
+            h.dirty = !h.render();
         }
-        h.gestures.is_animating() || h.source.wants_redraw()
+        h.show_state();
+        h.gestures.is_animating() || h.dirty
     };
     if keep_going {
         schedule(host);
     }
-}
-
-fn deliver_without_schedule(host: &Shared, events: Vec<InputEvent>) {
-    if events.is_empty() {
-        return;
-    }
-    let mut h = host.borrow_mut();
-    for event in events {
-        h.source.input(event);
-    }
-    h.dirty = true;
 }
 
 impl Host {
@@ -144,45 +139,64 @@ impl Host {
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.gpu.device, &self.config);
-            self.source.input(InputEvent::Resize(size));
+            self.source.resize(size);
+            self.dirty = true;
         }
-        self.dirty = true;
     }
 
-    fn render(&mut self) {
+    fn render(&mut self) -> bool {
         let time_sec = now_ms() / 1000.0;
-        let frame = self.source.frame(self.css_size, self.scale, time_sec);
         let output = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
             | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
                 self.surface.configure(&self.gpu.device, &self.config);
-                self.dirty = true;
-                return;
+                return false;
             }
-            _ => return,
+            _ => return false,
         };
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.renderer.render_to_view(
-            &self.gpu.device,
-            &self.gpu.queue,
-            &view,
-            self.config.format,
-            self.config.width,
-            self.config.height,
-            self.scale,
-            self.source.background(),
-            &frame.paint_list,
-            &self.fonts,
-        );
+        let background = self.source.background();
+        let Self {
+            source,
+            renderer,
+            gpu,
+            config,
+            fonts,
+            scale,
+            css_size,
+            ..
+        } = self;
+        source.paint(*css_size, time_sec, &mut |paint_list| {
+            renderer.render_to_view(
+                &gpu.device,
+                &gpu.queue,
+                &view,
+                config.format,
+                config.width,
+                config.height,
+                *scale,
+                background,
+                paint_list,
+                fonts,
+            );
+        });
         self.gpu.queue.present(output);
+        self.source.drawn();
         self.frames += 1;
+        true
+    }
+
+    fn show_state(&self) {
         let _ = self
             .canvas
             .set_attribute("data-frames", &self.frames.to_string());
         let _ = self.canvas.set_attribute("data-status", &self.source.status());
+        if let Some(seq) = self.source.seq() {
+            let _ = self.canvas.set_attribute("data-seq", &seq.to_string());
+        }
     }
 }
 
@@ -203,7 +217,7 @@ fn pointer_modifiers(event: &PointerEvent) -> Modifiers {
     }
 }
 
-fn listen<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
+pub(crate) fn listen<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
     target: &web_sys::EventTarget,
     name: &str,
     handler: impl FnMut(E) + 'static,
@@ -288,6 +302,11 @@ fn install_pointer(host: &Shared, canvas: &HtmlCanvasElement) -> Result<(), JsVa
         if event.pointer_type() != "touch" {
             deliver(&h, vec![InputEvent::PointerLeave]);
         }
+    })?;
+
+    // why: the browser would otherwise move focus off the text field, which closes the keyboard.
+    listen(target, "mousedown", |event: web_sys::Event| {
+        event.prevent_default();
     })?;
 
     listen(target, "contextmenu", |event: web_sys::Event| {
@@ -382,7 +401,7 @@ pub async fn run(source: Box<dyn FrameSource>) -> Result<(), JsValue> {
         .ok_or("missing #roger-canvas")?
         .dyn_into()?;
 
-    let fonts = bundled_fonts();
+    let fonts = roger_phone::fonts();
 
     let instance = GpuDevice::create_web_instance(webgpu_usable(&window));
     let surface = instance

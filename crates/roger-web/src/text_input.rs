@@ -11,7 +11,7 @@ thread_local! {
     static TEXTAREA: RefCell<Option<HtmlTextAreaElement>> = const { RefCell::new(None) };
 }
 
-pub fn focus_text_input(rect: Rect) {
+pub(crate) fn focus_text_input(rect: Rect) {
     TEXTAREA.with(|slot| {
         let slot = slot.borrow();
         let Some(area) = slot.as_ref() else {
@@ -26,7 +26,7 @@ pub fn focus_text_input(rect: Rect) {
     });
 }
 
-pub fn blur_text_input() {
+pub(crate) fn blur_text_input() {
     TEXTAREA.with(|slot| {
         if let Some(area) = slot.borrow().as_ref() {
             let _ = area.blur();

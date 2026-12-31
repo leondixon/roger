@@ -92,12 +92,23 @@ try {
     if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text());
   });
   page.on("pageerror", (e) => errors.push(String(e)));
+  const sockets = [];
+  const apiPaths = new Set();
+  page.on("websocket", (socket) => sockets.push(new URL(socket.url()).pathname));
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/api/")) apiPaths.add(pathname);
+  });
 
   await mkdir(outDir, { recursive: true });
   await page.goto(`${origin}/m/`);
   await page.waitForSelector("#pair-form", { timeout: 15000 });
   check(true, "an unpaired phone is asked for a code");
   await writeFile(join(outDir, "hub-pairing.png"), await page.screenshot());
+
+  await page.evaluate(() => localStorage.setItem("roger.ui-prefs", "{}"));
+  await page.reload();
+  await page.waitForSelector("#pair-form", { timeout: 15000 });
 
   await page.fill("#pair-code", "ZZZZ-ZZZZ");
   await page.click("#pair-submit");
@@ -114,9 +125,9 @@ try {
   const device = cookies.find((c) => c.name === "roger_device");
   check(Boolean(device?.httpOnly && device?.secure) && device?.value.startsWith("rgd_"), "device token is an HttpOnly, Secure rgd_ cookie");
 
-  await until(page, () => Number(document.querySelector("#roger-canvas")?.dataset.frames) > 0, 60000);
+  await until(page, () => Number(document.querySelector("#roger-canvas")?.dataset.seq) > 0, 60000);
   await until(page, () => (document.querySelector("#roger-canvas")?.dataset.status || "").includes("Connected"), 30000);
-  check(true, "the Roger views render and the live socket connects");
+  check(true, "the view socket connects and its first frame is drawn");
   console.log(`gpu backend: ${await page.getAttribute("#roger-canvas", "data-backend")}`);
   await sleep(800);
   const home = await page.screenshot();
@@ -144,6 +155,22 @@ try {
   await writeFile(join(outDir, "hub-cards.png"), cards);
   check(!cards.equals(more), "tapping Cards opens it");
 
+  check(sockets.length === 1 && sockets[0] === "/api/view", `the page opens one view socket (${sockets.join(", ")})`);
+  const allowed = new Set(["/api/view", "/api/devices/me", "/api/agents"]);
+  const others = [...apiPaths].filter((path) => !allowed.has(path));
+  check(others.length === 0, `the page calls no other API${others.length ? `: ${others.join(", ")}` : ""}`);
+  check((await page.evaluate(() => localStorage.length)) === 0, "nothing is stored on the phone");
+
+  await page.reload();
+  await until(page, () => Number(document.querySelector("#roger-canvas")?.dataset.seq) > 0, 60000);
+  let reloaded = await page.screenshot();
+  for (let i = 0; i < 20 && !reloaded.equals(cards); i++) {
+    await sleep(500);
+    reloaded = await page.screenshot();
+  }
+  await writeFile(join(outDir, "hub-reloaded.png"), reloaded);
+  check(reloaded.equals(cards), "a page reload returns to the same screen");
+
   const listed = await (await api("/api/devices")).json();
   const paired = (listed.devices || []).find((d) => d.name === "E2E iPhone");
   check(Boolean(paired), "the hub lists the paired phone");
@@ -156,12 +183,10 @@ try {
 
   const revoked = await api(`/api/devices/${paired.id}`, { method: "DELETE" });
   check(revoked.ok, "the hub token revokes the phone");
-  await sleep(500);
+  await page.waitForSelector("#pair-form", { timeout: 30000 });
+  check(true, "a revoked phone is asked to pair again without a manual reload");
   const after = await page.evaluate(async () => (await fetch("/api/devices/me")).status);
   check(after === 401, "a revoked phone is signed out");
-  await page.reload();
-  await page.waitForSelector("#pair-form", { timeout: 15000 });
-  check(true, "a revoked phone is asked to pair again");
 
   check(errors.length === 0, `no console errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
 } catch (err) {
