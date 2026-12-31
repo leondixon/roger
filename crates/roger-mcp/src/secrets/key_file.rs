@@ -1,9 +1,7 @@
-use super::legacy_keychain::OldKeychain;
 use super::{create_private, decode_key, Fault, Key, B64};
 use base64::Engine;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 const DATA_DIR_KEY: &str = "mcp_secrets.key";
 
@@ -13,7 +11,6 @@ pub(super) struct KeyPlace {
     previous: Option<PathBuf>,
     shared: bool,
     private_folder: bool,
-    pub keychain: Option<Arc<dyn OldKeychain>>,
 }
 
 impl KeyPlace {
@@ -23,7 +20,6 @@ impl KeyPlace {
             previous: None,
             shared: false,
             private_folder: false,
-            keychain: None,
         }
     }
 
@@ -33,11 +29,7 @@ impl KeyPlace {
     pub fn system(data_dir: &Path) -> Result<Self, Fault> {
         let home = dirs::home_dir()
             .ok_or_else(|| Fault::Other("Roger can't find your home folder".to_string()))?;
-        Ok(Self::per_folder(
-            &home,
-            data_dir,
-            Some(Arc::new(super::legacy_keychain::MacKeychain)),
-        ))
+        Ok(Self::per_folder(&home, data_dir))
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -51,11 +43,7 @@ impl KeyPlace {
     }
 
     #[cfg(any(target_os = "macos", test))]
-    pub fn per_folder(
-        home: &Path,
-        data_dir: &Path,
-        keychain: Option<Arc<dyn OldKeychain>>,
-    ) -> Self {
+    pub fn per_folder(home: &Path, data_dir: &Path) -> Self {
         let digest = ring::digest::digest(
             &ring::digest::SHA256,
             canonical(data_dir).as_os_str().as_encoded_bytes(),
@@ -66,7 +54,6 @@ impl KeyPlace {
             previous: None,
             shared: false,
             private_folder: true,
-            keychain,
         }
     }
 
@@ -79,7 +66,6 @@ impl KeyPlace {
                 previous: Some(in_data_dir),
                 shared: true,
                 private_folder: false,
-                keychain: None,
             },
             _ => Self::in_data_dir(data_dir),
         }
@@ -129,7 +115,7 @@ impl KeyPlace {
         read_key(&self.path)?.ok_or_else(|| Fault::KeyMissing(self.path.clone()))
     }
 
-    pub fn make_folder(&self) -> Result<(), Fault> {
+    fn make_folder(&self) -> Result<(), Fault> {
         let Some(folder) = self.path.parent() else {
             return Ok(());
         };

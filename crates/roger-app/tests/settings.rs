@@ -563,29 +563,18 @@ fn hub_section_shows_a_saved_token_and_says_why_one_cannot_be_used() {
     assert!(app.state().features.settings.hub.has_saved_token);
     shots(&mut app, "hub-token-saved");
 
-    for (name, message) in [
-        (
-            "hub-token-import-failed",
-            "Roger couldn't move the hub token out of the Keychain (macOS answered with status \
-             -128). Paste the hub token or pair again.",
-        ),
-        (
-            "hub-token-exposed",
-            "Other users of this computer can open the hub token in /Users/sam/Library/Application \
-             Support/Clankers/hub_token. Run: chmod 600 '/Users/sam/Library/Application \
-             Support/Clankers/hub_token'",
-        ),
-    ] {
-        app.state_mut().apply_hub_event(HubEvent::TokenStatus {
-            saved: Err(message.into()),
-        });
-        run(
-            &mut app,
-            json!([{ "op": "assert_node", "test_id": "hub-status", "label_contains": message }]),
-        );
-        assert!(!app.state().features.settings.hub.has_saved_token);
-        shots(&mut app, name);
-    }
+    let message = "Other users of this computer can open the hub token in /Users/sam/Library/\
+                   Application Support/Clankers/hub_token. Run: chmod 600 '/Users/sam/Library/\
+                   Application Support/Clankers/hub_token'";
+    app.state_mut().apply_hub_event(HubEvent::TokenStatus {
+        saved: Err(message.into()),
+    });
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "hub-status", "label_contains": message }]),
+    );
+    assert!(!app.state().features.settings.hub.has_saved_token);
+    shots(&mut app, "hub-token-exposed");
 }
 
 #[test]

@@ -235,7 +235,13 @@ pub fn is_reportable_api_failure(method: &str, path: &str, status: Option<u16>) 
         .is_some_and(|mut rest| matches!(rest.next(), Some("linear" | "slack")));
     // why: 502 here means Slack itself failed, and the panel polls it in the background.
     let is_slack_outage = status == 502 && path.starts_with("/api/orchestrator/slack-threads");
-    if is_integration || is_slack_outage {
+    // why: the backend answers 503 when the hub it forwards to is off or asleep, which the hub
+    // status already shows.
+    let is_hub_outage = status == 503
+        && (path == "/api/hub/update"
+            || path == "/api/hub/devices"
+            || path.starts_with("/api/hub/devices/"));
+    if is_integration || is_slack_outage || is_hub_outage {
         return false;
     }
     status >= 500 || (method == "GET" && is_artifact_load(path))

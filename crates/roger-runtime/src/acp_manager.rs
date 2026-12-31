@@ -40,6 +40,8 @@ use uuid::Uuid;
 const ANTIGRAVITY_USAGE_RECHECK: Duration = Duration::from_secs(120);
 const PERMISSION_TIMEOUT_SECS: u64 = 300;
 const CANCEL_GRACE_SECS: u64 = 5;
+const RECONNECT_DELAYS_SECS: [u64; 6] = [2, 15, 30, 60, 120, 300];
+const RECONNECT_PROMPT: &str = "The connection to the API dropped and your last reply was cut off. Continue from where you left off. If you had not started, answer the user's last message.";
 
 // ============================================================================
 // Scoped Agent Session Tokens
@@ -1634,6 +1636,7 @@ impl AcpSessionManager {
             let mut denied_decision_chat_permission = false;
             let mut recovered_permission_denial = false;
             let mut recovered_empty_turn = false;
+            let mut reconnects = 0;
 
         loop {
             let next_line = if cancelled {
@@ -1715,6 +1718,34 @@ impl AcpSessionManager {
                             .and_then(Value::as_str)
                             .unwrap_or("ACP session/prompt error")
                             .to_string();
+                        let reconnect_delay = RECONNECT_DELAYS_SECS
+                            .get(reconnects)
+                            .filter(|_| engine_errors::is_connection_lost(&emsg));
+                        if let Some(&secs) = reconnect_delay {
+                            reconnects += 1;
+                            let notice =
+                                format!("Connection lost. Trying again in {secs} seconds.");
+                            let _ = tx.send(AcpStreamEvent::Thought(notice)).await;
+                            tokio::select! {
+                                _ = &mut cancel_rx => break,
+                                _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
+                            }
+                            if emitted_any_delta {
+                                let _ = tx.send(AcpStreamEvent::Delta("\n\n".into())).await;
+                            }
+                            emitted_turn_usage = false;
+                            match session.transport.send_prompt(&sid, RECONNECT_PROMPT).await {
+                                Ok(next_rpc_id) => {
+                                    prompt_rpc_id = next_rpc_id;
+                                    continue;
+                                }
+                                Err(e) => {
+                                    saw_error_or_eof = true;
+                                    turn_result = Err(e);
+                                    break;
+                                }
+                            }
+                        }
                         turn_result =
                             Err(engine_errors::translate_session_error(&agent_cfg, emsg));
                     }
@@ -1855,6 +1886,7 @@ impl AcpSessionManager {
                                 continue;
                             }
                             emitted_any_activity = true;
+                            reconnects = 0;
                             for notice in release_mcp_notices_for(
                                 &mut session.mcp_notices.held_mcp_notices,
                                 update,

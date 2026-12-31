@@ -716,10 +716,14 @@ async fn bring_up(
     let incoming = layout.incoming_dir(&record.id);
     let warnings = clone_repos(receiver, record, &incoming, keys).await?;
 
-    // why: the new hub's keys take over this folder's key file, so an earlier hub's Keychain key
-    // has to be moved first or undoing this start could not open its saved keys.
+    // why: on Linux both hubs share one key file, so a key still inside the earlier hub's folder
+    // has to move there first or undoing this start could not open its saved keys.
     let earlier = layout.data_dir();
-    blocking(move || SecretStore::open(&earlier).import_old_key()).await?;
+    blocking(move || {
+        SecretStore::open(&earlier).settle_key();
+        Ok(())
+    })
+    .await?;
     swap_in(&layout, record)?;
     let data_dir = layout.data_dir();
     let (store_dir, secrets) = (data_dir.clone(), keys.clone());

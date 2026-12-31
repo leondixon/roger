@@ -1,5 +1,4 @@
 mod key_file;
-mod legacy_keychain;
 mod reset;
 #[cfg(test)]
 mod tests;
@@ -25,15 +24,13 @@ type Entries = BTreeMap<String, String>;
 
 static USES_SYSTEM_KEY: AtomicBool = AtomicBool::new(false);
 
-/// why: only the real program may keep keys outside the data folder or read the old Keychain item,
-/// so it asks for it. Tests in any crate get a key file in their own data folder.
+/// why: only the real program may keep keys outside the data folder, so it asks for it. Tests in
+/// any crate get a key file in their own data folder.
 pub fn use_system_key() {
     USES_SYSTEM_KEY.store(true, Ordering::Relaxed);
 }
 
 enum Fault {
-    KeychainUnavailable(String),
-    KeychainKeyWrong(PathBuf),
     KeyMissing(PathBuf),
     KeyDamaged(PathBuf),
     WrongKey(PathBuf),
@@ -45,14 +42,6 @@ enum Fault {
 impl Fault {
     fn message(&self, data_dir: &Path) -> String {
         match self {
-            Self::KeychainUnavailable(detail) => format!(
-                "Roger couldn't move its saved keys out of the Keychain ({detail}). Unlock the Keychain and restart Roger. Nothing was changed."
-            ),
-            Self::KeychainKeyWrong(path) => format!(
-                "The old key in the Keychain can't open Roger's saved keys, so no key file was written at {}. {}",
-                path.display(),
-                start_over(data_dir)
-            ),
             Self::KeyMissing(path) => format!(
                 "Roger's key file is missing, so its saved keys can't be opened: {}. {}",
                 path.display(),
@@ -131,7 +120,7 @@ impl SecretStore {
             let Some(sealed) = entries.get(name) else {
                 return Ok(None);
             };
-            let key = self.unlock(cached, &entries)?;
+            let key = self.unlock(cached)?;
             match open(&key, name, sealed) {
                 Some(plain) => Ok(Some(plain)),
                 None => Err(self.unopenable(&key, name, &entries)?),
@@ -218,19 +207,10 @@ impl SecretStore {
         })
     }
 
-    pub fn import_old_key(&self) -> Result<(), String> {
-        self.locked(|cached| {
-            let Ok(entries) = self.read_entries() else {
-                return Ok(());
-            };
-            if entries.is_empty() {
-                return Ok(());
-            }
-            match self.unlock(cached, &entries) {
-                Err(unavailable @ Fault::KeychainUnavailable(_)) => Err(unavailable),
-                _ => Ok(()),
-            }
-        })
+    pub fn settle_key(&self) {
+        if let Err(e) = self.locked(|_| self.place()?.load().map(|_| ())) {
+            eprintln!("[mcp_secrets] could not settle the key: {e}");
+        }
     }
 
     pub fn forget_folder_key(&self) -> Result<(), String> {
@@ -268,24 +248,20 @@ impl SecretStore {
         }
     }
 
-    fn unlock(&self, cached: &mut Option<Key>, entries: &Entries) -> Result<Key, Fault> {
+    fn unlock(&self, cached: &mut Option<Key>) -> Result<Key, Fault> {
         if let Some(key) = *cached {
             return Ok(key);
         }
         let place = self.place()?;
-        let key = match place.load()? {
-            Some(key) => {
-                legacy_keychain::finish_import(&place, &self.data_dir, &key);
-                key
-            }
-            None => legacy_keychain::import(&place, &self.data_dir, entries)?,
-        };
+        let key = place
+            .load()?
+            .ok_or_else(|| Fault::KeyMissing(place.path.clone()))?;
         *cached = Some(key);
         Ok(key)
     }
 
     fn proven_key(&self, cached: &mut Option<Key>, entries: &Entries) -> Result<Key, Fault> {
-        let key = self.unlock(cached, entries)?;
+        let key = self.unlock(cached)?;
         if opens_any(&key, entries) {
             Ok(key)
         } else {
@@ -296,10 +272,7 @@ impl SecretStore {
     fn current_or_new(&self, cached: &mut Option<Key>) -> Result<Key, Fault> {
         let place = self.place()?;
         let key = match place.load()? {
-            Some(key) => {
-                legacy_keychain::finish_import(&place, &self.data_dir, &key);
-                key
-            }
+            Some(key) => key,
             None => place.publish(&random::<KEY_LEN>()?)?,
         };
         *cached = Some(key);
