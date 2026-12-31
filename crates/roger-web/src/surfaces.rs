@@ -1,12 +1,45 @@
-use roger_core::{Rect, Size, WebContent, WebSurface};
+use roger_core::{Rect, WebContent};
+use roger_phone::wire::Surface;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, HtmlIFrameElement};
 
 struct Shown {
     frame: HtmlIFrameElement,
-    content: WebContent,
+    content: Rc<WebContent>,
+}
+
+pub(crate) struct Placed {
+    id: String,
+    content: Rc<WebContent>,
+    bounds: Rect,
+    visible: Rect,
+    corner_radius: f32,
+}
+
+pub(crate) fn resolve(surfaces: Vec<Surface>, before: &[Placed]) -> Result<Vec<Placed>, String> {
+    surfaces
+        .into_iter()
+        .map(|surface| {
+            let content = match surface.content {
+                Some(content) => Rc::new(content),
+                None => before
+                    .iter()
+                    .find(|placed| placed.id == surface.id)
+                    .map(|placed| Rc::clone(&placed.content))
+                    .ok_or_else(|| format!("surface {} came without its content", surface.id))?,
+            };
+            Ok(Placed {
+                id: surface.id,
+                content,
+                bounds: surface.bounds,
+                visible: surface.visible,
+                corner_radius: surface.corner_radius,
+            })
+        })
+        .collect()
 }
 
 thread_local! {
@@ -57,9 +90,9 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-fn place(frame: &HtmlIFrameElement, surface: &WebSurface, viewport: Size) {
+fn place(frame: &HtmlIFrameElement, surface: &Placed) {
     let bounds = on_page(surface.bounds);
-    let visible = surface.visible_rect(viewport);
+    let visible = surface.visible;
     let top = (visible.y - surface.bounds.y).max(0.0);
     let left = (visible.x - surface.bounds.x).max(0.0);
     let bottom = (surface.bounds.bottom() - visible.bottom()).max(0.0);
@@ -78,7 +111,7 @@ fn place(frame: &HtmlIFrameElement, surface: &WebSurface, viewport: Size) {
     let _ = style.set_property("display", if hidden { "none" } else { "block" });
 }
 
-pub(crate) fn sync(surfaces: &[WebSurface], viewport: Size) {
+pub(crate) fn sync(surfaces: &[Placed]) {
     let Some(document) = web_sys::window().and_then(|w| w.document()) else {
         return;
     };
@@ -102,12 +135,12 @@ pub(crate) fn sync(surfaces: &[WebSurface], viewport: Size) {
                     surface.id.clone(),
                     Shown {
                         frame,
-                        content: surface.content.clone(),
+                        content: Rc::clone(&surface.content),
                     },
                 );
             }
             if let Some(entry) = shown.get(&surface.id) {
-                place(&entry.frame, surface, viewport);
+                place(&entry.frame, surface);
             }
         }
     });
