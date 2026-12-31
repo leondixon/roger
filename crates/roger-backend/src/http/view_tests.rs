@@ -525,7 +525,6 @@ async fn a_session_calls_the_address_the_backend_listens_on() {
 }
 
 #[tokio::test]
-#[ignore = "needs the roger-phone session slice: spawn is still a stub on this branch"]
 async fn a_paired_phone_sees_the_real_ui_connect() {
     let hub = start_custom(MASTER, |_| {}).await;
     let (_, cookie) = hub.pair().await;
