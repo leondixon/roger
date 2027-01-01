@@ -1,8 +1,9 @@
-use super::fixtures::{spawn_test_server, init_temp_git_repo};
+use super::fixtures::{init_temp_git_repo, post_json, spawn_test_server};
 use super::super::*;
 use super::super::store::{self, CreateOrchDecisionParams, CreateOrchTaskParams};
 use super::super::types::*;
 use crate::db::Database;
+use crate::state::AppState;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -739,3 +740,165 @@ async fn decision_chat_routes_persistence_validation_and_cascade() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+
+fn seed_card(state: &AppState, tmp: &std::path::Path, kind: &str) -> (OrchTask, OrchDecision) {
+    // why: Without a registered mock, turns for a "mock" task fall back to the real `agy` CLI.
+    assert!(
+        crate::runtime::agent_registry::resolve_mock_acp_binary().is_some(),
+        "run `cargo build --bin roger-mock-acp` first"
+    );
+    state
+        .agents
+        .upsert(crate::models::UpsertAgentReq {
+            id: "mock".into(),
+            name: "Mock ACP Agent".into(),
+            description: String::new(),
+            transport: "acp".into(),
+            command: "roger-mock-acp".into(),
+            args: vec![],
+            env: Default::default(),
+            default_model: "mock-default".into(),
+            enabled: true,
+        })
+        .unwrap();
+    let mut settings = state.db.get_settings().unwrap();
+    settings.antigravity_working_dir = tmp.to_string_lossy().to_string();
+    state.db.save_settings(&settings).unwrap();
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Unsent answer".into(),
+            goal: "Keep the answer when it can't be sent".into(),
+            agent_id: "mock".into(),
+            model: "mock-default".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let decision = store::create_decision(
+        &state.db,
+        CreateOrchDecisionParams {
+            task_id: task.id.clone(),
+            kind: Some(kind.into()),
+            title: "Card".into(),
+            question: "Which way?".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    (task, decision)
+}
+
+fn exclude_this_machine(state: &AppState, excluded: bool) {
+    let mut settings = state.db.get_settings().unwrap();
+    settings.node_routing_excluded_nodes = excluded.then(|| "local".to_string()).into_iter().collect();
+    state.db.save_settings(&settings).unwrap();
+}
+
+fn sent_prompts(state: &AppState, task_id: &str) -> Vec<String> {
+    store::list_task_messages(&state.db, task_id)
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.role == "user")
+        .map(|m| m.content)
+        .collect()
+}
+
+fn assert_card_still_open(state: &AppState, task_id: &str, decision_id: &str) {
+    let card = store::get_decision(&state.db, decision_id).unwrap().unwrap();
+    assert_eq!(card.status, "pending");
+    assert_eq!(card.answer, None);
+    assert_eq!(card.outcome, None);
+    assert_eq!(card.resolved_at, None);
+    assert!(sent_prompts(state, task_id).is_empty());
+}
+
+#[tokio::test]
+async fn plan_approval_that_cannot_be_sent_reopens_the_card_and_keeps_comments_open() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let (task, decision) = seed_card(&state, &tmp, "plan");
+    let spec = store::create_artifact(
+        &state.db,
+        store::CreateOrchArtifactParams {
+            task_id: task.id.clone(),
+            decision_id: Some(decision.id.clone()),
+            kind: "spec".into(),
+            title: "Plan".into(),
+            path: None,
+            content: Some("## Overview\nDo the thing.".into()),
+            metadata: None,
+        },
+    )
+    .unwrap();
+    let comment = store::create_artifact_annotation(
+        &state.db,
+        store::CreateOrchAnnotationParams {
+            artifact_id: spec.id.clone(),
+            task_id: task.id.clone(),
+            body: "Cover the retry path too".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let url = format!("{base}/api/orchestrator/decisions/{}/resolve", decision.id);
+    let comment_status = || {
+        store::get_artifact_annotation(&state.db, &comment.id)
+            .unwrap()
+            .unwrap()
+            .status
+    };
+
+    exclude_this_machine(&state, true);
+    let (status, body) = post_json(url.clone(), json!({ "action": "approve" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("Could not send your answer to the thread: ")),
+        "{body}"
+    );
+    assert_card_still_open(&state, &task.id, &decision.id);
+    assert_eq!(comment_status(), "open");
+
+    exclude_this_machine(&state, false);
+    let (status, body) = post_json(url, json!({ "action": "approve" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "resolved");
+    assert_eq!(comment_status(), "sent");
+    let prompts = sent_prompts(&state, &task.id);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("Cover the retry path too"));
+
+    state.orchestrator.stop_active_task(&task.id).await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn decision_answer_that_cannot_be_sent_reopens_the_card() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let (task, decision) = seed_card(&state, &tmp, "decision");
+    let url = format!("{base}/api/orchestrator/decisions/{}/resolve", decision.id);
+    let answer = json!({ "answer": "Take the left fork" });
+
+    exclude_this_machine(&state, true);
+    let (status, body) = post_json(url.clone(), answer.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("Could not send your answer to the thread: ")),
+        "{body}"
+    );
+    assert_card_still_open(&state, &task.id, &decision.id);
+
+    exclude_this_machine(&state, false);
+    let (status, body) = post_json(url, answer).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "resolved");
+    let prompts = sent_prompts(&state, &task.id);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("Take the left fork"));
+
+    state.orchestrator.stop_active_task(&task.id).await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
