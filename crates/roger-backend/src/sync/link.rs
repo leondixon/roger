@@ -73,6 +73,7 @@ fn hub_client() -> Result<reqwest::Client, String> {
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .connect_timeout(Duration::from_secs(4))
+        .tcp_keepalive(Duration::from_secs(30))
         .build()
         .map_err(|e| format!("start the hub connection: {e}"))
 }

@@ -4,7 +4,7 @@ use crate::worker::protocol::{
     WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus, WorkerProbeResponse, WorkerTelemetry,
     WORKER_PROTOCOL_VERSION,
 };
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use roger_protocol::{AdoptReply, HubWorkersResponse};
 
@@ -651,4 +651,102 @@ async fn connect_and_disconnect_publish_hub_info_updated_and_decode_minimal_hub_
         serde_json::from_value(minimal).expect("minimal worker payload from older hub should decode");
     assert_eq!(parsed.id, "node_legacy");
     assert_eq!(parsed.name, "Legacy Worker");
+}
+
+#[tokio::test]
+async fn slow_worker_update_forwarded_from_member_does_not_timeout_as_unreachable_hub() {
+    let (mut hub, laptop) = pair().await;
+    laptop.connect(&hub).await;
+    laptop.in_step().await;
+    laptop
+        .state
+        .sync
+        .set_forward_timeout(Duration::from_millis(150));
+
+    let probe = make_probe_response("worker-slow-1");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let fake_worker_app = Router::new()
+        .route(
+            "/worker/probe",
+            get(move || {
+                let probe = probe.clone();
+                async move {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    Json(probe)
+                }
+            }),
+        )
+        .route(
+            "/worker/update",
+            post(|| async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                Json(json!({ "ok": true }))
+            }),
+        );
+    let fake_worker = tokio::spawn(async move {
+        let _ = axum::serve(listener, fake_worker_app).await;
+    });
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let secret_key = "worker/node_slow/token".to_string();
+    hub.state.mcp.secrets().set(&secret_key, "rgw_slow").unwrap();
+    hub.state
+        .db
+        .insert_worker_node(&WorkerNodeRecord {
+            id: "node_slow".to_string(),
+            worker_id: Some("worker-slow-1".to_string()),
+            moved_to_hub: None,
+            name: "Slow Box".to_string(),
+            tailscale_url: format!("http://{addr}"),
+            token_secret_key: secret_key,
+            enabled: true,
+            no_project_work: false,
+            auto_sync_configs: false,
+            routing_priority: 100,
+            max_slots_override: None,
+            status: WorkerNodeStatus::Online,
+            capabilities: WorkerCapabilities {
+                os: Some(std::env::consts::OS.to_string()),
+                arch: Some(std::env::consts::ARCH.to_string()),
+                can_self_update: Some(true),
+                ..Default::default()
+            },
+            telemetry: WorkerTelemetry::default(),
+            synced_config_hash: None,
+            synced_config_at: None,
+            last_seen_at: None,
+            last_error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+        .unwrap();
+
+    let timed_out = crate::sync::forward_to_hub(
+        &laptop.state,
+        reqwest::Method::POST,
+        "/api/workers/node_slow/test",
+        None,
+    )
+    .await;
+    assert_eq!(timed_out.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+
+    let (status, body) = laptop
+        .call(Method::POST, "/api/workers/node_slow/update", Value::Null)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["update_status"]["state"], "restarting");
+
+    let (status, list) = laptop.call(Method::GET, "/api/workers", Value::Null).await;
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(list["workers"][0]["update_status"]["state"], "restarting");
+
+    hub.go_offline().await;
+    let (status, body) = laptop
+        .call(Method::POST, "/api/workers/node_slow/update", Value::Null)
+        .await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"], "The hub can't be reached.");
+
+    fake_worker.abort();
 }
