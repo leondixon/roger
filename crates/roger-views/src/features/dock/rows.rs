@@ -285,6 +285,9 @@ fn indicator(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -
     if blocked && !live {
         return slot(super::dot(tokens.text_muted.with_alpha(0.7)));
     }
+    if task.is_safeguard_blocked() && task.status == OrchTaskStatus::NeedsDecision {
+        return slot(Element::icon(IconKind::ShieldAlert, tokens.warning, 12.0));
+    }
     if let Some(identity) = dock.crew.get(&task.id).filter(|_| {
         needs_card(section) || task.status == OrchTaskStatus::Running
     }) {
@@ -474,7 +477,13 @@ fn meta(
     } else {
         describe_thread_status(task).label
     };
-    Some(DetailSpec::Status(status.to_string(), detail_color))
+    let status_color = if task.is_safeguard_blocked() && task.status == OrchTaskStatus::NeedsDecision
+    {
+        dock.ctx.tokens.warning
+    } else {
+        detail_color
+    };
+    Some(DetailSpec::Status(status.to_string(), status_color))
 }
 
 #[derive(Clone, Copy)]
@@ -1566,7 +1575,11 @@ fn sub_row(dock: &Dock<'_, '_>, task: &OrchTask, name: &str) -> Element {
                 subthread_state_label(task, has_card),
                 10.0,
                 FontWeight::Regular,
-                tokens.text_muted,
+                if task.is_safeguard_blocked() && task.status == OrchTaskStatus::NeedsDecision {
+                    tokens.warning
+                } else {
+                    tokens.text_muted
+                },
             )
             .with_style(LayoutStyle::default().shrink(0.0)),
         )

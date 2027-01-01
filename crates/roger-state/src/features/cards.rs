@@ -45,6 +45,7 @@ use roger_core::{
 use roger_protocol::{
     Attachment, MachineRunPhase, OrchDecision, OrchDecisionQuestion, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
     PermissionRequestEvent, PlanCommand, PlanReplyMessageBody, ResolveDecisionBody,
+    SAFEGUARD_REWRITE_OPTION_ID,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -170,6 +171,8 @@ impl AppState {
                     }
                 }
                 let picking_other = option_id.is_none();
+                let picking_rewrite =
+                    option_id.as_deref() == Some(SAFEGUARD_REWRITE_OPTION_ID);
                 if !picking_other && self.is_plan_question_open(&decision_id, &question_id) {
                     self.plan_step = 0;
                 }
@@ -178,7 +181,7 @@ impl AppState {
                 }
                 self.answer_mut(&decision_id, question_id.clone()).option_id =
                     option_id.unwrap_or_else(|| PLAN_OTHER_OPTION_ID.to_string());
-                if picking_other {
+                if picking_other || picking_rewrite {
                     let is_plan = self
                         .decision_by_id(&decision_id)
                         .is_some_and(is_plan_decision);
@@ -747,6 +750,11 @@ impl AppState {
                 section_headings: &section_headings,
                 files: &files_by_question,
             })
+        } else if option.is_some_and(|o| o.id == SAFEGUARD_REWRITE_OPTION_ID) {
+            if note.is_empty() {
+                return Err("Write the replacement request first".to_string());
+            }
+            note.to_string()
         } else {
             let lead = option.map_or(custom, |option| option.label.as_str());
             match (lead.is_empty(), note.is_empty()) {

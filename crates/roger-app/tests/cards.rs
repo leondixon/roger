@@ -3274,3 +3274,84 @@ fn plan_side_chat_shows_animated_typing_dots_below_user_message_while_working() 
     assert!(finished.ui_tree.find_by_test_id("plan-side-working").is_none());
     assert!(finished.ui_tree.find_by_test_id("chat-typing-dots").is_none());
 }
+
+#[test]
+fn safeguard_block_card_and_labels() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "otask_sg".into(),
+        ticket_number: 42,
+        title: "Audit authentication flow".into(),
+        status: OrchTaskStatus::NeedsDecision,
+        project_id: Some("p1".into()),
+        agent_id: "claude".into(),
+        model: "opus-low".into(),
+        routing_slot: Some(roger_protocol::RoutingSlot::Medium),
+        safeguard_block: Some(roger_protocol::SafeguardBlockInfo {
+            agent_id: "claude".into(),
+            model: "opus-low".into(),
+            reason: "Provider safety filter rejected this request.".into(),
+            message_id: Some("omsg_1".into()),
+            at: "2027-01-01T22:00:00Z".into(),
+        }),
+        ..Default::default()
+    }];
+    state.decisions = vec![OrchDecision {
+        id: "odec_sg".into(),
+        task_id: "otask_sg".into(),
+        kind: "decision".into(),
+        title: "Blocked by Claude's safeguards".into(),
+        question: "Provider safety filter rejected this request.".into(),
+        options: vec![
+            OrchDecisionOption {
+                id: roger_protocol::SAFEGUARD_SWITCH_OPTION_ID.into(),
+                label: "Switch to Gemini · medium".into(),
+                description: Some("Resends the blocked request there".into()),
+                recommended: true,
+                routing: Some(roger_protocol::RoutingPick {
+                    preset: Some("Gemini".into()),
+                    slot: Some(roger_protocol::RoutingSlot::Medium),
+                }),
+                ..Default::default()
+            },
+            OrchDecisionOption {
+                id: roger_protocol::SAFEGUARD_REWRITE_OPTION_ID.into(),
+                label: "Rewrite the request".into(),
+                description: Some("Your text replaces the blocked message".into()),
+                ..Default::default()
+            },
+            OrchDecisionOption {
+                id: roger_protocol::SAFEGUARD_STOP_OPTION_ID.into(),
+                label: "Stop this thread".into(),
+                description: Some("Keeps the branch and its changes".into()),
+                ..Default::default()
+            },
+        ],
+        status: "pending".into(),
+        ..Default::default()
+    }];
+    let mut inspector_state = state.clone();
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "decision-safeguard-badge", "label_contains": "Blocked by safeguards" },
+            { "op": "assert_node", "test_id": "card-status", "label_contains": "Blocked by safeguards" }
+        ]),
+    );
+    shots(&mut app, "safeguard-card");
+
+    inspector_state.apply_action(UiAction::OpenInspector {
+        task_id: "otask_sg".into(),
+        tab: roger_core::InspectorTab::Diff,
+    });
+    let mut inspector_app = harness(inspector_state);
+    run(
+        &mut inspector_app,
+        json!([
+            { "op": "assert_node", "test_id": "inspector-safeguard-badge", "label_contains": "Blocked by safeguards" }
+        ]),
+    );
+    shots(&mut inspector_app, "safeguard-inspector");
+}

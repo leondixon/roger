@@ -99,6 +99,7 @@ pub fn subthread_state_label(task: &OrchTask, has_card: bool) -> &'static str {
             "Closed"
         }
         OrchTaskStatus::NeedsApproval => "Needs approval",
+        OrchTaskStatus::NeedsDecision if task.is_safeguard_blocked() => "Blocked by safeguards",
         OrchTaskStatus::NeedsDecision => "Has a question",
         _ if has_card => "Needs approval",
         OrchTaskStatus::Completed | OrchTaskStatus::ReadyToShip => "Ready",

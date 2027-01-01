@@ -198,10 +198,7 @@ impl AppState {
             UiAction::SelectDecisionOption {
                 decision_id,
                 option_id,
-            } => {
-                self.select_option(decision_id, option_id);
-                None
-            }
+            } => self.select_option(decision_id, option_id),
             UiAction::ApproveDecision { decision_id } => {
                 self.resolve_decision(&decision_id, PlanAction::Approve)
             }

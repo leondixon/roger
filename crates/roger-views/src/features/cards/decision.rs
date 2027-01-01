@@ -16,7 +16,7 @@ use roger_kit::{
     scroll_scope, split_wrapping_row, wrapping_row, ButtonVariant,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
-use roger_protocol::OrchDecision;
+use roger_protocol::{OrchDecision, OrchTask, SAFEGUARD_REWRITE_OPTION_ID};
 use roger_state::logic::plan::plan_card::PLAN_OTHER_OPTION_ID;
 use roger_state::DeckCard;
 
@@ -52,7 +52,42 @@ pub(super) fn build_decision_card(
         return base.child(decision_chat(ctx, &decision_id));
     }
 
+    let task = ctx.state.task_by_id(&card.task_id);
+    let safeguard_blocked = decision.is_some_and(OrchDecision::is_safeguard_block)
+        || task.is_some_and(OrchTask::is_safeguard_blocked);
     let discuss_btn = discuss_button(ctx, "decision-discuss", &decision_id);
+
+    let eyebrow_label = if picks_version {
+        label("Two Macs", 11.0, FontWeight::SemiBold, tokens.warning)
+            .with_letter_spacing_em(0.02)
+    } else if safeguard_blocked {
+        let mut badge = Element::row(Role::Badge)
+            .with_test_id("decision-safeguard-badge")
+            .with_label("Blocked by safeguards")
+            .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
+            .child(Element::icon(IconKind::ShieldAlert, tokens.warning, 12.0))
+            .child(
+                label(
+                    "Blocked by safeguards",
+                    11.0,
+                    FontWeight::SemiBold,
+                    tokens.warning,
+                )
+                .with_letter_spacing_em(0.02),
+            );
+        if let Some(tip) = task.and_then(|task| ctx.state.safeguard_block_tooltip(task)) {
+            badge = badge.with_tooltip(tip);
+        }
+        badge
+    } else {
+        label(
+            "Mid-flight decision",
+            11.0,
+            FontWeight::SemiBold,
+            tokens.warning,
+        )
+        .with_letter_spacing_em(0.02)
+    };
 
     let eyebrow_row = Element::row(Role::Region)
         .with_style(
@@ -63,14 +98,7 @@ pub(super) fn build_decision_card(
                 .gap(8.0)
                 .shrink(0.0),
         )
-        .child(
-            label(
-                if picks_version { "Two Macs" } else { "Mid-flight decision" },
-                11.0, FontWeight::SemiBold,
-                tokens.warning,
-            )
-            .with_letter_spacing_em(0.02),
-        )
+        .child(eyebrow_label)
         .children((!picks_version).then_some(discuss_btn));
 
     let title_text = decision
@@ -154,7 +182,12 @@ pub(super) fn build_decision_card(
     let radio_list = decision.map_or_else(
         || Element::column(Role::List).with_label("Decision options"),
         |dec| {
-            let list = decision_option_list(ctx, dec, "Decision options");
+            let list = decision_option_list_with(
+                ctx,
+                dec,
+                "Decision options",
+                !dec.is_safeguard_block(),
+            );
             if picks_version {
                 list.child(divider(tokens))
             } else {
@@ -171,7 +204,14 @@ pub(super) fn build_decision_card(
         let qid = ctx.state.current_question_id(d);
         ctx.state.is_option_selected(&d.id, qid, PLAN_OTHER_OPTION_ID)
     });
-    let note_placeholder = if is_other {
+    let is_rewrite = decision.is_some_and(|d| {
+        let qid = ctx.state.current_question_id(d);
+        ctx.state
+            .is_option_selected(&d.id, qid, SAFEGUARD_REWRITE_OPTION_ID)
+    });
+    let note_placeholder = if is_rewrite {
+        "Write the replacement request…"
+    } else if is_other {
         "Write your custom answer for this decision…"
     } else {
         "Add a note or nuance for this decision… (optional)"
@@ -290,7 +330,12 @@ pub(super) fn build_decision_card(
         None if has_selection => "Confirm choice".to_string(),
         None => "Send decision".to_string(),
     };
-    let can_submit = later_questions || has_selection || has_note;
+    let can_submit = later_questions
+        || if is_rewrite {
+            has_note
+        } else {
+            has_selection || has_note
+        };
     let mut primary = button_with_kbd(
         "decision-approve",
         primary_label,
@@ -368,10 +413,6 @@ fn decision_markdown(
         ..MarkdownView::new(&key)
     };
     md.view(text, ctx.tokens)
-}
-
-fn decision_option_list(ctx: &RenderCtx<'_>, dec: &OrchDecision, name: &str) -> Element {
-    decision_option_list_with(ctx, dec, name, true)
 }
 
 pub(super) fn decision_option_list_with(

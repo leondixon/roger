@@ -1042,6 +1042,35 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         ));
     }
 
+    if task.is_safeguard_blocked() {
+        let (bg, _, fg) = Tone::Warning.colors(tokens);
+        let mut badge = Element::row(Role::Badge)
+            .with_test_id("inspector-safeguard-badge")
+            .with_label("Blocked by safeguards")
+            .with_style(
+                LayoutStyle::row()
+                    .h(18.0)
+                    .px(6.0)
+                    .gap(4.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_background(bg)
+            .with_radius(4.0)
+            .child(Element::icon(IconKind::ShieldAlert, fg, 10.0))
+            .child(label(
+                "Blocked by safeguards",
+                tokens.size_xs,
+                FontWeight::Medium,
+                fg,
+            ));
+        if let Some(tip) = state.safeguard_block_tooltip(task) {
+            badge = badge.with_tooltip(tip);
+        }
+        middle = middle.child(badge);
+    }
+
     if let Some(loop_badge) = describe_task_loop_badge(task) {
         let tone = match loop_badge.tone {
             LoopBadgeTone::Success => Tone::Success,
