@@ -1,4 +1,6 @@
-use super::shell::{body, footer, head, heading, prose, row, runnable_markdown, CardButton};
+use super::head::{badge_item};
+use super::card_header::{card_header, CardHeader};
+use super::shell::{body, footer, prose, row, runnable_markdown, CardButton};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CardsAction, Color, CursorKind, Edges, FontWeight, IconKind, MachineRunAction, Role,
@@ -35,7 +37,6 @@ pub fn build_machine_run_card(
         format!("{} of {} done", started - working.min(started), started)
     };
     let mut content = body(ctx, &format!("machine-run-body-{}", task.id))
-        .child(heading(ctx, &card.title))
         .child(
             prose(
                 if confirming {
@@ -78,13 +79,19 @@ pub fn build_machine_run_card(
         });
     }
     content = content.child(section_title(ctx, "Machines")).child(list);
-    base.child(head(
-        ctx,
-        "Every machine",
-        ctx.tokens.accent_text,
-        vec![badge(progress, Tone::Neutral, ctx.tokens).with_test_id("machine-run-progress")],
-        (index, total),
-    ))
+    base.child({
+        let mut header = CardHeader::new(
+            ctx,
+            card,
+            "Every machine",
+            ctx.tokens.accent_text,
+            (index, total),
+        );
+        let mut item = badge_item(&progress, Tone::Neutral, ctx.tokens);
+        item.element = item.element.with_test_id("machine-run-progress");
+        header.extras.push(item);
+        card_header(ctx, header)
+    })
     .child(divider(ctx.tokens))
     .child(content)
     .child(divider(ctx.tokens))

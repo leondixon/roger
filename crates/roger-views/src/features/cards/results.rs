@@ -1,3 +1,4 @@
+use super::card_header::{card_header, CardHeader};
 use super::artifacts::{
     artifact_display_icon, test_results_badge_style, test_results_failing_preview,
 };
@@ -12,7 +13,7 @@ use roger_core::{
     UiCommand,
 };
 use roger_kit::{
-    badge, divider, hstack, label, popover, scroll_area, scroll_scope, spacer, split_wrapping_row,
+    badge, divider, hstack, label, popover, scroll_area, scroll_scope, split_wrapping_row,
     wrapping_row, ButtonVariant, Tone,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
@@ -1095,40 +1096,12 @@ impl<'a> Results<'a> {
     }
 }
 
-fn results_head(ctx: &RenderCtx<'_>, right: Element) -> Element {
-    let tokens = ctx.tokens;
-    let kind = hstack(6.0)
-        .child(
-            Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
-                .with_background(tokens.accent_text)
-                .with_radius(3.0),
-        )
-        .child(
-            label("Results", 11.0, FontWeight::SemiBold, tokens.accent_text)
-                .with_letter_spacing_em(0.02),
-        );
-    Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .min_h(40.0)
-                .padding(Edges::xy(22.0, 6.0))
-                .align(Align::Center)
-                .gap(12.0)
-                .shrink(0.0),
-        )
-        .child(kind)
-        .child(spacer())
-        .child(right)
-}
-
 pub fn build_results_card(
     ctx: &RenderCtx<'_>,
     base: Element,
     card: &DeckCard,
-    _active_idx: usize,
-    _total: usize,
+    active_idx: usize,
+    total: usize,
 ) -> Element {
     let tokens = ctx.tokens;
     let decision = card
@@ -1174,8 +1147,9 @@ pub fn build_results_card(
         .with_test_id("results-counts"),
     };
 
-    let (catch_up_btn, _) = super::catch_up_head_button(ctx, &task.id);
-    let head_right = hstack(10.0).child(catch_up_btn).child(counts);
+    let mut header = CardHeader::new(ctx, card, "Results", tokens.accent_text, (active_idx, total))
+        .with_catch_up(ctx);
+    header.controls.insert(0, counts);
 
     let mut content = scroll_scope(body(ctx, "results-body"), ctx.ui, card.id.as_str())
         .children(super::catch_up_block(ctx, card));
@@ -1266,7 +1240,7 @@ pub fn build_results_card(
         .confirming
         .contains(&decision.id);
     base.with_label("Results card")
-        .child(results_head(ctx, head_right))
+        .child(card_header(ctx, header))
         .child(divider(tokens))
         .child(content)
         .child(divider(tokens))

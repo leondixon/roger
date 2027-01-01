@@ -485,6 +485,16 @@ impl AppState {
         self.request(HubCommand::RevokeDevice { id: id.to_string() })
     }
 
+    pub(crate) fn apply_hub_project_work(&mut self, info: HubInfo) {
+        self.features.settings.hub.no_project_work = info.no_project_work;
+        if self.this_machine.hub {
+            self.this_machine.no_project_work = info.no_project_work;
+            if let Some(settings) = &mut self.settings {
+                settings.local_no_project_work = info.no_project_work;
+            }
+        }
+    }
+
     pub(crate) fn load_hub_devices(&mut self) {
         if self.can_pair_phone() {
             self.enqueue(HubCommand::Devices {});

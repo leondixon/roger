@@ -1094,6 +1094,21 @@ pub(super) async fn spawn_followup_task(
     } else {
         (None, None)
     };
+    let requested_node_id = body
+        .requested_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|id| {
+            if state.server.is_hub() && super::spawn::is_hub_node(id) {
+                "local".to_string()
+            } else {
+                id.to_string()
+            }
+        });
+    if let Err(e) = super::nodes::refuse_hub_pick(state, requested_node_id.as_deref()) {
+        return Err((StatusCode::CONFLICT, e));
+    }
     let created = match store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -1115,7 +1130,7 @@ pub(super) async fn spawn_followup_task(
             allow_duplicate_work_key: false,
             parent_task_id: None,
             source_task_ids: resolved_source_ids,
-            requested_node_id: body.requested_node_id.clone(),
+            requested_node_id,
         },
     ) {
         Ok(t) => t,

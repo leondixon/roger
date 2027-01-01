@@ -400,7 +400,7 @@ mod tests {
         for id in [
             "active-deck-card",
             "deck-dismiss",
-            "review-title",
+            "card-title",
             "task-merge-otask_fruit_1",
         ] {
             let node = review_frame.ui_tree.find_by_test_id(id).unwrap();
