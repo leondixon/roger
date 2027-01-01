@@ -1,9 +1,10 @@
 use super::nodes::protocol_mismatch_version;
-use super::routes::{cancel_task_impl, discard_unstarted_task, DEFAULT_RESUME_PROMPT};
+use super::routes::{discard_unstarted_task, DEFAULT_RESUME_PROMPT};
 use super::runner::continue_task_turn;
 use super::settle::close_task;
 use super::store::{self, CreateOrchTaskParams, UpdateOrchTaskParams};
 use super::subthreads::{self, is_finished};
+use super::task_lifecycle::{cancel_claimed, while_merges_held_off, MERGING_REFUSAL};
 use super::ticket_manager::start_new_thread;
 use super::types::{compact_single_line, AutonomyMode, OrchEvent, OrchTask, OrchTaskStatus};
 use super::waits::{self, WaitRule::Finished};
@@ -383,24 +384,32 @@ pub async fn close(state: &AppState, parent_id: &str) -> Result<OrchTask, ApiErr
     let lock = state.orchestrator.plan_reply_lock_for(parent_id).await;
     let _guard = lock.lock().await;
     let (parent, _) = open_run(&state.db, parent_id)?;
-    waits::remove_waits(&state.db, parent_id, None, Finished).map_err(internal)?;
-    let (ended, working): (Vec<_>, Vec<_>) = subthreads::open_subthreads(&state.db, parent_id)
-        .map_err(internal)?
-        .into_iter()
-        .partition(|t| is_finished(t.status));
-    for sub in working {
-        subthreads::dismiss_questions(state, &sub.id)
-            .await
-            .map_err(internal)?;
-        cancel_task_impl(state, &sub.id).await.map_err(internal)?;
-    }
-    subthreads::close_subthreads(state, &parent, ended)
-        .await
-        .map_err(internal)?;
-    close_task(state, parent_id).await.map_err(internal)?;
-    store::get_task(&state.db, parent_id)
-        .map_err(internal)?
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "Task not found".to_string()))
+    let subs = subthreads::open_subthreads(&state.db, parent_id).map_err(internal)?;
+    let mut family = subs.clone();
+    family.push(parent.clone());
+    let (ending, parent_id) = (state.clone(), parent_id.to_string());
+    let closed = while_merges_held_off(state, family, async move {
+        let state = &ending;
+        waits::remove_waits(&state.db, &parent_id, None, Finished)?;
+        let (ended, working): (Vec<_>, Vec<_>) =
+            subs.into_iter().partition(|t| is_finished(t.status));
+        for sub in working {
+            subthreads::dismiss_questions(state, &sub.id).await?;
+            cancel_claimed(state, &sub.id).await?;
+        }
+        subthreads::close_subthreads(state, &parent, ended).await?;
+        close_task(state, &parent_id).await?;
+        store::get_task(&state.db, &parent_id)
+    })
+    .await
+    .map_err(|e| {
+        if e == MERGING_REFUSAL {
+            conflict(e)
+        } else {
+            internal(e)
+        }
+    })?;
+    closed.ok_or_else(|| (StatusCode::NOT_FOUND, "Task not found".to_string()))
 }
 
 pub async fn stop(state: &AppState, parent_id: &str) -> Result<(OrchTask, bool), String> {

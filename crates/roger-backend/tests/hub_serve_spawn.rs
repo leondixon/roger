@@ -9,6 +9,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+/// why: the app kills its backend this long after asking it to stop.
+const APP_QUIT_GRACE: Duration = Duration::from_secs(2);
 const TOKEN: &str = "hub-serve-spawn-test";
 
 struct Hub {
@@ -30,6 +32,10 @@ impl Hub {
     async fn start() -> Self {
         let root = std::env::temp_dir().join(format!("roger-hub-spawn-{}", Uuid::new_v4()));
         fs::create_dir_all(root.join("home")).unwrap();
+        Self::start_in(root).await
+    }
+
+    async fn start_in(root: PathBuf) -> Self {
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -69,6 +75,60 @@ impl Hub {
         hub
     }
 
+    async fn quit_and_start_again(mut self) -> Self {
+        let pid = self.process.id().to_string();
+        assert!(Command::new("kill").arg(pid).status().unwrap().success());
+        let deadline = Instant::now() + APP_QUIT_GRACE;
+        while self.is_running() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let root = self.root.with_extension("restarted");
+        let _ = self.process.kill();
+        self.process.wait().unwrap();
+        fs::rename(&self.root, &root).unwrap();
+        Self::start_in(root).await
+    }
+
+    async fn add_mock_agent(&self) {
+        self.post(
+            "/api/agents",
+            json!({
+                "id": "mock",
+                "name": "Mock",
+                "command": env!("CARGO_BIN_EXE_roger-mock-acp"),
+                "env": { "MOCK_ACP_FAST": "1" },
+                "default_model": "mock-default"
+            }),
+        )
+        .await;
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let request = self.client.get(format!("{}{path}", self.url));
+        let response = request.bearer_auth(TOKEN).send().await.unwrap();
+        response.json().await.unwrap()
+    }
+
+    async fn start_reply(&self, prompt: &str) -> String {
+        let orchestrator = self.get("/api/orchestrator").await;
+        let id = orchestrator["chat"]["id"].as_str().unwrap().to_string();
+        self.post(
+            &format!("/api/chats/{id}/messages"),
+            json!({ "content": prompt, "agent_id": "mock", "model": "mock-default" }),
+        )
+        .await;
+        id
+    }
+
+    async fn replies(&self, chat_id: &str) -> Vec<String> {
+        let messages = self.get(&format!("/api/chats/{chat_id}/messages")).await;
+        let messages = messages.as_array().unwrap().iter();
+        messages
+            .filter(|message| message["role"] == "assistant")
+            .map(|message| message["content"].as_str().unwrap().to_string())
+            .collect()
+    }
+
     fn is_running(&mut self) -> bool {
         self.process.try_wait().unwrap().is_none()
     }
@@ -105,17 +165,7 @@ impl Hub {
 #[tokio::test]
 async fn hub_serve_survives_starting_a_thread_on_itself() {
     let mut hub = Hub::start().await;
-    hub.post(
-        "/api/agents",
-        json!({
-            "id": "mock",
-            "name": "Mock",
-            "command": env!("CARGO_BIN_EXE_roger-mock-acp"),
-            "env": { "MOCK_ACP_FAST": "1" },
-            "default_model": "mock-default"
-        }),
-    )
-    .await;
+    hub.add_mock_agent().await;
 
     let answer = hub
         .post(
@@ -142,4 +192,39 @@ async fn hub_serve_survives_starting_a_thread_on_itself() {
     let spawned: Value = serde_json::from_str(text).unwrap_or_else(|_| panic!("{text}"));
     assert_eq!(spawned["started"], true, "{spawned}");
     assert!(hub.answers().await && hub.is_running(), "{}", hub.log());
+}
+
+#[tokio::test]
+async fn quitting_keeps_the_part_of_a_reply_already_written() {
+    let hub = Hub::start().await;
+    hub.add_mock_agent().await;
+    let chat = hub.start_reply("waitcancel").await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while hub.get("/api/streams").await[0]["content"] != "Partial output before cancel" {
+        assert!(Instant::now() < deadline, "{}", hub.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let hub = hub.quit_and_start_again().await;
+    assert_eq!(
+        hub.replies(&chat).await,
+        ["_This reply was interrupted before it finished._\n\nPartial output before cancel"]
+    );
+    assert_eq!(hub.get("/api/streams").await, json!([]));
+}
+
+#[tokio::test]
+async fn a_reply_the_agent_did_not_finish_says_so() {
+    let hub = Hub::start().await;
+    hub.add_mock_agent().await;
+    let chat = hub.start_reply("trigger_partial_failure").await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while hub.replies(&chat).await.is_empty() {
+        assert!(Instant::now() < deadline, "{}", hub.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        hub.replies(&chat).await,
+        ["_This reply was interrupted before it finished._\n\nPartial output before the failure"]
+    );
 }

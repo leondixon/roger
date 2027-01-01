@@ -101,6 +101,7 @@ pub(super) enum NativeRequest {
     ContextMenu,
     SubmitQuickEntry(QuickMessage),
     SavePrefs,
+    RestartBackend,
     Hub(HubEffect),
     Close,
 }
@@ -604,6 +605,10 @@ impl NativeApp {
                 BackendEvent::ApplyReady => {
                     self.apply_pending = true;
                 }
+                // why: windows opened later start from the template.
+                BackendEvent::Running | BackendEvent::Stopped(_) => {
+                    event.clone().apply(&mut self.template.state);
+                }
                 BackendEvent::DevStatus(status)
                     if status.state != roger_core::DevBackendState::WaitingSafePoint =>
                 {
@@ -729,6 +734,12 @@ impl NativeApp {
                 self.submit_quick_entry(event_loop, message)
             }
             NativeRequest::SavePrefs => self.save_prefs(id),
+            NativeRequest::RestartBackend => {
+                if let Some(backend) = &self.backend {
+                    backend.restart_backend();
+                }
+                Ok(())
+            }
             NativeRequest::Hub(effect) => {
                 if !self.template.state.connection.is_demo() {
                     // why: the backend forgets the connection when told, so it must be on disk first.

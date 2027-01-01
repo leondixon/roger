@@ -259,6 +259,12 @@ pub fn build_thread_card(
         .child(actions)
 }
 
+pub(super) fn follow_up_dock(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let mut dock = follow_up(ctx, task);
+    dock.style = dock.style.padding(Edges::new(10.0, 22.0, 10.0, 22.0));
+    dock
+}
+
 fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let id = task.id.as_str();
     let field = composer_field(id);

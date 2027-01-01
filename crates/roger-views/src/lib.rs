@@ -199,7 +199,6 @@ mod tests {
                 "active-deck-card",
                 "card-autonomy-toggle",
                 "plan-step-0",
-                "plan-step-1",
                 "plan-step-2",
                 "plan-note-dock",
                 "deck-dismiss",

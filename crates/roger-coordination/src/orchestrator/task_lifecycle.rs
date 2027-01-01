@@ -28,6 +28,7 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Deserializer};
 use serde_json::json;
 use std::collections::HashSet;
+use std::future::Future;
 use std::path::{Path as FsPath, PathBuf};
 use std::time::Duration;
 
@@ -235,7 +236,73 @@ pub(super) fn stopped_loop_state_for(
 }
 
 
+pub(super) const MERGING_REFUSAL: &str = "The thread is merging. Try again when it finishes.";
+
+
+/// why: Holding the claims, not just reading them, keeps a merge from starting under `work`.
+/// Detached, so that a dropped request cannot leave a claim behind.
+pub(super) async fn while_merges_held_off<T: Send + 'static>(
+    state: &AppState,
+    threads: Vec<OrchTask>,
+    work: impl Future<Output = Result<T, String>> + Send + 'static,
+) -> Result<T, String> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut claimed = Vec::with_capacity(threads.len());
+        let result = match claim_unmerging(&state, &threads, &mut claimed).await {
+            Ok(()) => work.await,
+            Err(e) => Err(e),
+        };
+        for id in claimed {
+            state.orchestrator.release_active_merge(&id).await;
+        }
+        result
+    })
+    .await
+    .map_err(|e| format!("Ending the thread failed: {e}"))?
+}
+
+
+async fn claim_unmerging(
+    state: &AppState,
+    threads: &[OrchTask],
+    claimed: &mut Vec<String>,
+) -> Result<(), String> {
+    let merging = |id: &str| {
+        store::get_task(&state.db, id).map(|t| t.is_some_and(|t| t.merge_in_progress))
+    };
+    for thread in threads {
+        if !state.orchestrator.try_claim_active_merge(&thread.id).await {
+            return Err(MERGING_REFUSAL.to_string());
+        }
+        claimed.push(thread.id.clone());
+        if merging(&thread.id)? {
+            return Err(MERGING_REFUSAL.to_string());
+        }
+    }
+    // why: A parent holds its claim while it brings in the work of its sub-threads.
+    for parent_id in threads.iter().filter_map(|t| t.parent_task_id.as_deref()) {
+        if !claimed.iter().any(|id| id == parent_id)
+            && (state.orchestrator.is_merge_active(parent_id).await || merging(parent_id)?)
+        {
+            return Err(MERGING_REFUSAL.to_string());
+        }
+    }
+    Ok(())
+}
+
+
 pub(crate) async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Option<super::types::OrchTask>, String> {
+    let Some(task) = store::get_task(&state.db, id)? else {
+        return Ok(None);
+    };
+    let (ending, id) = (state.clone(), id.to_string());
+    while_merges_held_off(state, vec![task], async move { cancel_claimed(&ending, &id).await }).await
+}
+
+
+/// why: The caller holds the merge claim, or the thread never started and so cannot be merging.
+pub(super) async fn cancel_claimed(state: &AppState, id: &str) -> Result<Option<OrchTask>, String> {
     let Some(task) = store::get_task(&state.db, id)? else {
         return Ok(None);
     };
@@ -474,7 +541,7 @@ pub async fn discard_unstarted_task(state: &AppState, task_id: &str) {
             }
         }
     }
-    if let Err(e) = cancel_task_impl(state, task_id).await {
+    if let Err(e) = cancel_claimed(state, task_id).await {
         eprintln!("Failed to cancel unstarted task {task_id}: {e}");
     }
     state.vault.drops().shred_task_drops(task_id);

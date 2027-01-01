@@ -3,6 +3,7 @@ use super::head::{
     artifacts_footer, request_action_button, request_head, request_mono_pill, RequestButtonTone,
 };
 use super::note::note_composer;
+use super::thread::follow_up_dock;
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -1493,6 +1494,11 @@ pub fn build_approval_card<'a>(
         )
         .child(divider(tokens))
         .child(body);
+    if let Some(task) = task {
+        element = element
+            .child(divider(tokens))
+            .child(follow_up_dock(ctx, task));
+    }
     if let Some(footer) = task.and_then(|task| artifacts_footer(ctx, task)) {
         element = element.child(divider(tokens)).child(footer);
     }
