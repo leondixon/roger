@@ -314,6 +314,10 @@ impl AppState {
                 section_id,
             } => self.toggle_plan_section(&decision_id, section_id),
             CardsAction::TogglePlanSections(decision_id) => self.toggle_plan_sections(&decision_id),
+            CardsAction::TogglePlanOverview(decision_id) => {
+                let reading = self.plan_reading_mut(&decision_id);
+                reading.overview_open = !reading.overview_open;
+            }
             CardsAction::EditPlan(decision_id) => return self.edit_plan(&decision_id),
             CardsAction::TogglePlanPreview => self.toggle_plan_preview(),
             CardsAction::CancelPlanEdit => return self.cancel_plan_edit(),

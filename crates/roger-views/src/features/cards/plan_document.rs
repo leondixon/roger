@@ -1706,8 +1706,20 @@ pub(crate) fn plan_sections(
             .map(|section| pinned_section(ctx, &sheet, section))
             .collect()
     };
-    let blocks = pinned(&view.outline.contracts)
+    let overview = if reading.overview_open {
+        let shown: Vec<PlanDisplaySection> = ctx
+            .state
+            .plan_overview_sections(decision_id, view)
+            .into_iter()
+            .cloned()
+            .collect();
+        pinned(&shown)
+    } else {
+        Vec::new()
+    };
+    let blocks = overview
         .into_iter()
+        .chain(pinned(&view.outline.contracts))
         .chain(open_decisions(ctx, decision_id))
         .chain(pinned(&view.outline.risks));
     for (index, block) in blocks.enumerate() {

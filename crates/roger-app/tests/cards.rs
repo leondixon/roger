@@ -2861,6 +2861,32 @@ fn a_plan_card_leads_with_contracts_decisions_and_risks() {
 }
 
 #[test]
+fn a_plan_card_overview_toggles_from_the_action_bar() {
+    let mut app = harness(gift_wrap_plan());
+    app.set_viewport(Size::new(1440.0, 900.0));
+    run(&mut app, json!([{ "op": "assert_node", "test_id": "plan-overview", "selected": false }]));
+    shots(&mut app, "plan-overview-collapsed");
+    let tree = app.dump_tree().unwrap();
+    assert!(!tree.contains("as the ticket says"), "{tree}");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-overview" },
+            { "op": "assert_node", "test_id": "plan-overview", "selected": true }
+        ]),
+    );
+    shots(&mut app, "plan-overview-expanded");
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("as the ticket says"), "{tree}");
+    assert!(tree.contains("rounded_total"), "{tree}");
+
+    run(&mut app, json!([{ "op": "click", "test_id": "plan-overview" }]));
+    let tree = app.dump_tree().unwrap();
+    assert!(!tree.contains("as the ticket says"), "{tree}");
+}
+
+#[test]
 fn a_plan_head_keeps_its_whole_title_and_copies_the_branch() {
     for (width, height) in [(1440.0, 900.0), (1100.0, 820.0), (390.0, 844.0)] {
         let mut app = harness(gift_wrap_plan());
