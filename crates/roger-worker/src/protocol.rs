@@ -120,32 +120,51 @@ pub struct WorkerNodeView {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_id: Option<String>,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub tailscale_url: String,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub no_project_work: bool,
+    #[serde(default)]
     pub auto_sync_configs: bool,
+    #[serde(default)]
     pub routing_priority: i32,
+    #[serde(default)]
     pub max_slots_override: Option<u32>,
+    #[serde(default)]
     pub status: WorkerNodeStatus,
+    #[serde(default)]
     pub capabilities: WorkerCapabilities,
+    #[serde(default)]
     pub telemetry: WorkerTelemetry,
+    #[serde(default)]
     pub synced_config_hash: Option<String>,
+    #[serde(default)]
     pub synced_config_at: Option<String>,
+    #[serde(default)]
     pub hub_config_hash: Option<String>,
+    #[serde(default)]
     pub config_in_sync: bool,
+    #[serde(default)]
     pub update_available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mismatch: Option<WorkerMismatchKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_build: Option<WorkerHubBuildInfo>,
+    #[serde(default)]
     pub update_status: WorkerUpdateStatus,
+    #[serde(default)]
     pub last_seen_at: Option<String>,
+    #[serde(default)]
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catch_up: Option<roger_protocol::WorkerCatchUp>,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
