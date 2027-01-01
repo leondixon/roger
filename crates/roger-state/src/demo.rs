@@ -15,8 +15,8 @@ use roger_protocol::{
     OrchTaskBlocker, OrchTaskMessage, OrchTaskStatus, OrchTaskStep, OrchThreadProposal, OriginSync, PermissionOption,
     PermissionRequestEvent, Project, ProjectOriginStatus, ProjectRepoIndex, RepoDomainNode,
     RoutingSlot, SlackConversationKind, SlackMessage, SlackStatus, SlackThread,
-    SlackThreadMessage, StepState, ThreadCatchUp, ThreadProposalKind, ThreadProposalStatus, WorkerLoad,
-    WorkerNodeStatus, WorkerNodeView, WorkerTelemetry,
+    SlackThreadMessage, StepState, ThreadCatchUp, ThreadProposalKind, ThreadProposalStatus,
+    ToolCallRecord, WorkerLoad, WorkerNodeStatus, WorkerNodeView, WorkerTelemetry,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -668,7 +668,7 @@ clank: Some(ClankProgress {
     let mut live_activity = HashMap::new();
     live_activity.insert(
         "otask_pfs_5".to_string(),
-        "Building · Claude Haiku 5.5 (Medium)".to_string(),
+        "Running describe_sprites.py…".to_string(),
     );
     live_activity.insert(
         "otask_fruit_3".to_string(),
@@ -1329,6 +1329,43 @@ fn demo_features() -> FeatureState {
         },
         ..Default::default()
     });
+    features.inspector.tool_calls.insert(
+        "otask_pfs_5".to_string(),
+        vec![
+            ToolCallRecord {
+                id: "tc_pfs_5_1".to_string(),
+                title: "Read sprites.rs".to_string(),
+                kind: "read".to_string(),
+                status: "completed".to_string(),
+                input: Some(json!({ "path": "src/sprites.rs" })),
+                ..Default::default()
+            },
+            ToolCallRecord {
+                id: "tc_pfs_5_2".to_string(),
+                title: "grep".to_string(),
+                kind: "search".to_string(),
+                status: "completed".to_string(),
+                input: Some(json!({ "pattern": "alt_text" })),
+                ..Default::default()
+            },
+            ToolCallRecord {
+                id: "tc_pfs_5_3".to_string(),
+                title: "edit_file".to_string(),
+                kind: "edit".to_string(),
+                status: "completed".to_string(),
+                input: Some(json!({ "path": "src/sprites.rs" })),
+                ..Default::default()
+            },
+            ToolCallRecord {
+                id: "tc_pfs_5_4".to_string(),
+                title: "run_command".to_string(),
+                kind: "execute".to_string(),
+                status: "in_progress".to_string(),
+                input: Some(json!({ "CommandLine": "python3 scripts/describe_sprites.py" })),
+                ..Default::default()
+            },
+        ],
+    );
     features
 }
 

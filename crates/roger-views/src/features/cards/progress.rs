@@ -8,17 +8,33 @@ use roger_core::{
 };
 use roger_kit::{label, ButtonVariant};
 use roger_layout::{AbsoluteInset, Align, Element, LayoutStyle};
-use roger_protocol::{OrchTask, OrchTaskStep, StepState};
+use roger_protocol::{derive_live_task_breakdown, OrchTask, OrchTaskStep, StepState};
 
 const WINDOW_THRESHOLD: usize = 8;
 const WINDOW_RADIUS: usize = 2;
 const ICON_SLOT: f32 = 14.0;
 
 pub(super) fn progress(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
-    let steps = task.steps.as_slice();
-    if steps.is_empty() {
+    let derived;
+    let steps: &[OrchTaskStep] = if !task.steps.is_empty() {
+        task.steps.as_slice()
+    } else if task.status.is_live() {
+        derived = ctx
+            .state
+            .features
+            .inspector
+            .tool_calls
+            .get(&task.id)
+            .map(|calls| derive_live_task_breakdown(calls))
+            .unwrap_or_default();
+        if derived.len() >= 2 || derived.iter().any(|s| s.state.is_terminal()) {
+            derived.as_slice()
+        } else {
+            return None;
+        }
+    } else {
         return None;
-    }
+    };
     let live = task.status.is_live();
     let expanded = ctx.state.step_list_expanded(&task.id);
     let compact = ctx.is_compact();
