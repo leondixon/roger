@@ -12,6 +12,5 @@ pub use decision::{decision_chat, discuss_button};
 pub use standalone::{passage_region, standalone_card};
 pub use thread_proposal::thread_proposal_list;
 pub use toolbar::{card_passage_region, quote_actions, selection_toolbar, INSPECTOR_PASSAGE};
-pub(crate) use transcript::interrupted;
+pub(crate) use transcript::{interrupted, typing_indicator, TRANSCRIPT_SIDE};
 pub use transcript::{transcript, Entry, Kind, Transcript};
-pub(crate) use transcript::TRANSCRIPT_SIDE;

@@ -1,8 +1,8 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, ChatsAction, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
+    BlockBreak, Border, ChatsAction, Color, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
     MdEvent, NativeAction, ObjectFit, Role, Selectable, ShellAction, Size, TextAlign, TextSpan,
-    TextStyle, UiAction,
+    TextStyle, UiAction, Wave,
 };
 use roger_kit::rich::{highlight_text, reference_hover, StatusMarks};
 use roger_kit::{
@@ -48,6 +48,7 @@ pub struct Transcript<'a> {
     pub empty: Element,
     pub below: Option<&'a dyn Fn(usize) -> Option<Element>>,
     pub live_below: Option<&'a dyn Fn() -> Option<Element>>,
+    pub trailing: Option<&'a dyn Fn() -> Option<Element>>,
 }
 
 struct Mentions<'a> {
@@ -63,6 +64,7 @@ enum Row<'a> {
     LiveBelow,
     Working(&'a LiveReply),
     Interrupted,
+    Trailing,
     Error(&'a str),
 }
 
@@ -92,6 +94,9 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
         }
     } else if props.live_below.is_some() {
         tail.push(Row::LiveBelow);
+    }
+    if props.trailing.is_some() {
+        tail.push(Row::Trailing);
     }
     let is_empty = entry_count == 0 && tail.is_empty();
     let error = props
@@ -173,6 +178,14 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
             }
             Row::Working(reply) => (false, working(ctx, reply)),
             Row::Interrupted => (false, interrupted(ctx)),
+            Row::Trailing => {
+                let content = props
+                    .trailing
+                    .and_then(|render| render())
+                    .map(|el| reply_column("Side chat updates").child(el))
+                    .unwrap_or_else(roger_kit::spacer);
+                (false, content)
+            }
             Row::Error(error) => (false, error_row(ctx, error, props.retry.clone())),
         };
         let top = if index == 0 { GAP } else { GAP * 0.5 };
@@ -639,41 +652,97 @@ fn lookups(ctx: &RenderCtx<'_>, count: usize) -> Element {
     Element::row(Role::Region).child(pill)
 }
 
-fn working(ctx: &RenderCtx<'_>, reply: &LiveReply) -> Element {
+pub(crate) fn typing_dots(ctx: &RenderCtx<'_>, color: Color) -> Element {
+    let radians_per_sec = std::f32::consts::TAU / 1.2;
+    let mut row = Element::row(Role::Region)
+        .with_test_id("chat-typing-dots")
+        .with_style(
+            LayoutStyle::row()
+                .gap(4.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        );
+    for step in 0..3 {
+        let wave = Wave {
+            mid: 0.575,
+            swing: 0.425,
+            radians_per_sec,
+            phase: -(step as f32) * (std::f32::consts::TAU / 6.0),
+        };
+        let dot = Element::container(Role::Region)
+            .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+            .with_background(color)
+            .with_radius(2.5);
+        row = row.child(ctx.pulsing(dot, wave));
+    }
+    row
+}
+
+pub(crate) fn typing_indicator(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    activity: Option<&str>,
+) -> Element {
     let tokens = ctx.tokens;
+    let activity = activity.map(str::trim).filter(|text| !text.is_empty());
+    if let Some(text) = activity {
+        let dots_top = ((tokens.size_xs * 1.45 - 5.0) * 0.5).max(0.0);
+        let mut dots = typing_dots(ctx, tokens.text_secondary);
+        dots.style = dots.style.margin(Edges::new(dots_top, 0.0, 0.0, 0.0));
+        return Element::row(Role::Status)
+            .with_test_id(test_id)
+            .with_label(text.to_string())
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .align(Align::Start)
+                    .padding(Edges::xy(0.0, 4.0))
+                    .shrink(0.0),
+            )
+            .child(dots)
+            .child(
+                paragraph(text, tokens.size_xs, tokens.text_secondary, 1.45)
+                    .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+            );
+    }
+    let pill = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(10.0, 8.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(12.0)
+        .child(typing_dots(ctx, tokens.text_secondary));
+    Element::row(Role::Status)
+        .with_test_id(test_id)
+        .with_label("Thinking…")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .align(Align::Center)
+                .padding(Edges::xy(0.0, 2.0))
+                .shrink(0.0),
+        )
+        .child(pill)
+}
+
+fn working(ctx: &RenderCtx<'_>, reply: &LiveReply) -> Element {
     let tool = reply.tool_calls.last().map(format_tool_activity);
     let thought = reply.thoughts.last().map(|thought| thought.trim());
-    let text = tool
+    let activity = tool
         .filter(|title| !title.is_empty())
         .or_else(|| {
             thought
                 .filter(|thought| !thought.is_empty())
                 .map(|text| text.chars().take(100).collect())
-        })
-        .unwrap_or_else(|| "Thinking…".to_string());
-    let icon_top = ((tokens.size_xs * 1.45 - 12.0) * 0.5).max(0.0);
-    Element::row(Role::Region)
-        .with_test_id("chat-working")
-        .with_label(text.clone())
-        .with_style(
-            LayoutStyle::row()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(8.0)
-                .align(Align::Start)
-                .padding(Edges::xy(0.0, 4.0)),
-        )
-        .child(
-            Element::icon(IconKind::Loader2, tokens.text_secondary, 12.0).with_style(
-                LayoutStyle::default()
-                    .shrink(0.0)
-                    .margin(Edges::new(icon_top, 0.0, 0.0, 0.0)),
-            ),
-        )
-        .child(
-            paragraph(text, tokens.size_xs, tokens.text_secondary, 1.45)
-                .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
-        )
+        });
+    typing_indicator(ctx, "chat-working", activity.as_deref())
 }
 
 pub(crate) fn interrupted(ctx: &RenderCtx<'_>) -> Element {
