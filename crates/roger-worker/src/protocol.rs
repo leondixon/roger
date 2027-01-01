@@ -116,6 +116,8 @@ fn merge_worker_identity(
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkerNodeView {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
     pub name: String,
     pub tailscale_url: String,
     pub enabled: bool,
@@ -179,6 +181,7 @@ impl WorkerNodeView {
         }
         Self {
             id: rec.id,
+            worker_id: rec.worker_id,
             name: rec.name,
             tailscale_url: rec.tailscale_url,
             enabled: rec.enabled,
