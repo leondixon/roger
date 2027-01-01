@@ -884,6 +884,7 @@ clank: Some(ClankProgress {
         composer_text: String::new(),
         status_toast: None,
         live_activity,
+        live_activity_at: HashMap::new(),
         dispatched_messages: Vec::new(),
         plan_step: 0,
         plan_note: String::new(),

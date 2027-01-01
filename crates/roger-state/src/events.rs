@@ -240,6 +240,9 @@ impl AppState {
                 } else {
                     activity
                 };
+                if self.now_ms > 0 {
+                    self.live_activity_at.insert(task_id.clone(), self.now_ms);
+                }
                 if !text.is_empty() {
                     self.set_live_activity(task_id, text);
                 }
@@ -253,6 +256,7 @@ impl AppState {
                 assistant_message,
             } => {
                 self.live_activity.remove(&task_id);
+                self.live_activity_at.remove(&task_id);
                 if !assistant_message.is_empty() {
                     let previews = &mut self.features.inspector.previews;
                     previews.insert(task_id.clone(), assistant_message);
@@ -778,6 +782,13 @@ impl AppState {
     }
 
     fn show_activity_of(&mut self, task: &OrchTask) {
+        if !task.status.is_live() {
+            self.live_activity_at.remove(&task.id);
+        } else if self.now_ms > 0 {
+            self.live_activity_at
+                .entry(task.id.clone())
+                .or_insert(self.now_ms);
+        }
         match task.current_activity.as_deref() {
             Some("") => {
                 self.live_activity.remove(&task.id);

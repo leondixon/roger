@@ -230,6 +230,7 @@ pub struct AppState {
     #[serde(default)]
     pub dev_backend_status: DevBackendStatus,
     pub live_activity: HashMap<String, String>,
+    pub live_activity_at: HashMap<String, i64>,
     pub dispatched_messages: Vec<String>,
     #[serde(default)]
     pub plan_step: usize,
@@ -489,6 +490,7 @@ impl Default for AppState {
             dev_mode: false,
             dev_backend_status: DevBackendStatus::default(),
             live_activity: HashMap::new(),
+            live_activity_at: HashMap::new(),
             dispatched_messages: Vec::new(),
             plan_step: 0,
             plan_note: String::new(),

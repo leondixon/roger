@@ -79,6 +79,7 @@ pub struct LiveTaskTranscript {
     pub accumulated: String,
     pub thoughts: Vec<String>,
     pub tool_calls: Vec<ToolCallRecord>,
+    pub updated_at: Option<std::time::Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -766,6 +767,7 @@ impl OrchestratorCoordinator {
                 accumulated,
                 thoughts,
                 tool_calls,
+                updated_at: Some(std::time::Instant::now()),
             },
         );
     }

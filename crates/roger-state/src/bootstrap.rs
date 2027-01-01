@@ -369,6 +369,7 @@ impl AppState {
         }
 
         self.live_activity.clear();
+        self.live_activity_at.clear();
         let inspector = &mut self.features.inspector;
         inspector.tool_calls.clear();
         inspector.modified_files.clear();
@@ -379,6 +380,10 @@ impl AppState {
             inspector
                 .tool_calls
                 .insert(task_id.clone(), telemetry.tool_calls);
+            if let Some(quiet_ms) = telemetry.quiet_ms.filter(|_| self.now_ms > 0) {
+                self.live_activity_at
+                    .insert(task_id.clone(), self.now_ms - quiet_ms);
+            }
             if let Some(text) = telemetry.activity.filter(|text| !text.trim().is_empty()) {
                 self.live_activity.insert(task_id, text);
             }

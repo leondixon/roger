@@ -200,6 +200,7 @@ pub(super) async fn collect_live_task_activity(
                 task.id.clone(),
                 json!({
                     "activity": transcript.map(|tr| tr.activity.clone()).unwrap_or_else(|| task.current_activity.clone().unwrap_or_default()),
+                    "quiet_ms": transcript.and_then(|tr| tr.updated_at).and_then(|at| i64::try_from(at.elapsed().as_millis()).ok()),
                     "tool_calls": tool_calls,
                     "modified_files": modified,
                     "added_files": added,
