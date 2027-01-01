@@ -659,6 +659,9 @@ pub async fn rest_parent(
 }
 
 fn waiting_activity(db: &Database, parent_id: &str, subs: &[OrchTask]) -> String {
+    if let Some(text) = super::clank::schedule::activity_text(db, parent_id) {
+        return text;
+    }
     let turbo = store::get_task(db, parent_id)
         .ok()
         .flatten()
@@ -766,6 +769,9 @@ pub async fn check(state: &AppState, parent_id: &str) -> Result<(), String> {
     {
         return Ok(());
     }
+    if super::clank::schedule::pending(&state.db, parent_id)? {
+        return super::clank::schedule::advance(state, parent_id).await;
+    }
     // why: a Turbo lead must also hear of a cancelled slice, which is no longer open.
     let turbo_slices = parent.is_turbo_lead()
         && store::list_subthreads(&state.db, parent_id)?
@@ -828,6 +834,7 @@ pub async fn sweep(state: &AppState) {
             eprintln!("[orchestrator] could not check what {id} waits for: {e}");
         }
     }
+    super::clank::schedule::sweep(state).await;
 }
 
 /// why: Sub-threads report to their parent, so Roger is not woken for them.

@@ -1206,6 +1206,7 @@ mod tests {
     #[test]
     fn markdown_issue_key_renders_inline_status_pill_and_title_shows_accent_key() {
         let mut state = AppState::demo();
+        state.artifacts.clear();
         state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
         state.connection = roger_state::ConnectionStatus::Connected;
         state.features.linear.workspace = Some(roger_protocol::LinearWorkspace {
