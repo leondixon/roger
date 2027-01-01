@@ -4,6 +4,7 @@ pub mod cargo_seed;
 pub mod change_guide;
 pub mod checkout;
 pub mod file_range;
+pub mod gate_baseline;
 pub mod gate_receipts;
 pub mod git_diff;
 pub mod github;

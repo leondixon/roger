@@ -36,6 +36,32 @@ pub fn nextest_command(crates: &[String]) -> String {
     format!("cargo nextest run --retries 1 --no-tests=pass --no-fail-fast{packages}")
 }
 
+pub fn nextest_filter_command(tests: &[String]) -> Option<String> {
+    if tests.is_empty() {
+        return None;
+    }
+    let expr = tests
+        .iter()
+        .map(|entry| match entry.split_once(' ') {
+            Some((classname, name)) => format!("(binary_id(={classname}) & test(={name}))"),
+            None => format!("test(={entry})"),
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    Some(format!(
+        "cargo nextest run --retries 1 --no-tests=pass --no-fail-fast -E {}",
+        sh_quote(&expr)
+    ))
+}
+
+pub fn nextest_compile_command(crates: &[String]) -> String {
+    let packages: String = crates
+        .iter()
+        .map(|name| format!(" -p {}", sh_quote(name)))
+        .collect();
+    format!("cargo nextest run --no-run --no-tests=pass{packages}")
+}
+
 pub fn junit_config(report: &str) -> String {
     let path = serde_json::Value::from(report);
     format!("[profile.default.junit]\npath = {path}\n")
@@ -79,4 +105,32 @@ pub fn failed_tests(junit: &str) -> Vec<String> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nextest_filter_command_formats_expressions() {
+        assert_eq!(nextest_filter_command(&[]), None);
+        assert_eq!(
+            nextest_filter_command(&[
+                "roger-app::bin test_one".to_string(),
+                "standalone_test".to_string(),
+            ]),
+            Some(
+                "cargo nextest run --retries 1 --no-tests=pass --no-fail-fast -E '(binary_id(=roger-app::bin) & test(=test_one)) | test(=standalone_test)'"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn nextest_compile_command_formats_packages() {
+        assert_eq!(
+            nextest_compile_command(&["roger-app".to_string(), "roger-web".to_string()]),
+            "cargo nextest run --no-run --no-tests=pass -p 'roger-app' -p 'roger-web'"
+        );
+    }
 }
