@@ -28,6 +28,7 @@ pub use super::merging::resolve_task_primary_repo_dir;
 pub use super::merging::capture_task_git_diff;
 pub(crate) use super::merging::{capture_task_review_diff, maybe_run_queued_merge};
 pub(super) use super::task_lifecycle::DEFAULT_RESUME_PROMPT;
+#[cfg(test)]
 pub(crate) use super::task_lifecycle::cancel_task_impl;
 pub use super::task_lifecycle::{
     discard_unstarted_task, reconcile_stale_runtime_tasks, stop_task_impl,
