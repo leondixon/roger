@@ -699,7 +699,7 @@ async fn run_playwright_screenshot(
     url: &str,
     dest: &Path,
     options: &[&str],
-) -> Result<(), String> {
+) -> Result<(), ScreenshotFailure> {
     let mut cmd = Command::new(pw);
     cmd.arg("screenshot")
         .args(options)
@@ -711,12 +711,53 @@ async fn run_playwright_screenshot(
         .kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
         .await
-        .map_err(|_| "playwright screenshot timed out after 30s".to_string())?
-        .map_err(|e| format!("failed to start playwright ({}): {e}", pw.display()))?;
+        .map_err(|_| ScreenshotFailure::other("playwright screenshot timed out after 30s"))?
+        .map_err(|e| {
+            ScreenshotFailure::other(format!("failed to start playwright ({}): {e}", pw.display()))
+        })?;
     if out.status.success() && dest.is_file() {
         Ok(())
     } else {
-        Err(summarize_command_error("playwright screenshot", &out))
+        Err(ScreenshotFailure {
+            message: summarize_command_error("playwright screenshot", &out),
+            browser_missing: output_has_missing_browser(&out),
+        })
+    }
+}
+
+struct ScreenshotFailure {
+    message: String,
+    browser_missing: bool,
+}
+
+impl ScreenshotFailure {
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            browser_missing: false,
+        }
+    }
+}
+
+fn output_has_missing_browser(out: &std::process::Output) -> bool {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stderr.contains(PLAYWRIGHT_BROWSER_MISSING) || stdout.contains(PLAYWRIGHT_BROWSER_MISSING)
+}
+
+type ChromiumRestoreRx = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
+
+struct ChromiumRestoreGuard {
+    restores: Arc<Mutex<HashMap<PathBuf, ChromiumRestoreRx>>>,
+    pw: PathBuf,
+}
+
+impl Drop for ChromiumRestoreGuard {
+    fn drop(&mut self) {
+        self.restores
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.pw);
     }
 }
 
@@ -730,13 +771,29 @@ impl Drop for AtomicFlagReset {
 fn summarize_command_error(label: &str, out: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    // why: Playwright ends its errors with a boxed hint, which would hide the error itself.
-    let is_detail = |l: &&str| !l.trim().is_empty() && !l.trim().starts_with(['╔', '║', '╚']);
-    let detail = stderr
-        .lines()
-        .rev()
-        .find(is_detail)
+    // why: Playwright ends its errors with a boxed hint and Node stack frames, which would hide the error itself.
+    let is_box = |trimmed: &str| trimmed.starts_with(['╔', '║', '╚']);
+    let is_stack_noise = |trimmed: &str| {
+        trimmed.starts_with("at ") || trimmed.starts_with("Node.js v")
+    };
+    let is_detail = |l: &&str| {
+        let trimmed = l.trim();
+        !trimmed.is_empty() && !is_box(trimmed) && !is_stack_noise(trimmed)
+    };
+    let is_non_box = |l: &&str| {
+        let trimmed = l.trim();
+        !trimmed.is_empty() && !is_box(trimmed)
+    };
+    fn missing_line(text: &str) -> Option<&str> {
+        text.lines()
+            .find(|l| l.contains(PLAYWRIGHT_BROWSER_MISSING))
+    }
+    let detail = missing_line(&stderr)
+        .or_else(|| missing_line(&stdout))
+        .or_else(|| stderr.lines().rev().find(is_detail))
         .or_else(|| stdout.lines().rev().find(is_detail))
+        .or_else(|| stderr.lines().rev().find(is_non_box))
+        .or_else(|| stdout.lines().rev().find(is_non_box))
         .map(str::trim)
         .unwrap_or("");
     if detail.is_empty() {
@@ -813,6 +870,7 @@ pub struct ExternalIntegrations {
     data_dir: Option<PathBuf>,
     playwright_installing: Arc<AtomicBool>,
     playwright_last_error: Arc<Mutex<Option<String>>>,
+    chromium_restores: Arc<Mutex<HashMap<PathBuf, ChromiumRestoreRx>>>,
     linear_assigned_cache: Arc<Mutex<HashMap<String, CachedLinearAssigned>>>,
 }
 
@@ -863,6 +921,7 @@ impl ExternalIntegrations {
             data_dir: None,
             playwright_installing: Arc::new(AtomicBool::new(false)),
             playwright_last_error: Arc::new(Mutex::new(None)),
+            chromium_restores: Arc::new(Mutex::new(HashMap::new())),
             linear_assigned_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -997,7 +1056,7 @@ impl ExternalIntegrations {
             ));
         }
 
-        install_playwright_chromium(&pw_bin).await?;
+        self.restore_playwright_chromium(&pw_bin).await?;
 
         tokio::fs::write(&marker, format!("{}\n", Utc::now().to_rfc3339()))
             .await
@@ -1560,6 +1619,42 @@ impl ExternalIntegrations {
     // Browser Screenshot Capture
     // ========================================================================
 
+    async fn restore_playwright_chromium(&self, pw: &Path) -> Result<(), String> {
+        // why: Run in a shared spawned task so a cancelled HTTP request never kills the download mid-flight
+        // and concurrent requests do not race on the same ms-playwright cache.
+        let mut rx = {
+            let mut restores = self
+                .chromium_restores
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = restores.get(pw) {
+                existing.clone()
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                restores.insert(pw.to_path_buf(), rx.clone());
+                let pw_owned = pw.to_path_buf();
+                let restores_map = Arc::clone(&self.chromium_restores);
+                tokio::spawn(async move {
+                    let _guard = ChromiumRestoreGuard {
+                        restores: restores_map,
+                        pw: pw_owned.clone(),
+                    };
+                    let result = install_playwright_chromium(&pw_owned).await;
+                    let _ = tx.send(Some(result));
+                });
+                rx
+            }
+        };
+        let result = rx
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| "Playwright Chromium install stopped unexpectedly".to_string())?
+            .as_ref()
+            .cloned()
+            .expect("wait_for ensured Some");
+        result
+    }
+
     pub async fn playwright_screenshot(
         &self,
         url: &str,
@@ -1588,12 +1683,14 @@ impl ExternalIntegrations {
             .data_dir
             .as_deref()
             .is_some_and(|dir| pw == managed_playwright_binary(dir));
-        if managed && primary_err.contains(PLAYWRIGHT_BROWSER_MISSING) {
-            install_playwright_chromium(&pw).await?;
-            return run_playwright_screenshot(&pw, url, dest, options).await;
+        if managed && primary_err.browser_missing {
+            self.restore_playwright_chromium(&pw).await?;
+            return run_playwright_screenshot(&pw, url, dest, options)
+                .await
+                .map_err(|e| e.message);
         }
 
-        Err(primary_err)
+        Err(primary_err.message)
     }
 
     pub async fn capture_browser_screenshot(
@@ -3114,6 +3211,71 @@ echo picture > "$1"
             .await
             .unwrap();
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "picture\n");
+        let _ = std::fs::remove_dir_all(&tmp_data);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_screenshot_restore_handles_stack_trace_deduplicates_and_survives_cancel() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp_data = std::env::temp_dir().join(format!("roger-pw-race-{}", Uuid::new_v4()));
+        let bin = managed_playwright_binary(&tmp_data);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(
+            managed_playwright_dir(&tmp_data).join(PLAYWRIGHT_READY_MARKER),
+            "ready\n",
+        )
+        .unwrap();
+        let installs_log = bin.with_file_name("installs.log");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+here=$(dirname "$0")
+if [ "$1" = install ]; then
+  echo install >> "$here/installs.log"
+  sleep 0.25
+  touch "$here/chromium"
+  exit 0
+fi
+if [ ! -f "$here/chromium" ]; then
+  echo "Error: browserType.launch: Executable doesn't exist at /cache/chrome-headless-shell" >&2
+  echo '╔═════════════════════════════╗' >&2
+  echo '║ npx playwright install      ║' >&2
+  echo '╚═════════════════════════════╝' >&2
+  echo '    at /playwright/lib/cli/program.js:244:7' >&2
+  echo 'Node.js v22.12.0' >&2
+  exit 1
+fi
+while [ $# -gt 1 ]; do shift; done
+echo picture > "$1"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ext = ExternalIntegrations::with_data_dir(tmp_data.clone());
+        let dest_cancel = tmp_data.join("cancel.png");
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(80),
+            ext.playwright_screenshot("https://example.com", &dest_cancel, &[]),
+        )
+        .await;
+        assert!(cancelled.is_err());
+
+        let dest_a = tmp_data.join("a.png");
+        let dest_b = tmp_data.join("b.png");
+        let (res_a, res_b) = tokio::join!(
+            ext.playwright_screenshot("https://example.com", &dest_a, &[]),
+            ext.playwright_screenshot("https://example.com", &dest_b, &[]),
+        );
+        res_a.unwrap();
+        res_b.unwrap();
+        assert_eq!(std::fs::read_to_string(&dest_a).unwrap(), "picture\n");
+        assert_eq!(std::fs::read_to_string(&dest_b).unwrap(), "picture\n");
+
+        let installs = std::fs::read_to_string(&installs_log).unwrap();
+        assert_eq!(installs.lines().count(), 1, "{installs}");
         let _ = std::fs::remove_dir_all(&tmp_data);
     }
 
