@@ -2,7 +2,7 @@ use super::merging::{
     canonical_repo_lock_key, resolve_task_primary_repo_dir, run_one_queued_merge,
 };
 use super::store;
-use super::types::OrchTask;
+use super::types::{OrchTask, OrchTaskStatus};
 use crate::state::AppState;
 use chrono::{DateTime, Utc};
 use roger_protocol::MERGE_PRIORITY_MAIN_FIX;
@@ -45,13 +45,21 @@ pub fn sort_queued_merges(tasks: &mut [OrchTask], now_epoch_secs: i64) {
     });
 }
 
-async fn queued_tasks_for_repo(state: &AppState, repo_key: &str) -> Vec<OrchTask> {
+async fn queued_tasks_for_repo(
+    state: &AppState,
+    repo_key: &str,
+    trigger_task_id: Option<&str>,
+) -> Vec<OrchTask> {
     let Ok(tasks) = store::list_tasks_here(&state.db) else {
         return Vec::new();
     };
     let mut matching = Vec::new();
     for task in tasks {
         if !task.merge_queued {
+            continue;
+        }
+        let is_trigger = trigger_task_id.is_some_and(|id| id == task.id);
+        if task.status != OrchTaskStatus::Shipping && !is_trigger {
             continue;
         }
         if state.orchestrator.has_queued_merge_runner(&task.id).await
@@ -100,14 +108,16 @@ pub(super) async fn wake_repo_scheduler(state: AppState, task_id: String) {
     }
 
     tokio::spawn(async move {
+        let mut trigger = Some(task_id);
         loop {
-            let queued = queued_tasks_for_repo(&state, &repo_key).await;
+            let queued = queued_tasks_for_repo(&state, &repo_key, trigger.as_deref()).await;
+            trigger = None;
             if queued.is_empty() {
                 state
                     .orchestrator
                     .release_repo_merge_scheduler(&repo_key)
                     .await;
-                if !queued_tasks_for_repo(&state, &repo_key).await.is_empty()
+                if !queued_tasks_for_repo(&state, &repo_key, None).await.is_empty()
                     && state
                         .orchestrator
                         .try_claim_repo_merge_scheduler(&repo_key)
@@ -137,7 +147,7 @@ pub(super) async fn wake_repo_scheduler(state: AppState, task_id: String) {
                 .orchestrator
                 .release_repo_merge_scheduler(&repo_key)
                 .await;
-            if !queued_tasks_for_repo(&state, &repo_key).await.is_empty()
+            if !queued_tasks_for_repo(&state, &repo_key, None).await.is_empty()
                 && state
                     .orchestrator
                     .try_claim_repo_merge_scheduler(&repo_key)
