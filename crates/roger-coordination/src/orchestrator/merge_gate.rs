@@ -596,6 +596,9 @@ impl Session<'_> {
         let mut command = shell_command(script, dir, &tag);
         // why: agents set GIT_EDITOR=false, which fails tests that let git open an editor.
         command.env_remove("GIT_EDITOR");
+        // why: an inherited target dir skips the seeded worktree target and collides across runs.
+        command.env_remove("CARGO_TARGET_DIR");
+        command.env_remove("CARGO_BUILD_TARGET_DIR");
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => return Run::NotStarted(format!("Could not start a shell: {e}")),
