@@ -51,7 +51,13 @@ pub async fn away_middleware(
         };
         let reqwest_method =
             reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
-        let resp = super::forward_to_hub(&state, reqwest_method, &path, body).await;
+        let timeout = if path.ends_with("/pair") || path.ends_with("/probe") {
+            None
+        } else {
+            Some(state.sync.forward_timeout())
+        };
+        let resp =
+            super::forward_to_hub_with_timeout(&state, reqwest_method, &path, body, timeout).await;
         if resp.status().is_success() && path.ends_with("/pair") {
             let _ = super::refresh_hub_workers(&state).await;
         }

@@ -71,7 +71,10 @@ async fn proxy_mutation_or_gate(
     match state.machine_role() {
         MachineRole::Hub => None,
         MachineRole::Member => {
-            let resp = crate::sync::forward_to_hub(state, method, path, body).await;
+            // why: worker updates, probes, and config syncs run downstream worker RPCs that
+            // legitimately take minutes; hub_client still enforces connect_timeout and keepalive.
+            let resp =
+                crate::sync::forward_to_hub_with_timeout(state, method, path, body, None).await;
             if resp.status().is_success() {
                 let _ = crate::sync::refresh_hub_workers(state).await;
             }
@@ -739,7 +742,7 @@ mod tests {
         );
 
         let queued = router()
-            .with_state(state.clone().into())
+            .with_state(state.clone())
             .oneshot(
                 Request::post("/api/workers/node_busy/update-when-idle")
                     .body(Body::empty())

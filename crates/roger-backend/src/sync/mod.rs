@@ -41,6 +41,8 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use wire::{Asks, Caller, MachineSeen, ClientFiles, PhoneAppAsk, RepoUpdatedSignal, SyncState, SyncStatus};
 
+const DEFAULT_FORWARD_TIMEOUT_MS: u64 = 15_000;
+
 #[derive(Default)]
 struct RepoUpdateLog {
     seq: u64,
@@ -70,6 +72,7 @@ pub struct SyncService {
     pub(self) running_requests: tokio::sync::Mutex<()>,
     configuring: tokio::sync::Mutex<()>,
     pub(super) cached_workers: Mutex<workers::CachedHubWorkers>,
+    forward_timeout_ms: AtomicU64,
 }
 
 fn hold<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -108,7 +111,18 @@ impl SyncService {
             running_requests: tokio::sync::Mutex::default(),
             configuring: tokio::sync::Mutex::default(),
             cached_workers: Mutex::default(),
+            forward_timeout_ms: AtomicU64::new(DEFAULT_FORWARD_TIMEOUT_MS),
         }
+    }
+
+    pub(crate) fn forward_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.forward_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_forward_timeout(&self, timeout: std::time::Duration) {
+        self.forward_timeout_ms
+            .store(timeout.as_millis() as u64, Ordering::Relaxed);
     }
 
     pub fn machine(&self) -> &str {
@@ -605,12 +619,30 @@ pub(crate) async fn forward_to_hub(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Response {
+    forward_to_hub_with_timeout(
+        state,
+        method,
+        path,
+        body,
+        Some(state.sync.forward_timeout()),
+    )
+    .await
+}
+
+pub(crate) async fn forward_to_hub_with_timeout(
+    state: &ServerState,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+    timeout: Option<std::time::Duration>,
+) -> Response {
     let Some(link) = state.sync.link() else {
         return refuse(StatusCode::CONFLICT, "Connect this Mac to a hub first.");
     };
-    let mut request = link
-        .request(method, path)
-        .timeout(std::time::Duration::from_secs(15));
+    let mut request = link.request(method, path);
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
+    }
     if let Some(body) = body {
         request = request.json(&body);
     }
