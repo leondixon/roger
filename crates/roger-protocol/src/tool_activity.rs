@@ -1,4 +1,4 @@
-use crate::ToolCallRecord;
+use crate::{OrchTaskStep, StepState, ToolCallRecord};
 use serde_json::Value;
 
 const MAX_INTENT_CHARS: usize = 72;
@@ -7,9 +7,69 @@ const MAX_UNBROKEN_TOKEN_CHARS: usize = 32;
 const MAX_BASENAME_CHARS: usize = 40;
 const MAX_TERM_CHARS: usize = 40;
 const MAX_PROGRAM_CHARS: usize = 24;
+const MAX_TARGET_CHARS: usize = 28;
+
+pub fn merge_tool_call_record(existing: &mut ToolCallRecord, incoming: ToolCallRecord) {
+    if !incoming.title.trim().is_empty() && !incoming.title.trim().eq_ignore_ascii_case("tool call")
+    {
+        existing.title = incoming.title;
+    }
+    if !incoming.kind.trim().is_empty() {
+        existing.kind = incoming.kind;
+    }
+    if !incoming.status.trim().is_empty() {
+        existing.status = incoming.status;
+    }
+    if incoming.input.is_some() {
+        existing.input = incoming.input;
+    }
+    if incoming.output.is_some() {
+        existing.output = incoming.output;
+    }
+    if incoming.diff.is_some() {
+        existing.diff = incoming.diff;
+    }
+}
+
+pub fn upsert_tool_call_record(list: &mut Vec<ToolCallRecord>, incoming: ToolCallRecord) {
+    if let Some(existing) = list.iter_mut().find(|tc| tc.id == incoming.id) {
+        merge_tool_call_record(existing, incoming);
+    } else {
+        list.push(incoming);
+    }
+}
 
 pub fn format_tool_activity(call: &ToolCallRecord) -> String {
     format_tool_activity_parts(&call.kind, &call.title, call.input.as_ref())
+}
+
+pub fn derive_live_task_breakdown(calls: &[ToolCallRecord]) -> Vec<OrchTaskStep> {
+    let mut steps: Vec<OrchTaskStep> = Vec::new();
+    for call in calls {
+        if is_plan_meta_tool(call) {
+            continue;
+        }
+        let Some(label) = high_level_step_label(call) else {
+            continue;
+        };
+        let state = tool_call_step_state(&call.status);
+        if let Some(last) = steps.last_mut() {
+            if last.label.eq_ignore_ascii_case(&label) {
+                last.state = combine_step_state(last.state, state);
+                continue;
+            }
+        }
+        let idx = steps.len() + 1;
+        steps.push(OrchTaskStep {
+            id: format!("live-{idx}"),
+            label,
+            state,
+            started_at: None,
+            finished_at: None,
+            anchor_message_id: None,
+        });
+    }
+    steps
 }
 
 pub fn format_tool_activity_parts(kind: &str, title: &str, input: Option<&Value>) -> String {
@@ -23,7 +83,7 @@ pub fn format_tool_activity_parts(kind: &str, title: &str, input: Option<&Value>
         title_clean.clear();
     }
     let title_lc = title_clean.to_ascii_lowercase();
-    let command = extract_input_str(input, &["command", "CommandLine", "cmd", "script"]);
+    let command = extract_command_input(input);
     let query = extract_input_str(input, &["query", "Query", "search_query", "searchQuery"]);
     let url = extract_input_str(input, &["url", "Url", "URL", "uri"]);
     let pattern = extract_input_str(input, &["pattern", "Pattern", "regex"]);
@@ -90,10 +150,20 @@ pub fn format_tool_activity_parts(kind: &str, title: &str, input: Option<&Value>
         "run_command" | "bash" | "shell" | "terminal" | "execute" | "exec"
     ) || (kind_lc != "search" && looks_like_shell_command(&title_clean))
     {
-        let cmd_text = command.or_else(|| {
+        let cmd_text = command.as_deref().or_else(|| {
             looks_like_shell_command(&title_clean).then_some(title_clean.as_str())
         });
-        return cmd_text.map_or_else(|| "Running command…".to_string(), classify_command_intent);
+        if let Some(cmd) = cmd_text {
+            return classify_command_intent(cmd);
+        }
+        if !title_clean.is_empty()
+            && !is_generic_execute_title(&title_lc)
+            && !looks_like_raw_execution(&title_clean)
+            && title_clean.chars().count() <= MAX_INTENT_CHARS
+        {
+            return title_clean;
+        }
+        return "Running command…".to_string();
     }
 
     if kind_lc == "delete"
@@ -260,6 +330,59 @@ fn extract_input_str<'a>(input: Option<&'a Value>, keys: &[&str]) -> Option<&'a 
         .find_map(|key| map.get(*key).and_then(Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+fn extract_command_input(input: Option<&Value>) -> Option<String> {
+    let map = input?.as_object()?;
+    for key in [
+        "command",
+        "CommandLine",
+        "cmd",
+        "cmd_line",
+        "script",
+        "shell_command",
+        "argv",
+        "args",
+    ] {
+        let Some(val) = map.get(key) else {
+            continue;
+        };
+        if let Some(s) = val.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        } else if let Some(arr) = val.as_array() {
+            let parts: Vec<&str> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !parts.is_empty() {
+                return Some(parts.join(" "));
+            }
+        }
+    }
+    None
+}
+
+fn is_generic_execute_title(title_lc: &str) -> bool {
+    matches!(
+        title_lc,
+        "run_command"
+            | "bash"
+            | "shell"
+            | "terminal"
+            | "execute"
+            | "exec"
+            | "command"
+            | "run"
+            | "run command"
+            | "running command"
+            | "running command…"
+            | "shell command"
+    )
 }
 
 fn input_has_key(input: Option<&Value>, key: &str) -> bool {
@@ -444,10 +567,13 @@ fn known_tool_label(title_lc: &str) -> Option<&'static str> {
 }
 
 fn classify_command_intent(raw: &str) -> String {
-    let cleaned = raw.trim().trim_matches(|c: char| matches!(c, '`' | '"' | '\''));
+    let unwrapped = unwrap_shell_wrapper(raw);
+    let cleaned = unwrapped
+        .trim()
+        .trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '(' | ')'));
     let segments = split_shell_segments(cleaned);
     if let Some(intent) = segments.iter().copied().find_map(classify_single_command) {
-        return intent.to_string();
+        return intent;
     }
     match segments.into_iter().find_map(program_name) {
         Some(program) => format!("Running {program}…"),
@@ -455,13 +581,97 @@ fn classify_command_intent(raw: &str) -> String {
     }
 }
 
+fn unwrap_shell_wrapper(raw: &str) -> String {
+    let mut current = raw.trim().to_string();
+    for _ in 0..3 {
+        let trimmed = current
+            .trim()
+            .trim_matches(|c: char| matches!(c, '`' | '(' | ')'));
+        let Some(inner) = strip_shell_c_prefix(trimmed) else {
+            break;
+        };
+        current = inner;
+    }
+    current
+}
+
+fn strip_shell_c_prefix(cmd: &str) -> Option<String> {
+    let mut rest = cmd.trim();
+    loop {
+        let (first, after) = split_first_token(rest)?;
+        let bin = first
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | '`'))
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(bin.as_str(), "env" | "sudo" | "command" | "nohup" | "time") {
+            rest = after.trim_start();
+            continue;
+        }
+        if first.contains('=') && !first.starts_with('-') {
+            rest = after.trim_start();
+            continue;
+        }
+        if matches!(bin.as_str(), "bash" | "sh" | "zsh" | "fish") {
+            let mut flag_rest = after.trim_start();
+            while let Some((flag, tail)) = split_first_token(flag_rest) {
+                if flag == "-c" || flag == "-lc" || flag == "-ic" || flag == "-ec" {
+                    let inner = tail.trim();
+                    let unquoted = strip_matching_quotes(inner).trim();
+                    if !unquoted.is_empty() {
+                        return Some(unquoted.to_string());
+                    }
+                    return None;
+                }
+                if flag.starts_with('-') {
+                    flag_rest = tail.trim_start();
+                    continue;
+                }
+                return None;
+            }
+        }
+        return None;
+    }
+}
+
+fn split_first_token(input: &str) -> Option<(&str, &str)> {
+    let trimmed = input.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.find(char::is_whitespace) {
+        Some(idx) => Some((&trimmed[..idx], &trimmed[idx..])),
+        None => Some((trimmed, "")),
+    }
+}
+
+fn strip_matching_quotes(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2
+        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
 fn program_name(segment: &str) -> Option<String> {
-    let tokens: Vec<&str> = segment.split_whitespace().collect();
-    let first = strip_command_prefixes(&tokens).first()?;
+    let tokens: Vec<&str> = segment
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '(' | ')')))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let stripped = strip_command_prefixes(&tokens);
+    let first = stripped.first()?;
     let name = first.rsplit('/').next()?;
     let is_plain = name.starts_with(|c: char| c.is_ascii_alphabetic())
         && name.len() <= MAX_PROGRAM_CHARS
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     (is_plain && !matches!(name, "cd" | "export" | "set" | "true" | "pwd")).then(|| name.to_string())
 }
 
@@ -501,8 +711,12 @@ fn strip_command_prefixes<'a, 'b>(tokens: &'a [&'b str]) -> &'a [&'b str] {
     let mut i = 0;
     while i < tokens.len() {
         let tok = tokens[i];
-        if tok == "env" || tok == "sudo" || tok == "command" || tok == "nohup" {
+        if matches!(tok, "env" | "sudo" | "command" | "nohup" | "time") {
             i += 1;
+            continue;
+        }
+        if tok == "timeout" && i + 1 < tokens.len() {
+            i += 2;
             continue;
         }
         if tok == "-u" && i + 1 < tokens.len() {
@@ -518,7 +732,7 @@ fn strip_command_prefixes<'a, 'b>(tokens: &'a [&'b str]) -> &'a [&'b str] {
     &tokens[i..]
 }
 
-fn classify_single_command(segment: &str) -> Option<&'static str> {
+fn classify_single_command(segment: &str) -> Option<String> {
     let raw_tokens: Vec<&str> = segment
         .split_whitespace()
         .map(|t| t.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '(' | ')')))
@@ -530,49 +744,261 @@ fn classify_single_command(segment: &str) -> Option<&'static str> {
     let sub = tokens.get(1).map(|s| s.to_ascii_lowercase());
     let sub2 = tokens.get(2).map(|s| s.to_ascii_lowercase());
 
+    let target = extract_cargo_target(tokens);
+
     match (bin_name, sub.as_deref(), sub2.as_deref()) {
         ("cd", _, _) | ("export", _, _) | ("set", _, _) | ("true", _, _) | ("pwd", _, _) => None,
-        ("cargo", Some("test" | "nextest"), _) => Some("Running tests…"),
-        ("cargo", Some("clippy" | "fmt"), _) => Some("Running checks…"),
-        ("cargo", Some("build" | "check" | "doc"), _) => Some("Building project…"),
-        ("cargo", Some("run"), _) => Some("Running app…"),
-        ("pytest" | "vitest" | "jest" | "mocha" | "rspec", _, _) => Some("Running tests…"),
-        ("npm" | "pnpm" | "bun" | "yarn", Some("test"), _) => Some("Running tests…"),
-        ("npm" | "pnpm" | "bun" | "yarn", Some("run"), Some("test")) => Some("Running tests…"),
-        ("npm" | "pnpm" | "bun" | "yarn", Some("build"), _) => Some("Building project…"),
-        ("npm" | "pnpm" | "bun" | "yarn", Some("run"), Some("build")) => Some("Building project…"),
-        ("npm" | "pnpm" | "bun" | "yarn", Some("lint"), _) => Some("Running checks…"),
+        ("cargo", Some("test" | "nextest"), _) => Some(match target {
+            Some(t) => format!("Running tests ({t})…"),
+            None => "Running tests…".to_string(),
+        }),
+        ("cargo", Some("clippy" | "fmt"), _) => Some(match target {
+            Some(t) => format!("Running checks ({t})…"),
+            None => "Running checks…".to_string(),
+        }),
+        ("cargo", Some("build" | "check" | "doc"), _) => Some(match target {
+            Some(t) => format!("Building {t}…"),
+            None => "Building project…".to_string(),
+        }),
+        ("cargo", Some("run"), _) => Some(match target {
+            Some(t) => format!("Running {t}…"),
+            None => "Running app…".to_string(),
+        }),
+        ("pytest" | "vitest" | "jest" | "mocha" | "rspec", _, _) => {
+            Some(match extract_first_file_target(&tokens[1..]) {
+                Some(t) => format!("Running tests ({t})…"),
+                None => "Running tests…".to_string(),
+            })
+        }
+        ("npm" | "pnpm" | "bun" | "yarn", Some("test"), _) => Some("Running tests…".to_string()),
+        ("npm" | "pnpm" | "bun" | "yarn", Some("run"), Some("test")) => {
+            Some("Running tests…".to_string())
+        }
+        ("npm" | "pnpm" | "bun" | "yarn", Some("build"), _) => Some("Building project…".to_string()),
+        ("npm" | "pnpm" | "bun" | "yarn", Some("run"), Some("build")) => {
+            Some("Building project…".to_string())
+        }
+        ("npm" | "pnpm" | "bun" | "yarn", Some("lint"), _) => Some("Running checks…".to_string()),
         ("npm" | "pnpm" | "bun" | "yarn", Some("run"), Some("lint" | "check" | "typecheck")) => {
-            Some("Running checks…")
+            Some("Running checks…".to_string())
         }
-        ("go", Some("test"), _) => Some("Running tests…"),
-        ("go", Some("build" | "vet"), _) => Some("Building project…"),
+        ("npm" | "pnpm" | "bun" | "yarn", Some("run"), Some(script)) => {
+            clean_compact_target(script).map(|s| format!("Running {s}…"))
+        }
+        ("python" | "python3" | "node" | "bun" | "deno" | "bash" | "sh" | "zsh", _, _) => {
+            extract_first_file_target(&tokens[1..]).map(|script| format!("Running {script}…"))
+        }
+        ("go", Some("test"), _) => Some("Running tests…".to_string()),
+        ("go", Some("build" | "vet"), _) => Some("Building project…".to_string()),
         ("eslint" | "ruff" | "prettier" | "tsc" | "mypy" | "clippy-driver", _, _) => {
-            Some("Running checks…")
+            Some("Running checks…".to_string())
         }
-        ("make" | "cmake", _, _) => Some("Building project…"),
-        ("git", Some("status"), _) => Some("Checking git status…"),
-        ("git", Some("diff"), _) => Some("Viewing git diff…"),
-        ("git", Some("log" | "show" | "blame"), _) => Some("Checking git history…"),
-        ("git", Some("branch"), _) => Some("Checking git branches…"),
-        ("git", Some("commit"), _) => Some("Committing changes…"),
-        ("git", Some("push"), _) => Some("Pushing changes…"),
-        ("git", Some("pull" | "fetch"), _) => Some("Fetching git updates…"),
+        ("make" | "cmake", _, _) => Some("Building project…".to_string()),
+        ("git", Some("status"), _) => Some("Checking git status…".to_string()),
+        ("git", Some("diff"), _) => Some("Viewing git diff…".to_string()),
+        ("git", Some("log" | "show" | "blame"), _) => Some("Checking git history…".to_string()),
+        ("git", Some("branch"), _) => Some("Checking git branches…".to_string()),
+        ("git", Some("commit"), _) => Some("Committing changes…".to_string()),
+        ("git", Some("push"), _) => Some("Pushing changes…".to_string()),
+        ("git", Some("pull" | "fetch"), _) => Some("Fetching git updates…".to_string()),
         ("git", Some("checkout" | "switch" | "merge" | "rebase" | "stash" | "cherry-pick"), _) => {
-            Some("Updating git branch…")
+            Some("Updating git branch…".to_string())
         }
-        ("git", Some("grep"), _) => Some("Searching codebase…"),
-        ("rg" | "grep" | "ag" | "ack", _, _) => Some("Searching codebase…"),
-        ("ls" | "find" | "fd" | "tree", _, _) => Some("Listing files…"),
-        ("cat" | "head" | "tail", _, _) => Some("Reading file…"),
-        ("rm", _, _) => Some("Removing files…"),
-        ("mkdir" | "cp" | "mv", _, _) => Some("Organizing files…"),
-        ("curl" | "wget", _, _) => Some("Fetching data…"),
+        ("git", Some("grep"), _) => Some("Searching codebase…".to_string()),
+        ("rg" | "grep" | "ag" | "ack", _, _) => Some("Searching codebase…".to_string()),
+        ("ls" | "find" | "fd" | "tree", _, _) => Some("Listing files…".to_string()),
+        ("cat" | "head" | "tail", _, _) => Some("Reading file…".to_string()),
+        ("rm", _, _) => Some("Removing files…".to_string()),
+        ("mkdir" | "cp" | "mv", _, _) => Some("Organizing files…".to_string()),
+        ("curl" | "wget", _, _) => Some("Fetching data…".to_string()),
         ("run", Some("npm" | "pnpm" | "bun" | "yarn" | "cargo"), _) => {
             classify_single_command(&tokens[1..].join(" "))
         }
         _ => None,
     }
+}
+
+fn extract_cargo_target(tokens: &[&str]) -> Option<String> {
+    let mut i = 1;
+    while i < tokens.len() {
+        let tok = tokens[i];
+        if matches!(tok, "-p" | "--package" | "--test" | "--bin" | "--example") {
+            if let Some(next) = tokens.get(i + 1) {
+                if let Some(target) = clean_compact_target(next) {
+                    return Some(target);
+                }
+            }
+        }
+        if let Some(val) = tok
+            .strip_prefix("--package=")
+            .or_else(|| tok.strip_prefix("--test="))
+            .or_else(|| tok.strip_prefix("--bin="))
+        {
+            if let Some(target) = clean_compact_target(val) {
+                return Some(target);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_first_file_target(tokens: &[&str]) -> Option<String> {
+    for tok in tokens {
+        if tok.starts_with('-') {
+            continue;
+        }
+        if let Some(name) = basename_from_token(tok) {
+            return clean_compact_target(&name);
+        }
+    }
+    None
+}
+
+fn clean_compact_target(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches(|c: char| matches!(c, '`' | '"' | '\''));
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains(['=', '?', '&', '%', '$', ' '])
+    {
+        return None;
+    }
+    Some(truncate_chars(trimmed, MAX_TARGET_CHARS))
+}
+
+fn is_plan_meta_tool(call: &ToolCallRecord) -> bool {
+    let title_lc = call.title.trim().to_ascii_lowercase();
+    ["update_steps", "todowrite", "todo_write", "update_plan"]
+        .iter()
+        .any(|needle| title_lc.contains(needle))
+}
+
+fn tool_call_step_state(status: &str) -> StepState {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "completed" | "complete" | "done" | "finished" | "ok" | "success" => StepState::Completed,
+        "failed" | "error" => StepState::Failed,
+        "cancelled" | "canceled" | "skipped" => StepState::Skipped,
+        "pending" => StepState::Pending,
+        _ => StepState::InProgress,
+    }
+}
+
+fn combine_step_state(a: StepState, b: StepState) -> StepState {
+    if a == StepState::InProgress || b == StepState::InProgress {
+        StepState::InProgress
+    } else if a == StepState::Failed || b == StepState::Failed {
+        StepState::Failed
+    } else if a == StepState::Completed || b == StepState::Completed {
+        StepState::Completed
+    } else if a == StepState::Pending || b == StepState::Pending {
+        StepState::Pending
+    } else {
+        StepState::Skipped
+    }
+}
+
+fn high_level_step_label(call: &ToolCallRecord) -> Option<String> {
+    if let Some(intent) = extract_explicit_intent(call.input.as_ref()) {
+        return Some(trim_trailing_ellipsis(&intent));
+    }
+
+    let kind_lc = call.kind.trim().to_ascii_lowercase();
+    let title_lc = collapse_whitespace(&call.title).to_ascii_lowercase();
+
+    if (matches!(kind_lc.as_str(), "read" | "search")
+        || matches!(
+            title_lc.as_str(),
+            "read"
+                | "read_file"
+                | "view_file"
+                | "open_file"
+                | "glob"
+                | "find_by_name"
+                | "list_dir"
+                | "list_directory"
+                | "find_files"
+                | "ls"
+                | "grep"
+                | "grep_search"
+                | "search"
+                | "code_search"
+                | "search_files"
+        )
+        || title_lc.starts_with("read ")
+        || title_lc.starts_with("reading ")
+        || title_lc.starts_with("view "))
+        && !is_web_search_title(&title_lc)
+        && !looks_like_web_search_query(&call.title)
+    {
+        return Some("Exploring codebase".to_string());
+    }
+
+    if matches!(kind_lc.as_str(), "edit" | "patch" | "write" | "delete")
+        || matches!(
+            title_lc.as_str(),
+            "edit"
+                | "edit_file"
+                | "replace_file_content"
+                | "multi_replace_file_content"
+                | "apply_patch"
+                | "str_replace"
+                | "str_replace_editor"
+                | "notebookedit"
+                | "write"
+                | "write_file"
+                | "write_to_file"
+                | "create_file"
+                | "delete"
+                | "delete_file"
+                | "remove_file"
+        )
+        || title_lc.starts_with("edit ")
+        || title_lc.starts_with("editing ")
+        || title_lc.starts_with("write ")
+        || title_lc.starts_with("writing ")
+        || title_lc.starts_with("create ")
+        || title_lc.starts_with("delete ")
+        || title_lc.starts_with("remove ")
+    {
+        return Some("Updating code".to_string());
+    }
+
+    let formatted = format_tool_activity(call);
+    let clean = trim_trailing_ellipsis(&formatted);
+    match clean.as_str() {
+        "" | "Working" | "Thinking" => None,
+        "Searching codebase" | "Listing files" | "Reading file" | "Finding files" => {
+            Some("Exploring codebase".to_string())
+        }
+        "Editing file" | "Writing file" | "Removing files" | "Organizing files" => {
+            Some("Updating code".to_string())
+        }
+        "Checking git status"
+        | "Viewing git diff"
+        | "Checking git history"
+        | "Checking git branches" => Some("Checking git state".to_string()),
+        _ if clean.starts_with("Reading ")
+            || clean.starts_with("Searching for ")
+            || clean.starts_with("Finding ") =>
+        {
+            Some("Exploring codebase".to_string())
+        }
+        _ if clean.starts_with("Editing ")
+            || clean.starts_with("Writing ")
+            || clean.starts_with("Removing ") =>
+        {
+            Some("Updating code".to_string())
+        }
+        _ => Some(clean),
+    }
+}
+
+fn trim_trailing_ellipsis(text: &str) -> String {
+    text.trim()
+        .trim_end_matches('…')
+        .trim_end_matches("...")
+        .trim()
+        .to_string()
 }
 
 fn extract_url_host(text: &str) -> Option<String> {
@@ -808,5 +1234,132 @@ mod tests {
             );
         }
         assert_eq!(format_tool_activity_parts("", "Tool call", None), "Working…");
+    }
+
+    #[test]
+    fn unwraps_shell_wrappers_preserves_human_titles_and_extracts_targets() {
+        let wrapped = ToolCallRecord {
+            id: "tc-1".into(),
+            title: "bash".into(),
+            kind: "execute".into(),
+            input: Some(json!({ "command": "/bin/zsh -lc \"cd web && cargo nextest run -p roger-app\"" })),
+            ..Default::default()
+        };
+        assert_eq!(format_tool_activity(&wrapped), "Running tests (roger-app)…");
+
+        let argv_cmd = ToolCallRecord {
+            id: "tc-2".into(),
+            title: "exec".into(),
+            kind: "execute".into(),
+            input: Some(json!({ "argv": ["python3", "scripts/seed.py", "--all"] })),
+            ..Default::default()
+        };
+        assert_eq!(format_tool_activity(&argv_cmd), "Running seed.py…");
+
+        let human_title = ToolCallRecord {
+            id: "tc-3".into(),
+            title: "Seed all AoE maps".into(),
+            kind: "execute".into(),
+            input: Some(json!({})),
+            ..Default::default()
+        };
+        assert_eq!(format_tool_activity(&human_title), "Seed all AoE maps");
+
+        let cargo_build_pkg = ToolCallRecord {
+            id: "tc-4".into(),
+            title: "cargo build -p roger-backend --bins".into(),
+            kind: "execute".into(),
+            ..Default::default()
+        };
+        assert_eq!(format_tool_activity(&cargo_build_pkg), "Building roger-backend…");
+    }
+
+    #[test]
+    fn merges_sparse_tool_call_updates_and_derives_high_level_breakdown() {
+        let mut calls = Vec::new();
+        upsert_tool_call_record(
+            &mut calls,
+            ToolCallRecord {
+                id: "c1".into(),
+                title: "Read tool_activity.rs".into(),
+                kind: "read".into(),
+                status: "in_progress".into(),
+                input: Some(json!({ "Path": "crates/roger-protocol/src/tool_activity.rs" })),
+                ..Default::default()
+            },
+        );
+        upsert_tool_call_record(
+            &mut calls,
+            ToolCallRecord {
+                id: "c1".into(),
+                title: "Tool call".into(),
+                kind: String::new(),
+                status: "completed".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(calls[0].title, "Read tool_activity.rs");
+        assert_eq!(calls[0].kind, "read");
+        assert!(calls[0].input.is_some());
+        assert_eq!(calls[0].status, "completed");
+
+        upsert_tool_call_record(
+            &mut calls,
+            ToolCallRecord {
+                id: "c2".into(),
+                title: "grep".into(),
+                kind: "search".into(),
+                status: "completed".into(),
+                input: Some(json!({ "pattern": "Running command" })),
+                ..Default::default()
+            },
+        );
+        upsert_tool_call_record(
+            &mut calls,
+            ToolCallRecord {
+                id: "c3".into(),
+                title: "edit_file".into(),
+                kind: "edit".into(),
+                status: "completed".into(),
+                input: Some(json!({ "Path": "crates/roger-views/src/features/cards/progress.rs" })),
+                ..Default::default()
+            },
+        );
+        upsert_tool_call_record(
+            &mut calls,
+            ToolCallRecord {
+                id: "c4".into(),
+                title: "edit_file".into(),
+                kind: "edit".into(),
+                status: "completed".into(),
+                input: Some(json!({ "Path": "crates/roger-views/src/features/cards/steps.rs" })),
+                ..Default::default()
+            },
+        );
+        upsert_tool_call_record(
+            &mut calls,
+            ToolCallRecord {
+                id: "c5".into(),
+                title: "run_command".into(),
+                kind: "execute".into(),
+                status: "in_progress".into(),
+                input: Some(json!({ "CommandLine": "cargo nextest run -p roger-app" })),
+                ..Default::default()
+            },
+        );
+
+        let breakdown = derive_live_task_breakdown(&calls);
+        let summary: Vec<(&str, StepState)> = breakdown
+            .iter()
+            .map(|s| (s.label.as_str(), s.state))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("Exploring codebase", StepState::Completed),
+                ("Updating code", StepState::Completed),
+                ("Running tests (roger-app)", StepState::InProgress),
+            ]
+        );
     }
 }
