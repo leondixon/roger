@@ -365,6 +365,61 @@ fn with_usage_and_load() -> AppState {
 }
 
 #[test]
+fn the_performance_popover_lists_the_hub_with_its_workers() {
+    let mut state = with_usage_and_load();
+    state.this_machine.role = MachineRole::Hub;
+    state.this_machine.name = "Raspberry Pi 5".into();
+    state.workers[0].name = "Mac Mini".into();
+    let mut second = state.workers[0].clone();
+    second.id = "w2".into();
+    second.name = "omarchy".into();
+    state.workers.push(second);
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-compute-strip" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "dock-hub", "label_contains": "Raspberry Pi 5" },
+            { "op": "assert_node", "test_id": "dock-hub-status", "label_contains": "Paused" },
+            { "op": "assert_node", "test_id": "dock-worker-bar-hub-cpu", "label_contains": "93%" },
+            { "op": "assert_node", "test_id": "dock-worker-w1", "label_contains": "Mac Mini" },
+            { "op": "assert_node", "test_id": "dock-worker-w2", "label_contains": "omarchy" }
+        ]),
+    );
+    shots(&mut app, "dock-machines");
+}
+
+#[test]
+fn a_member_sees_its_hub_and_the_hubs_workers() {
+    let mut state = loaded();
+    state.this_machine.role = MachineRole::Member;
+    state.features.settings.hub.hub_name = Some("Raspberry Pi 5".into());
+    state.features.settings.hub.workers = vec![HubWorkerView {
+        id: "w1".into(),
+        name: "omarchy".into(),
+        status: WorkerNodeStatus::Online,
+        enabled: true,
+        no_project_work: false,
+        active_slots: 2,
+        max_slots: 4,
+        providers: Vec::new(),
+        last_seen_at: None,
+    }];
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-compute-strip" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "dock-hub", "label_contains": "Raspberry Pi 5" },
+            { "op": "assert_absent", "test_id": "dock-worker-bar-hub-cpu" },
+            { "op": "assert_node", "test_id": "dock-worker-w1-detail", "label_contains": "2 running" }
+        ]),
+    );
+}
+
+#[test]
 fn usage_and_load_are_shown_and_can_be_changed() {
     let mut app = harness(with_usage_and_load());
     run(
