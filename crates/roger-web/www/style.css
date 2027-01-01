@@ -17,7 +17,8 @@ html, body {
   left: env(safe-area-inset-left);
   right: env(safe-area-inset-right);
   width: calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right));
-  height: calc(var(--visual-viewport-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  height: calc(var(--visual-viewport-height, 100dvh) - env(safe-area-inset-top));
+  margin-bottom: env(safe-area-inset-bottom);
   display: block;
   touch-action: none;
   outline: none;

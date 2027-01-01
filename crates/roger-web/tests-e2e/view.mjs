@@ -203,6 +203,24 @@ try {
   check((await data("status")) === "Connected", "the canvas shows the frame's status");
   const first = await page.screenshot();
   await writeFile(join(outDir, "view.png"), first);
+  // why: headless engines report no safe-area insets, so a phone's 34px home indicator is stood in for by hand.
+  const inset = await page.evaluate(() => {
+    const style = document.createElement("style");
+    style.id = "fake-inset";
+    style.textContent = "#roger-canvas { margin-bottom: 34px; }";
+    document.head.append(style);
+    window.dispatchEvent(new Event("resize"));
+    return innerHeight;
+  });
+  await until(() => ws.got.some((m) => m.kind === "Resize" && Math.abs(m.height - (inset - 34)) < 1), "the app lays out above the home indicator");
+  const filled = await canvas.boundingBox();
+  check(Math.abs(filled.y + filled.height - inset) < 1, `the canvas reaches the bottom of the screen (band ${inset - filled.y - filled.height}px)`);
+  await page.evaluate(() => {
+    document.getElementById("fake-inset").remove();
+    window.dispatchEvent(new Event("resize"));
+  });
+  await until(() => ws.got.some((m) => m.kind === "Resize" && Math.abs(m.height - inset) < 1), "the app lays out to the bottom without an inset");
+  await drawn(ws, "the frame is redrawn after the inset goes");
   const frames = await data("frames");
   await touch([["pointerdown", 100, 100]]);
   await sleep(400);
