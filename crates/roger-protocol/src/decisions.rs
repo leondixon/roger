@@ -220,8 +220,21 @@ pub const MACHINE_ROUTING_WORK_KEY_PREFIX: &str = "machine-routing-stack/";
 pub const FALLBACK_NODE_OPTION_PREFIX: &str = "fallback_node:";
 pub const WAIT_FOR_NODE_OPTION_ID: &str = "wait_for_node";
 pub const EVOLUTION_WORK_KEY_PREFIX: &str = "work-type-evolve/";
+pub const SAFEGUARD_SWITCH_OPTION_ID: &str = "safeguard_switch";
+pub const SAFEGUARD_REWRITE_OPTION_ID: &str = "safeguard_rewrite";
+pub const SAFEGUARD_STOP_OPTION_ID: &str = "safeguard_stop";
 
 impl OrchDecision {
+    pub fn is_safeguard_block(&self) -> bool {
+        self.options.iter().any(|option| {
+            matches!(
+                option.id.as_str(),
+                SAFEGUARD_SWITCH_OPTION_ID
+                    | SAFEGUARD_REWRITE_OPTION_ID
+                    | SAFEGUARD_STOP_OPTION_ID
+            )
+        })
+    }
     /// why: raised by syncing and not by the thread's agent, so it is open whatever the thread is doing.
     pub fn is_version_choice(&self) -> bool {
         self.kind == "versions"

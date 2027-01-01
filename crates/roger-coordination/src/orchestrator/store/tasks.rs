@@ -3,8 +3,9 @@ use super::super::home::HERE;
 use super::{now_rfc3339, opt_trimmed, to_optional_json, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS};
 use super::super::media_snapshot;
 use super::super::types::{
-    cap_text, AutonomyMode, ClankMode, ConflictResolution, MergeCheck, OrchLoopConfig, OrchLoopState, OrchSuggestedAction,
-    OrchTask, OrchTaskStatus, OrchTaskStep, RoutingSlot,
+    cap_text, AutonomyMode, ClankMode, ConflictResolution, MergeCheck, ModelSource, OrchLoopConfig,
+    OrchLoopState, OrchSuggestedAction, OrchTask, OrchTaskStatus, OrchTaskStep, RoutingSlot,
+    SafeguardBlockInfo,
 };
 use super::super::waits::{finished_outcome_sql, settled_outcome_sql};
 use crate::work::extract_linear_keys;
@@ -33,6 +34,7 @@ pub struct CreateOrchTaskParams {
     pub worktree_path: Option<String>,
     pub agent_id: String,
     pub model: String,
+    pub model_source: Option<ModelSource>,
     pub work_type: Option<String>,
     pub routing_slot: Option<RoutingSlot>,
     pub base_routing_slot: Option<RoutingSlot>,
@@ -51,6 +53,7 @@ pub struct UpdateOrchTaskParams {
     pub status: Option<OrchTaskStatus>,
     pub agent_id: Option<String>,
     pub model: Option<String>,
+    pub model_source: Option<Option<ModelSource>>,
     pub preferred_agent_id: Option<Option<String>>,
     pub preferred_model: Option<Option<String>>,
     pub work_type: Option<Option<String>>,
@@ -64,6 +67,7 @@ pub struct UpdateOrchTaskParams {
     pub current_activity: Option<Option<String>>,
     /// Outer Option = whether to update; inner Option = Some(err) or None to clear.
     pub error: Option<Option<String>>,
+    pub safeguard_block: Option<Option<SafeguardBlockInfo>>,
     /// Outer Option = whether to update; inner Option = Some(branch) or None to clear.
     pub branch: Option<Option<String>>,
     /// Outer Option = whether to update; inner Option = Some(base_branch) or None to clear.
@@ -201,7 +205,9 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
                 'retrying', SUM(c.state IN ('running', 'merging') AND c.attempt > 0),
                 'merged', SUM(c.state = 'merged'),
                 'handed_back', SUM(c.state = 'handed_back'))
-     FROM orch_clank_slices c WHERE c.lead_task_id = orch_tasks.id HAVING COUNT(*) > 0)");
+     FROM orch_clank_slices c WHERE c.lead_task_id = orch_tasks.id HAVING COUNT(*) > 0),
+    model_source,
+    safeguard_block_json");
 
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
@@ -234,6 +240,8 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
     let vault_secret_keys_json: String = r.get::<_, Option<String>>(57)?.unwrap_or_default();
     let clank_mode_raw: Option<String> = r.get(61)?;
     let clank_json: Option<String> = r.get(62)?;
+    let model_source_raw: Option<String> = r.get(63)?;
+    let safeguard_block_json: Option<String> = r.get(64)?;
     Ok(OrchTask {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -246,6 +254,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         worktree_path: r.get(7)?,
         agent_id: r.get(8)?,
         model: r.get(9)?,
+        model_source: model_source_raw.as_deref().and_then(ModelSource::parse),
         work_type: r.get(10)?,
         routing_slot: routing_slot_raw.as_deref().and_then(RoutingSlot::parse),
         base_routing_slot: base_routing_slot_raw.as_deref().and_then(RoutingSlot::parse),
@@ -255,6 +264,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         latest_summary: r.get(12)?,
         current_activity: r.get(13)?,
         error: r.get(14)?,
+        safeguard_block: safeguard_block_json.and_then(|raw| serde_json::from_str(&raw).ok()),
         suggested_actions: serde_json::from_str(&suggested_actions_json).unwrap_or_default(),
         run_targets: serde_json::from_str(&run_targets_json).unwrap_or_default(),
         merge_queued: merge_queued_int != 0,
@@ -840,8 +850,8 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
             }
         }
         conn.execute(
-            "INSERT INTO orch_tasks (id, title, goal, status, project_id, repo_id, branch, base_branch, worktree_path, agent_id, model, work_type, routing_slot, base_routing_slot, slot_escalation_reason, verification_failures_on_slot, is_writer, latest_summary, current_activity, error, suggested_actions_json, created_at, updated_at, work_key, parent_task_id, preferred_agent_id, preferred_model, requested_node_id, source_task_ids_json, vault_secret_keys_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?23, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, '', NULL, NULL, '[]', ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22, '[]')",
+            "INSERT INTO orch_tasks (id, title, goal, status, project_id, repo_id, branch, base_branch, worktree_path, agent_id, model, model_source, work_type, routing_slot, base_routing_slot, slot_escalation_reason, verification_failures_on_slot, is_writer, latest_summary, current_activity, error, suggested_actions_json, created_at, updated_at, work_key, parent_task_id, preferred_agent_id, preferred_model, requested_node_id, source_task_ids_json, vault_secret_keys_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?23, ?6, ?7, ?8, ?9, ?10, ?24, ?11, ?12, ?13, ?14, 0, ?15, '', NULL, NULL, '[]', ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22, '[]')",
             params![
                 id,
                 title,
@@ -865,7 +875,8 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
                 preferred_model,
                 requested_node_id,
                 source_task_ids_json,
-                repo_id
+                repo_id,
+                p.model_source.map(ModelSource::as_str)
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -1120,6 +1131,9 @@ fn update_task_on_checked(
             task.model = trimmed.to_string();
         }
     }
+    if let Some(model_source) = patch.model_source {
+        task.model_source = model_source;
+    }
     if let Some(work_type) = patch.work_type {
         task.work_type = opt_trimmed(work_type.as_deref()).map(|s| cap_text(&s, 64));
     }
@@ -1157,6 +1171,10 @@ fn update_task_on_checked(
             .as_deref()
             .map(|s| cap_text(s, MAX_SUMMARY_CHARS))
             .filter(|s| !s.is_empty());
+    }
+    let safeguard_block_explicit = patch.safeguard_block.is_some();
+    if let Some(block) = patch.safeguard_block {
+        task.safeguard_block = block;
     }
     if let Some(branch) = patch.branch {
         task.branch = opt_trimmed(branch.as_deref());
@@ -1256,6 +1274,14 @@ fn update_task_on_checked(
     ) {
         task.compute_paused_at = None;
     }
+    if !safeguard_block_explicit
+        && matches!(
+            task.status,
+            OrchTaskStatus::Cancelled | OrchTaskStatus::Completed | OrchTaskStatus::Running
+        )
+    {
+        task.safeguard_block = None;
+    }
     if !patch.preserve_updated_at {
         task.updated_at = now_rfc3339();
     }
@@ -1279,13 +1305,15 @@ fn update_task_on_checked(
         serde_json::to_string(&task.steps).map_err(|e| TransitionError::Db(e.to_string()))?;
     let vault_secret_keys_json = serde_json::to_string(&task.vault_secret_keys)
         .map_err(|e| TransitionError::Db(e.to_string()))?;
+    let safeguard_block_json =
+        to_optional_json(task.safeguard_block.as_ref()).map_err(TransitionError::Db)?;
 
     let expected_str = expected_status.map(|s| s.as_str());
     let affected = conn
         .execute(
             "UPDATE orch_tasks
-             SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39, vault_secret_keys_json = ?40, merge_check_json = ?41, machine_run_json = ?42, steps_json = ?43, clank_mode = ?44
-             WHERE id = ?20 AND (?45 IS NULL OR status = ?45)",
+             SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39, vault_secret_keys_json = ?40, merge_check_json = ?41, machine_run_json = ?42, steps_json = ?43, clank_mode = ?44, model_source = ?45, safeguard_block_json = ?46
+             WHERE id = ?20 AND (?47 IS NULL OR status = ?47)",
             params![
                 task.status.as_str(),
                 task.agent_id,
@@ -1331,6 +1359,8 @@ fn update_task_on_checked(
                 machine_run_json,
                 steps_json,
                 task.clank_mode.as_str(),
+                task.model_source.map(ModelSource::as_str),
+                safeguard_block_json,
                 expected_str
             ],
         )
