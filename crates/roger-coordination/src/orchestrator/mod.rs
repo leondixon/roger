@@ -27,7 +27,6 @@ pub mod node_routing;
 pub mod nodes;
 pub mod origin_sync;
 mod outcome_text;
-#[cfg(feature = "desktop")]
 pub mod pair_card;
 #[cfg(feature = "desktop")]
 pub mod repo_card;
@@ -35,7 +34,6 @@ pub mod plan_change_summary;
 #[cfg(feature = "desktop")]
 pub mod plan_explainer;
 pub mod plan_replies;
-#[cfg(feature = "desktop")]
 pub mod plan_side_chat;
 pub mod presets;
 mod remote_exec;
@@ -44,7 +42,6 @@ pub mod review_jobs;
 pub mod routes;
 pub mod runner;
 pub mod settle;
-#[cfg_attr(not(feature = "desktop"), expect(dead_code, reason = "helpers for the desktop-only chat modules"))]
 mod side_chat_common;
 pub mod sleep;
 pub mod slack_threads;
@@ -93,7 +90,6 @@ pub use side_chat_common::{cut_off, CUT_OFF_NOTE};
 pub use task_lifecycle::reconcile_interrupted_tasks;
 pub use task_lifecycle::reconcile_stale_runtime_tasks;
 pub use store::reset_interrupted_plan_replies;
-#[cfg(feature = "desktop")]
 pub use store::reset_interrupted_plan_side_chats;
 #[cfg(feature = "desktop")]
 pub use tool_install::router as tool_install_router;
@@ -109,7 +105,6 @@ mod lifecycle_fixture;
 #[cfg(test)]
 mod merge_gate_tests;
 #[cfg(test)]
-#[cfg(feature = "desktop")]
 mod pair_card_tests;
 #[cfg(test)]
 #[cfg(feature = "desktop")]

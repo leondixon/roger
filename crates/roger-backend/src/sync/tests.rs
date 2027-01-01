@@ -20,6 +20,8 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+#[path = "hub_build_tests.rs"]
+mod hub_build_tests;
 #[path = "member_tests.rs"]
 mod member_tests;
 #[path = "phone_app_tests.rs"]

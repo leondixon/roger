@@ -17,7 +17,6 @@ use crate::models::{
 };
 use crate::integrations::approval_gate::Caller;
 use crate::runtime::acp_manager::{session_token_hash, AcpStreamEvent, SessionTokenInfo};
-#[cfg(feature = "desktop")]
 use crate::worker::protocol::PatchWorkerReq;
 use crate::worker::protocol::{
     compute_config_hash, normalize_tailscale_url, Admission, CatchUp, CheckoutState, FinishedTurn,
@@ -3122,7 +3121,6 @@ impl WorkerNodeManager {
         })
     }
 
-    #[cfg(feature = "desktop")]
     pub(crate) fn classify_capabilities_mismatch(
         &self,
         capabilities: &WorkerCapabilities,
@@ -3443,7 +3441,6 @@ impl WorkerNodeManager {
         })
     }
 
-    #[cfg(feature = "desktop")]
     pub(crate) async fn update_existing_node_verified(
         self: &Arc<Self>,
         state: &AppState,

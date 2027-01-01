@@ -228,7 +228,6 @@ fn status_get_tool() -> ToolDef {
     )
 }
 
-#[cfg(feature = "desktop")]
 fn worker_pair_open_tool() -> ToolDef {
     ToolDef::new(
         "worker_pair_open",
@@ -808,7 +807,6 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
             }),
         ),
         status_get_tool(),
-        #[cfg(feature = "desktop")]
         worker_pair_open_tool(),
         #[cfg(feature = "desktop")]
         terminal_open_tool(),
@@ -1006,7 +1004,6 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
             }),
         ),
         status_get_tool(),
-        #[cfg(feature = "desktop")]
         worker_pair_open_tool(),
         #[cfg(feature = "desktop")]
         terminal_open_tool(),
@@ -2955,7 +2952,6 @@ struct ResultVerdict {
     recommended: bool,
 }
 
-#[cfg(feature = "desktop")]
 async fn execute_worker_pair_open(
     state: &ServerState,
     auth: &AuthContext,
@@ -3073,7 +3069,6 @@ async fn execute_tool(
             execute_models_preset_manage(state, &args)
         }
         "status_get" => execute_status_get(state, &args).await,
-        #[cfg(feature = "desktop")]
         "worker_pair_open" => execute_worker_pair_open(state, auth, &args).await,
         #[cfg(feature = "desktop")]
         "terminal_open" => state.terminal_cards.open_tool(state, auth, &args),

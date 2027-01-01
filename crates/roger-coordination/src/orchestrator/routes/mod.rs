@@ -83,7 +83,6 @@ use self::tasks::{
 #[cfg(feature = "desktop")]
 use super::artifact_side_chat;
 use super::plan_replies;
-#[cfg(feature = "desktop")]
 use super::plan_side_chat;
 #[cfg(feature = "desktop")]
 use super::standalone_chat;
@@ -378,46 +377,6 @@ pub fn orchestrator_router() -> Router<AppState> {
             "/api/orchestrator/plan-replies/{id}/dismiss",
             post(plan_replies::api_dismiss_plan_reply),
         )
-        .merge(thread_proposals::router());
-    #[cfg(feature = "desktop")]
-    let router = router
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats",
-            get(artifact_side_chat::api_list_side_chats)
-                .post(artifact_side_chat::api_create_side_chat),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}",
-            patch(artifact_side_chat::api_patch_side_chat),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/stream",
-            post(artifact_side_chat::api_stream_side_chat),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/edits/{edit_id}/undo",
-            post(artifact_side_chat::api_undo_side_chat_edit),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/apply",
-            post(artifact_side_chat::api_apply_side_chat),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/send-to-thread",
-            post(artifact_side_chat::api_send_side_chat_to_thread),
-        )
-        .route(
-            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/discard",
-            post(artifact_side_chat::api_discard_side_chat),
-        )
-        .route(
-            "/api/orchestrator/decisions/{id}/explainer/retry",
-            post(api_retry_plan_explainer),
-        )
-        .route(
-            "/api/orchestrator/tasks/{id}/explainer/generate",
-            post(api_generate_task_explainer),
-        )
         .route(
             "/api/orchestrator/decisions/{id}/refinements",
             post(plan_side_chat::api_create_refinements),
@@ -465,6 +424,46 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/discard",
             post(plan_side_chat::api_discard_side_chat),
+        )
+        .merge(thread_proposals::router());
+    #[cfg(feature = "desktop")]
+    let router = router
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats",
+            get(artifact_side_chat::api_list_side_chats)
+                .post(artifact_side_chat::api_create_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}",
+            patch(artifact_side_chat::api_patch_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/stream",
+            post(artifact_side_chat::api_stream_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/edits/{edit_id}/undo",
+            post(artifact_side_chat::api_undo_side_chat_edit),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/apply",
+            post(artifact_side_chat::api_apply_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/send-to-thread",
+            post(artifact_side_chat::api_send_side_chat_to_thread),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/discard",
+            post(artifact_side_chat::api_discard_side_chat),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/explainer/retry",
+            post(api_retry_plan_explainer),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/explainer/generate",
+            post(api_generate_task_explainer),
         )
         .merge(standalone_chat::router());
     router
