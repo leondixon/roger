@@ -28,12 +28,6 @@ web-sys = { workspace = true, features = [
     "BinaryType", "HtmlButtonElement", "Response", "ServiceWorkerContainer",
     "FocusOptions", "ServiceWorkerRegistration", "ServiceWorker", "VisibilityState", "PageTransitionEvent", "ScrollIntoViewOptions", "ScrollBehavior", "ScrollLogicalPosition", "DomTokenList",
 ] }
-leptos = { version = "0.8", features = ["csr"] }
-roger-protocol.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-futures-util.workspace = true
-gloo-net = { version = "0.6", default-features = false, features = ["http", "websocket", "json"] }
 
 [lints]
 workspace = true
