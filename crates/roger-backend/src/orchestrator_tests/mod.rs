@@ -20,6 +20,7 @@ mod model_switch_tests;
 mod queued_messages_tests;
 #[cfg(feature = "desktop")]
 mod repo_card_tests;
+mod safeguard_tests;
 mod status_refs_tests;
 mod subthreads_tests;
 mod threads;
