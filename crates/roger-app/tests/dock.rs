@@ -1452,7 +1452,7 @@ fn thread_open_entry_points_route_to_card_deck_instead_of_inspector() {
         &mut app,
         json!([
             { "op": "click", "test_id": "inspector-source-chip-t_src" },
-            { "op": "assert_node", "test_id": "review-title", "label_contains": "Audit mapgen pack" }
+            { "op": "assert_node", "test_id": "card-title", "label_contains": "Audit mapgen pack" }
         ]),
     );
     assert_eq!(app.state().inspector_task_id, None);

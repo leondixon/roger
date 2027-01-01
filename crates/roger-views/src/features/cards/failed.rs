@@ -1,9 +1,9 @@
+use super::card_header::{card_header, CardHeader};
 use super::controls::{open_work_button, thread_controls};
 use super::live::parent_line;
-use super::{model_flag, tool_buttons, tool_note};
+use super::{tool_buttons, tool_note};
 use super::shell::{
-    body, checkout_progress_section, footer, head, heading, markdown, CardButton,
-};
+    body, checkout_progress_section, footer, markdown, CardButton};
 use super::progress::progress;
 use super::steps::steps;
 use super::thread::follow_up_dock;
@@ -11,16 +11,13 @@ use crate::features::status_chips::{relations_strip, status_chip};
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, DockAction, Edges, FontKind, FontWeight, IconKind, Role, Selectable,
-    SetupStep, TextAlign, TextStyle, UiAction,
+    BlockBreak, Border, DockAction, Edges, FontWeight, IconKind, Role, Selectable,
+    SetupStep, UiAction,
 };
-use roger_kit::{badge, divider, hstack, label, mono_line, wrapping_row, ButtonVariant, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_kit::{divider, label, mono_line, wrapping_row, ButtonVariant, Tone};
+use roger_layout::{Element, LayoutStyle};
 use roger_protocol::{AutofixLinkState, OrchAutofixLink, TaskCommand, OPEN_SETUP_SUFFIX};
 use roger_state::logic::integrations::engine_setup::needs_setup;
-use roger_state::logic::threads::assignments::{
-    assigned_issue_key, internal_ticket_id, is_auto_fix_task,
-};
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
 use roger_state::DeckCard;
 
@@ -38,80 +35,6 @@ pub fn build_failed_card(
         return base;
     };
     let id = task.id.as_str();
-
-    let mut details: Vec<Element> = Vec::new();
-    if is_auto_fix_task(task) {
-        details.push(badge("Auto-fix", Tone::Accent, tokens));
-    }
-    if let Some(key) = assigned_issue_key(task) {
-        details.push(
-            crate::features::status_chips::issue_linked_text(
-                ctx,
-                key,
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 11.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.3,
-                    color: tokens.text_primary,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-                false,
-            )
-            .with_tooltip(format!("This thread is assigned {key}")),
-        );
-    } else if let Some(ticket_id) = internal_ticket_id(task, &ctx.state.ticket_prefixes()) {
-        details.push(
-            Element::text(
-                ticket_id,
-                TextStyle {
-                    font: FontKind::Mono,
-                    size: 11.0,
-                    weight: FontWeight::Medium,
-                    line_height: 1.3,
-                    color: tokens.text_muted,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            )
-            .with_tooltip("Internal ticket"),
-        );
-    }
-    if let Some(branch) = task.branch.as_deref().filter(|b| !b.is_empty()) {
-        details.push(
-            hstack(4.0)
-                .with_style(
-                    LayoutStyle::row()
-                        .gap(4.0)
-                        .align(Align::Center)
-                        .min_w(0.0)
-                        .max_w_full()
-                        .shrink(1.0),
-                )
-                .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                .child(
-                    Element::text(
-                        branch,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 11.0,
-                            weight: FontWeight::Regular,
-                            line_height: 1.3,
-                            color: tokens.text_muted,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
-                    )
-                    .ellipsis(),
-                ),
-        );
-    } else if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-        details.push(label(project, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis());
-    }
-    if let Some(flag) = model_flag(ctx, task) {
-        details.push(flag);
-    }
 
     let raw_error = task
         .error
@@ -138,13 +61,6 @@ pub fn build_failed_card(
     }
 
     let mut content = body(ctx, &format!("failed-body-{id}"))
-        .child(
-            heading(ctx, &strip_status_refs(&task.title)).with_selectable(Selectable {
-                key: format!("failed-title:{id}"),
-                brk: BlockBreak::Paragraph,
-                ..Selectable::default()
-            }),
-        )
         .children(parent_line(ctx, task))
         .child(banner(
             ctx,
@@ -249,7 +165,10 @@ pub fn build_failed_card(
     actions.style.padding = Edges::new(12.0, 22.0, 14.0, 22.0);
 
     base.with_test_id("failed-card")
-        .child(head(ctx, "Failed", tokens.danger, details, (index, total)))
+        .child(card_header(
+            ctx,
+            CardHeader::new(ctx, card, "Failed", tokens.danger, (index, total)),
+        ))
         .children(relations_strip(ctx, task, false))
         .child(divider(tokens))
         .child(content)
