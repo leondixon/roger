@@ -1201,6 +1201,7 @@ impl WorkerServerState {
             max_slots: WORKER_SAFETY_CAP_TURNS,
             active_task_ids,
             open_terminals: self.terminals.open_count(),
+            running_execs: self.execs.running_count(),
             load: Some(snap.load),
         };
 
@@ -1217,7 +1218,7 @@ impl WorkerServerState {
         self.active_tasks.lock().await.contains_key(task_id)
     }
 
-    async fn push_heartbeat_if_connected(&self) {
+    pub(crate) async fn push_heartbeat_if_connected(&self) {
         let tx = self.ws_outbound.read().ok().and_then(|guard| guard.clone());
         let Some(tx) = tx else {
             return;
@@ -1462,6 +1463,7 @@ struct UpdateQuery {
 fn spawn_restart(state: &WorkerServerState, target: UpdateTarget, force: bool) {
     let active_tasks = state.active_tasks.clone();
     let terminals = state.terminals.clone();
+    let execs = state.execs.clone();
     let ws_outbound = state.ws_outbound.clone();
     let ws_shutdown = state.ws_shutdown.clone();
     let ws_session_closed = state.ws_session_closed.clone();
@@ -1470,7 +1472,9 @@ fn spawn_restart(state: &WorkerServerState, target: UpdateTarget, force: bool) {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let running = active_tasks.lock().await;
-            if force || (running.is_empty() && !terminals.has_open_terminals()) {
+            if force
+                || (running.is_empty() && !terminals.has_open_terminals() && !execs.has_running())
+            {
                 let notified = ws_session_closed.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
@@ -1601,10 +1605,16 @@ async fn update_handler(
             "This worker cannot update itself.".into(),
         );
     };
-    if !query.force && (!state.active_tasks.lock().await.is_empty() || state.execs.has_running()) {
+    if !query.force && !state.active_tasks.lock().await.is_empty() {
         return refuse(
             StatusCode::CONFLICT,
             "A thread is running on this worker.".into(),
+        );
+    }
+    if !query.force && state.execs.has_running() {
+        return refuse(
+            StatusCode::CONFLICT,
+            "A check is running on this worker.".into(),
         );
     }
     if !query.force && state.terminals.has_open_terminals() {
@@ -1658,10 +1668,16 @@ async fn update_from_git_handler(
             "A git self-update build is already running on this worker.".into(),
         );
     };
-    if !query.force && (!state.active_tasks.lock().await.is_empty() || state.execs.has_running()) {
+    if !query.force && !state.active_tasks.lock().await.is_empty() {
         return refuse(
             StatusCode::CONFLICT,
             "A thread is running on this worker.".into(),
+        );
+    }
+    if !query.force && state.execs.has_running() {
+        return refuse(
+            StatusCode::CONFLICT,
+            "A check is running on this worker.".into(),
         );
     }
     if !query.force && state.terminals.has_open_terminals() {
