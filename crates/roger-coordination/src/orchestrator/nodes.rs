@@ -15,6 +15,7 @@ use crate::models::{
     excluded_node_refusal, is_node_excluded, GitDiffResponse, NodeRoutingMode, Project,
     ToolCallRecord,
 };
+use crate::integrations::approval_gate::Caller;
 use crate::runtime::acp_manager::{session_token_hash, AcpStreamEvent, SessionTokenInfo};
 #[cfg(feature = "desktop")]
 use crate::worker::protocol::PatchWorkerReq;
@@ -60,6 +61,9 @@ const SUPERVISOR_INTERVAL: Duration = Duration::from_secs(3);
 const HEARTBEAT_STALE_TIMEOUT: Duration = Duration::from_secs(15);
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const PROTOCOL_WITH_MCP_CANCEL: u32 = 3;
+/// why: workers before protocol 3 give up on a call after 300 seconds without telling the hub.
+const OLD_WORKER_APPROVAL_WAIT: Duration = Duration::from_secs(290);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
 const GIT_UPDATE_TIMEOUT: Duration = Duration::from_secs(65 * 60);
 const UPDATE_RETRY_BASE_BACKOFF: Duration = Duration::from_secs(15);
@@ -307,6 +311,11 @@ struct ActiveRemoteRun {
     progress_tx: mpsc::Sender<RemoteTurnEvent>,
 }
 
+struct TunneledCall {
+    caller: Caller,
+    task: tokio::task::AbortHandle,
+}
+
 #[derive(PartialEq, Eq)]
 enum TurnReceipt {
     Applying,
@@ -445,6 +454,7 @@ pub struct WorkerNodeManager {
     active_runs: Arc<Mutex<HashMap<String, ActiveRemoteRun>>>,
     /// why: the worker drops its copy once told, so a run stays here until its reply is stored.
     saving_runs: std::sync::Mutex<HashSet<String>>,
+    tunneled_calls: std::sync::Mutex<HashMap<(String, String), TunneledCall>>,
     remote_permissions: Arc<Mutex<HashMap<String, RemotePermissionEntry>>>,
     pending_launcher_node: Arc<std::sync::Mutex<Option<String>>>,
     pending_launcher_repo: Arc<std::sync::Mutex<Option<String>>>,
@@ -492,6 +502,7 @@ impl WorkerNodeManager {
             pending_rpcs: Arc::new(Mutex::new(HashMap::new())),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             saving_runs: std::sync::Mutex::default(),
+            tunneled_calls: std::sync::Mutex::default(),
             remote_permissions: Arc::new(Mutex::new(HashMap::new())),
             pending_launcher_node: Arc::new(std::sync::Mutex::new(None)),
             pending_launcher_repo: Arc::new(std::sync::Mutex::new(None)),
@@ -1415,6 +1426,8 @@ impl WorkerNodeManager {
                 }
             };
 
+            self.withdraw_calls_of(&state, &node_id);
+
             if *stop_rx.borrow() {
                 let mut writer_task = writer_task;
                 tokio::select! {
@@ -1852,20 +1865,48 @@ impl WorkerNodeManager {
                 let manager = self.clone();
                 let st = state.clone();
                 let nid = node_id.to_string();
-                tokio::spawn(async move {
-                    manager
-                        .handle_tunneled_mcp_request(
-                            st,
-                            nid,
-                            req_id,
-                            method,
-                            path_and_query,
-                            bearer_token,
-                            body,
-                            staged_files,
-                        )
-                        .await;
+                let key = (nid.clone(), req_id.clone());
+                let caller = Caller::default();
+                let called_by = caller.clone();
+                let gives_up = state
+                    .db
+                    .get_worker_node(node_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|node| node.capabilities.protocol_version)
+                    .is_none_or(|version| version < PROTOCOL_WITH_MCP_CANCEL);
+                let mut calls = lock(&self.tunneled_calls);
+                let ended = key.clone();
+                let task = tokio::spawn(async move {
+                    let gate = st.approval_gate.clone();
+                    let call = called_by.run(manager.handle_tunneled_mcp_request(
+                        st,
+                        nid,
+                        req_id,
+                        method,
+                        path_and_query,
+                        bearer_token,
+                        body,
+                        staged_files,
+                    ));
+                    let mut call = std::pin::pin!(call);
+                    tokio::select! {
+                        () = &mut call => {}
+                        () = tokio::time::sleep(OLD_WORKER_APPROVAL_WAIT), if gives_up => {
+                            gate.withdraw(&called_by, "No answer came before the worker gave up");
+                            call.await;
+                        }
+                    }
+                    lock(&manager.tunneled_calls).remove(&ended);
                 });
+                let task = task.abort_handle();
+                calls.insert(key, TunneledCall { caller, task });
+            }
+            WorkerToHubFrame::McpHttpCancel { req_id } => {
+                let call = lock(&self.tunneled_calls).remove(&(node_id.to_string(), req_id));
+                if let Some(call) = call {
+                    call.task.abort();
+                }
             }
             WorkerToHubFrame::CheckoutUpdated {
                 repo_id,
@@ -2113,6 +2154,18 @@ impl WorkerNodeManager {
             || store::get_remote_run(&state.db, task_id, run_id)
                 .and_then(|row| row.map_or(Ok(false), |row| store::is_run_awaited(&state.db, &row)))
                 .unwrap_or(true)
+    }
+
+    /// why: no answer can reach these calls now, so an approval must not send anything.
+    fn withdraw_calls_of(&self, state: &AppState, node_id: &str) {
+        let calls = lock(&self.tunneled_calls);
+        for ((node, _), call) in calls.iter() {
+            if node == node_id {
+                state
+                    .approval_gate
+                    .withdraw(&call.caller, "The connection to the worker was lost");
+            }
+        }
     }
 
     fn catch_up_for(&self, node_id: &str) -> Option<WorkerCatchUp> {

@@ -2198,7 +2198,9 @@ async fn task_media_handler(
         allowed_roots.push(tmp_root);
     }
 
-    if !allowed_roots.iter().any(|root| canon_path.starts_with(root)) {
+    if !allowed_roots.iter().any(|root| canon_path.starts_with(root))
+        && !state.mcp_proxy.is_staged(&task_id, &canon_path)
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "Path is outside allowed worker directories" })),
@@ -2293,7 +2295,7 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
     let mut shutdown_rx = state.ws_shutdown.subscribe();
 
     state.open_session(&tx).await;
-    state.mcp_proxy.set_outbound(Some(tx.clone()));
+    state.mcp_proxy.open_session(&tx);
 
     let (close_tx, mut close_rx) = oneshot::channel::<Option<CloseFrame>>();
     let writer = tokio::spawn(async move {
@@ -2394,6 +2396,7 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
             writer.abort();
         }
     }
+    state.mcp_proxy.close_session(&tx);
     drop(tx);
 
     if let Ok(mut guard) = state.ws_outbound.write() {
@@ -2401,8 +2404,6 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
             *guard = None;
         }
     }
-    state.mcp_proxy.clear_outbound_if_closed();
-    state.mcp_proxy.fail_all_pending().await;
     state.ws_session_closed.notify_waiters();
 }
 
@@ -2627,8 +2628,7 @@ async fn handle_hub_frame(
                         headers,
                         body,
                     },
-                )
-                .await;
+                );
         }
         HubToWorkerFrame::RepoSync {
             project_id,

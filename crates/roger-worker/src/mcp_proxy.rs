@@ -16,15 +16,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-const MAX_STAGED_FILE_BYTES: u64 = 15 * 1024 * 1024;
+const MAX_INLINE_BYTES_PER_CALL: u64 = 15 * 1024 * 1024;
 const MAX_PULL_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
-const MCP_PROXY_TIMEOUT_SECS: u64 = 300;
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 #[derive(Debug, Clone)]
@@ -34,10 +32,63 @@ pub struct ProxiedHttpResponse {
     pub body: String,
 }
 
+type HubSession = mpsc::UnboundedSender<WorkerToHubFrame>;
+
+struct PendingCall {
+    session: HubSession,
+    reply: oneshot::Sender<ProxiedHttpResponse>,
+    task_id: Option<String>,
+    staged: Vec<PathBuf>,
+}
+
+#[derive(Clone, Default)]
+struct PendingCalls(Arc<Mutex<HashMap<String, PendingCall>>>);
+
+impl PendingCalls {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, PendingCall>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn fail_where(&self, lost: impl Fn(&HubSession) -> bool) {
+        for (_, call) in self.lock().extract_if(|_, call| lost(&call.session)) {
+            let _ = call.reply.send(ProxiedHttpResponse {
+                status: 502,
+                headers: HashMap::new(),
+                body: json!({ "error": "Hub WebSocket disconnected" }).to_string(),
+            });
+        }
+    }
+}
+
+/// why: an agent that hangs up drops its request here, and the hub must not act on it later.
+struct CancelOnDrop {
+    pending: PendingCalls,
+    session: HubSession,
+    req_id: String,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if self.pending.lock().remove(&self.req_id).is_some() {
+            let _ = self.session.send(WorkerToHubFrame::McpHttpCancel {
+                req_id: self.req_id.clone(),
+            });
+        }
+    }
+}
+
+struct TempCapture(PathBuf);
+
+impl Drop for TempCapture {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 #[derive(Clone)]
 pub struct WorkerMcpProxy {
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<ProxiedHttpResponse>>>>,
-    outbound: Arc<RwLock<Option<mpsc::UnboundedSender<WorkerToHubFrame>>>>,
+    pending: PendingCalls,
+    outbound: Arc<RwLock<Option<HubSession>>>,
     hub_tokens: Arc<RwLock<HashMap<String, String>>>,
     session_tokens: SessionTokenStore,
     data_dir: Option<PathBuf>,
@@ -46,7 +97,7 @@ pub struct WorkerMcpProxy {
 impl WorkerMcpProxy {
     pub fn with_data_dir(session_tokens: SessionTokenStore, data_dir: PathBuf) -> Self {
         Self {
-            pending: Arc::new(Mutex::new(HashMap::new())),
+            pending: PendingCalls::default(),
             outbound: Arc::new(RwLock::new(None)),
             hub_tokens: Arc::new(RwLock::new(HashMap::new())),
             session_tokens,
@@ -54,18 +105,26 @@ impl WorkerMcpProxy {
         }
     }
 
-    pub fn set_outbound(&self, tx: Option<mpsc::UnboundedSender<WorkerToHubFrame>>) {
-        if let Ok(mut guard) = self.outbound.write() {
-            *guard = tx;
-        }
+    /// why: the hub answers on its newest connection only, so calls sent on an older one are lost.
+    pub fn open_session(&self, tx: &HubSession) {
+        let mut outbound = self.outbound.write().unwrap_or_else(PoisonError::into_inner);
+        *outbound = Some(tx.clone());
+        drop(outbound);
+        self.pending.fail_where(|session| !session.same_channel(tx));
     }
 
-    pub fn clear_outbound_if_closed(&self) {
-        if let Ok(mut guard) = self.outbound.write() {
-            if guard.as_ref().is_some_and(|tx| tx.is_closed()) {
-                *guard = None;
-            }
-        }
+    pub fn close_session(&self, tx: &HubSession) {
+        let mut outbound = self.outbound.write().unwrap_or_else(PoisonError::into_inner);
+        outbound.take_if(|current| current.same_channel(tx));
+        drop(outbound);
+        self.pending.fail_where(|session| session.same_channel(tx));
+    }
+
+    /// why: the hub may read a file outside the thread's folders only while a call names it.
+    pub fn is_staged(&self, task_id: &str, path: &Path) -> bool {
+        self.pending.lock().values().any(|call| {
+            call.task_id.as_deref() == Some(task_id) && call.staged.iter().any(|p| p == path)
+        })
     }
 
     pub fn register_task_token(&self, task_id: &str, hub_session_token: &str) {
@@ -80,24 +139,10 @@ impl WorkerMcpProxy {
         }
     }
 
-    pub async fn resolve_response(&self, req_id: &str, resp: ProxiedHttpResponse) {
-        let tx = {
-            let mut guard = self.pending.lock().await;
-            guard.remove(req_id)
-        };
-        if let Some(tx) = tx {
-            let _ = tx.send(resp);
-        }
-    }
-
-    pub async fn fail_all_pending(&self) {
-        let mut guard = self.pending.lock().await;
-        for (_, tx) in guard.drain() {
-            let _ = tx.send(ProxiedHttpResponse {
-                status: 502,
-                headers: HashMap::new(),
-                body: json!({ "error": "Hub WebSocket disconnected" }).to_string(),
-            });
+    pub fn resolve_response(&self, req_id: &str, resp: ProxiedHttpResponse) {
+        let call = self.pending.lock().remove(req_id);
+        if let Some(call) = call {
+            let _ = call.reply.send(resp);
         }
     }
 
@@ -181,6 +226,7 @@ fn collect_staged_files_from_value(
     value: &Value,
     task_id: Option<&str>,
     seen: &mut HashSet<String>,
+    inline_left: &mut u64,
     out: &mut Vec<StagedMediaFile>,
 ) {
     match value {
@@ -199,8 +245,9 @@ fn collect_staged_files_from_value(
                                         .and_then(|n| n.to_str())
                                         .unwrap_or("attachment")
                                         .to_string();
-                                    if file_len <= MAX_STAGED_FILE_BYTES {
+                                    if file_len <= *inline_left {
                                         if let Ok(bytes) = fs::read(p) {
+                                            *inline_left = inline_left.saturating_sub(bytes.len() as u64);
                                             let digest = ring::digest::digest(&SHA256, &bytes);
                                             out.push(StagedMediaFile {
                                                 worker_path: trimmed.to_string(),
@@ -228,13 +275,13 @@ fn collect_staged_files_from_value(
                         }
                     }
                 } else {
-                    collect_staged_files_from_value(v, task_id, seen, out);
+                    collect_staged_files_from_value(v, task_id, seen, inline_left, out);
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_staged_files_from_value(item, task_id, seen, out);
+                collect_staged_files_from_value(item, task_id, seen, inline_left, out);
             }
         }
         _ => {}
@@ -246,9 +293,10 @@ fn extract_staged_media_files(body: &str, task_id: Option<&str>) -> Vec<StagedMe
         return Vec::new();
     };
     let mut seen = HashSet::new();
+    let mut inline_left = MAX_INLINE_BYTES_PER_CALL;
     let mut out = Vec::new();
     if let Some(args) = parsed.pointer("/params/arguments") {
-        collect_staged_files_from_value(args, task_id, &mut seen, &mut out);
+        collect_staged_files_from_value(args, task_id, &mut seen, &mut inline_left, &mut out);
     }
     out
 }
@@ -375,7 +423,7 @@ async fn proxy_handler(
         .map(|pq| pq.as_str().to_string())
         .unwrap_or_else(|| uri.path().to_string());
     let raw_body = String::from_utf8_lossy(&body_bytes).into_owned();
-    let (body, temp_capture_path) = match maybe_run_local_browser_capture(
+    let (body, _temp_capture) = match maybe_run_local_browser_capture(
         proxy.data_dir.as_deref(),
         &method,
         uri.path(),
@@ -384,7 +432,9 @@ async fn proxy_handler(
     .await
     {
         LocalBrowserCaptureOutcome::PassThrough(b) => (b, None),
-        LocalBrowserCaptureOutcome::Captured { body, temp_path } => (body, Some(temp_path)),
+        LocalBrowserCaptureOutcome::Captured { body, temp_path } => {
+            (body, Some(TempCapture(temp_path)))
+        }
         LocalBrowserCaptureOutcome::ToolError { id, message } => {
             return (
                 StatusCode::OK,
@@ -403,8 +453,14 @@ async fn proxy_handler(
 
     let body_for_stage = body.clone();
     let task_id_for_stage = task_id.clone();
-    let staged_files = tokio::task::spawn_blocking(move || {
-        extract_staged_media_files(&body_for_stage, task_id_for_stage.as_deref())
+    let (staged_files, staged) = tokio::task::spawn_blocking(move || {
+        let files = extract_staged_media_files(&body_for_stage, task_id_for_stage.as_deref());
+        let paths = files
+            .iter()
+            .filter(|file| file.content_b64.is_empty())
+            .filter_map(|file| fs::canonicalize(&file.worker_path).ok())
+            .collect::<Vec<_>>();
+        (files, paths)
     })
     .await
     .unwrap_or_default();
@@ -421,13 +477,23 @@ async fn proxy_handler(
 
     let req_id = format!("mcp_{}", Uuid::new_v4().simple());
     let (resp_tx, resp_rx) = oneshot::channel();
-    {
-        let mut guard = proxy.pending.lock().await;
-        guard.insert(req_id.clone(), resp_tx);
-    }
+    proxy.pending.lock().insert(
+        req_id.clone(),
+        PendingCall {
+            session: tx.clone(),
+            reply: resp_tx,
+            task_id,
+            staged,
+        },
+    );
+    let _cancel = CancelOnDrop {
+        pending: proxy.pending.clone(),
+        session: tx.clone(),
+        req_id: req_id.clone(),
+    };
 
     let frame = WorkerToHubFrame::McpHttpRequest {
-        req_id: req_id.clone(),
+        req_id,
         method: method.as_str().to_string(),
         path_and_query,
         bearer_token,
@@ -436,10 +502,6 @@ async fn proxy_handler(
     };
 
     if tx.send(frame).is_err() {
-        proxy.pending.lock().await.remove(&req_id);
-        if let Some(tmp) = temp_capture_path {
-            let _ = tokio::fs::remove_file(tmp).await;
-        }
         return (
             StatusCode::BAD_GATEWAY,
             Json(json!({ "error": "Hub WebSocket send failed" })),
@@ -447,10 +509,9 @@ async fn proxy_handler(
             .into_response();
     }
 
-    let response = match tokio::time::timeout(Duration::from_secs(MCP_PROXY_TIMEOUT_SECS), resp_rx)
-        .await
-    {
-        Ok(Ok(proxied)) => {
+    // why: no deadline, as a call that needs approval waits for the user.
+    match resp_rx.await {
+        Ok(proxied) => {
             let status = StatusCode::from_u16(proxied.status).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut resp = (status, proxied.body).into_response();
             let resp_headers = resp.headers_mut();
@@ -467,23 +528,10 @@ async fn proxy_handler(
             }
             resp
         }
-        Ok(Err(_)) => (
+        Err(_) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({ "error": "MCP proxy response channel closed" })),
         )
             .into_response(),
-        Err(_) => {
-            proxy.pending.lock().await.remove(&req_id);
-            (
-                StatusCode::GATEWAY_TIMEOUT,
-                Json(json!({ "error": "MCP proxy timed out waiting for Hub" })),
-            )
-                .into_response()
-        }
-    };
-
-    if let Some(tmp) = temp_capture_path {
-        let _ = tokio::fs::remove_file(tmp).await;
     }
-    response
 }
