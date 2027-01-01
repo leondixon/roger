@@ -533,6 +533,8 @@ async fn execute(dir: PathBuf, request: WorkerExecReq) -> WorkerExecStatus {
         .current_dir(&dir)
         .env("ROGER_EXEC_SCRATCH", &scratch)
         .env_remove("GIT_EDITOR")
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
         .kill_on_drop(true)
         .output();
     let Ok(out) = tokio::time::timeout(Duration::from_secs(request.timeout_secs), run).await else {

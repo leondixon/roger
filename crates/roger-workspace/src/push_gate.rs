@@ -165,9 +165,12 @@ async fn stop(child: &mut Child) {
 
 impl Tests<'_> {
     async fn run(&mut self, script: &str) -> Result<ExitStatus, String> {
+        // why: an inherited target dir skips the seeded checkout target and collides across runs.
         let mut child = Command::new("sh")
             .args(["-c", script])
             .current_dir(self.dir)
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("CARGO_BUILD_TARGET_DIR")
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
