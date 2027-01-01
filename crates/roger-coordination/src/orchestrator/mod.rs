@@ -2,6 +2,7 @@
 pub mod artifact_side_chat;
 pub(crate) mod artifacts;
 pub mod autonomy;
+pub mod base_sync;
 pub mod blockers;
 pub mod build_teams;
 pub mod bus;

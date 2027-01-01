@@ -117,6 +117,7 @@ async fn fill(state: &AppState) -> Result<(), String> {
         color: "#e5484d".to_string(),
         default_use_worktree: Some(true),
         auto_push_on_merge: Some(true),
+        auto_merge_base: None,
         linear_team_keys: Some(vec!["FRUIT".to_string()]),
         linear_project_ids: None,
         ticket_prefix: None,

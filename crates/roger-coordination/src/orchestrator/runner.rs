@@ -734,6 +734,7 @@ pub(super) async fn spawn_pinned_task_turn(
         after_restart,
         supersede,
         true,
+        false,
     )
     .await
 }
@@ -807,6 +808,7 @@ pub async fn spawn_task_turn_with_attachments(
         ResolutionChange::Clear,
         false,
         true,
+        false,
         false,
     )
     .await
@@ -941,6 +943,7 @@ pub(super) async fn spawn_restart_resume_turn(
         true,
         false,
         false,
+        false,
     )
     .await
 }
@@ -961,6 +964,7 @@ pub async fn continue_task_turn(
         false,
         false,
         false,
+        false,
     )
     .await
 }
@@ -972,7 +976,37 @@ pub(super) async fn spawn_resolution_turn(
     resolution: ConflictResolution,
 ) -> Result<OrchTask, String> {
     let change = ResolutionChange::Set(resolution);
-    start_turn(state, task_id, prompt, Vec::new(), change, false, false, false).await
+    start_turn(
+        state,
+        task_id,
+        prompt,
+        Vec::new(),
+        change,
+        false,
+        false,
+        false,
+        false,
+    )
+    .await
+}
+
+pub(super) async fn spawn_base_sync_turn(
+    state: AppState,
+    task_id: String,
+    prompt: String,
+) -> Result<OrchTask, String> {
+    start_turn(
+        state,
+        task_id,
+        prompt,
+        Vec::new(),
+        ResolutionChange::Keep,
+        false,
+        false,
+        false,
+        true,
+    )
+    .await
 }
 
 enum ResolutionChange {
@@ -1234,6 +1268,7 @@ async fn start_turn(
     after_restart: bool,
     supersede_pending_decisions: bool,
     compute_pinned: bool,
+    is_base_sync_turn: bool,
 ) -> Result<OrchTask, String> {
     let effective_prompt = if prompt.trim().is_empty() {
         if attachments.is_empty() {
@@ -1313,8 +1348,14 @@ async fn start_turn(
     }
     // Needs the task to be unregistered, and a failure must stop the turn: without a worktree
     // the agent would run in the primary checkout.
-    ensure_task_worktree(&state, &existing).await?;
+    let existing = ensure_task_worktree(&state, &existing)
+        .await?
+        .unwrap_or(existing);
     store::abandon_remote_runs(&state.db, &task_id)?;
+    state.orchestrator.await_base_sync(&task_id).await;
+    if !is_base_sync_turn && !after_restart {
+        state.orchestrator.reset_base_sync_auto_turns(&task_id).await;
+    }
     let Some((run_id, cancel_rx)) = state.orchestrator.try_register_active_task(&task_id).await
     else {
         return Err(format!("Task '{task_id}' is already running"));
@@ -1355,6 +1396,15 @@ async fn start_turn(
         state.orchestrator.finish_active_task(&task_id, &run_id).await;
         return parked;
     }
+
+    let effective_prompt = if !is_base_sync_turn {
+        match super::base_sync::sync_before_turn(&state, &existing).await {
+            Some(section) => format!("{effective_prompt}\n\n{section}"),
+            None => effective_prompt,
+        }
+    } else {
+        effective_prompt
+    };
 
     let effective_prompt = match super::blockers::prompt_section(&state, &existing).await? {
         Some(section) => format!("{effective_prompt}\n\n{section}"),
@@ -2390,6 +2440,11 @@ fn spawn_turn_pipeline(
                     ),
                 }
             }
+            if let Ok(Some(ref updated)) = updated_for_drain {
+                if super::base_sync::sync_after_turn(&state, updated).await {
+                    return;
+                }
+            }
             let settled = match updated_for_drain {
                 Ok(Some(updated)) => {
                     let finished = OrchEvent::TaskTurnFinished {
@@ -2497,6 +2552,9 @@ fn spawn_turn_pipeline(
                         task.id
                     ),
                 }
+            }
+            if super::base_sync::sync_after_turn(&state, &latest_task).await {
+                return;
             }
             // The final checks are over: ship a queued merge, or leave the work for the user.
             if latest_task.status == OrchTaskStatus::Testing

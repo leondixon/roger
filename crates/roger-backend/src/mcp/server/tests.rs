@@ -990,6 +990,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             description: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,

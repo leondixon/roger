@@ -995,6 +995,8 @@ pub struct Project {
     pub default_use_worktree: bool,
     #[serde(default = "default_true")]
     pub auto_push_on_merge: bool,
+    #[serde(default = "default_true")]
+    pub auto_merge_base: bool,
     #[serde(default)]
     pub linear_team_keys: Vec<String>,
     #[serde(default)]
@@ -1042,6 +1044,8 @@ pub struct CreateProjectReq {
     #[serde(default)]
     pub auto_push_on_merge: Option<bool>,
     #[serde(default)]
+    pub auto_merge_base: Option<bool>,
+    #[serde(default)]
     pub linear_team_keys: Option<Vec<String>>,
     #[serde(default)]
     pub linear_project_ids: Option<Vec<String>>,
@@ -1067,6 +1071,8 @@ pub struct UpdateProjectReq {
     pub default_branch: Option<String>,
     pub default_use_worktree: Option<bool>,
     pub auto_push_on_merge: Option<bool>,
+    #[serde(default)]
+    pub auto_merge_base: Option<bool>,
     pub linear_team_keys: Option<Vec<String>>,
     pub linear_project_ids: Option<Vec<String>>,
     #[serde(default)]

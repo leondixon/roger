@@ -5775,6 +5775,52 @@ impl WorkerNodeManager {
             _ => (None, Vec::new()),
         };
 
+        let auto_merge_eligible = project.as_ref().is_some_and(|p| p.auto_merge_base)
+            && task.conflict_resolution.is_none()
+            && !task.is_blocked()
+            && !matches!(task.work_stage.as_str(), "planning" | "research")
+            && git_diff::is_thread_branch(&branch)
+            && !git_diff::is_thread_branch(&base_branch);
+
+        let auto_merge_base = if auto_merge_eligible && !base_sha.is_empty() {
+            if let Some(repo_dir) = repo_dir.as_ref() {
+                if git_diff::local_branch_exists(repo_dir, &branch).await
+                    && !git_diff::is_ancestor(repo_dir, &base_sha, &branch).await
+                {
+                    match git_diff::find_merge_conflicts(repo_dir, &base_sha, &branch).await {
+                        Ok(files) if !files.is_empty() => {
+                            let file_list = files
+                                .iter()
+                                .map(|f| format!("- `{f}`"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if !context_block.is_empty() {
+                                context_block.push_str("\n\n");
+                            }
+                            context_block.push_str(&format!(
+                                "## Updated `{base_branch}` needs merging\n\n\
+                                 `{base_branch}` has new commits that conflict with `{branch}` in:\n\
+                                 {file_list}\n\n\
+                                 Before continuing your task:\n\
+                                 1. Commit any work-in-progress changes.\n\
+                                 2. Run `git merge {base_branch}` and resolve the conflicts.\n\
+                                 3. Run the relevant checks/tests to verify the merge, then continue."
+                            ));
+                            false
+                        }
+                        Ok(_) => true,
+                        Err(_) => false,
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
         let dispatch = RemoteTurnDispatch {
             task_id: task.id.clone(),
             run_id: run_id.clone(),
@@ -5801,6 +5847,7 @@ impl WorkerNodeManager {
             env_overrides: vault_env.into_iter().collect(),
             skip_permission_prompts: super::turbo::is_unattended(&state.db, &task),
             may_pause,
+            auto_merge_base,
             recap,
         };
 
@@ -6634,11 +6681,25 @@ pub(super) fn names_this_machine(node_id: &str) -> bool {
     node_id.trim().eq_ignore_ascii_case("local") || is_hub_node(node_id)
 }
 
+fn names_worker(node_id: &str) -> bool {
+    let trimmed = node_id.trim();
+    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") && !names_this_machine(trimmed)
+}
+
+fn hub_blocks_local_work(state: &AppState, task: &OrchTask) -> bool {
+    state.db.get_settings().is_ok_and(|s| s.local_no_project_work)
+        && !super::machine_runs::is_fixed_to_machine(&state.db, &task.id).unwrap_or(false)
+}
+
 fn hub_rule(state: &AppState, task: &OrchTask) -> HubRule {
     if !state.server.is_hub() {
         HubRule::NotHub
     } else if task.requested_node_id.as_deref().is_some_and(names_this_machine) {
         HubRule::Picked
+    } else if task.requested_node_id.as_deref().is_some_and(names_worker)
+        || hub_blocks_local_work(state, task)
+    {
+        HubRule::KeepsOff
     } else if ran_here(state, task) {
         HubRule::RanHere
     } else {
@@ -6730,7 +6791,7 @@ fn is_remote_eligible(task: &OrchTask, project: Option<&Project>, hub_keeps_off:
     if !project_can_leave(has_project, project) {
         return false;
     }
-    if task.node_id.is_none() && task.compute_paused_at.is_some() {
+    if !hub_keeps_off && task.node_id.is_none() && task.compute_paused_at.is_some() {
         return false;
     }
     if !hub_keeps_off
@@ -8099,6 +8160,7 @@ mod tests {
             default_use_worktree,
             default_branch: None,
             auto_push_on_merge: false,
+            auto_merge_base: true,
             linear_team_keys: Vec::new(),
             linear_project_ids: Vec::new(),
             ticket_prefix: String::new(),
@@ -8806,6 +8868,7 @@ mod tests {
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                auto_merge_base: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: Some("DEM".to_string()),
@@ -8957,6 +9020,7 @@ mod tests {
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                auto_merge_base: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: Some("AST".to_string()),
@@ -9163,6 +9227,7 @@ mod tests {
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                auto_merge_base: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: Some("DEM".to_string()),
@@ -9329,6 +9394,7 @@ mod tests {
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                auto_merge_base: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: Some("DEM".to_string()),
@@ -9493,6 +9559,7 @@ mod tests {
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                auto_merge_base: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: Some("DEM".to_string()),
@@ -9968,6 +10035,7 @@ mod tests {
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                auto_merge_base: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: Some("STR".to_string()),

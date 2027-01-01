@@ -44,6 +44,7 @@ async fn zombie_half_deleted_worktree_guard_and_startup_reconciliation() {
             color: String::new(),
             default_use_worktree: Some(true),
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,
