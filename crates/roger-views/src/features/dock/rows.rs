@@ -413,7 +413,34 @@ fn badges(dock: &Dock<'_, '_>, task: &OrchTask, open_row: bool) -> Vec<Element> 
             badges.push(tag("Paused · Compute", tokens.warning, None));
         }
     }
-    if let Some(node) = task.node_name.as_deref().filter(|name| !name.is_empty()) {
+    let resolved_node = task
+        .node_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            let id = task
+                .node_id
+                .as_deref()
+                .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("local"))?;
+            dock.ctx
+                .state
+                .workers
+                .iter()
+                .find(|w| w.id == id)
+                .map(|w| w.name.as_str())
+                .or_else(|| {
+                    dock.ctx
+                        .state
+                        .features
+                        .settings
+                        .hub
+                        .workers
+                        .iter()
+                        .find(|w| w.id == id)
+                        .map(|w| w.name.as_str())
+                })
+        });
+    if let Some(node) = resolved_node {
         let mut node_tag = tag(
             node,
             tokens.text_secondary,

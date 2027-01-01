@@ -545,3 +545,150 @@ async fn hub_without_project_work_blocks_followup_and_held_local_turn() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn resuming_a_hub_pinned_thread_without_project_work_returns_409_until_retargeted() {
+    within_deadline(async {
+        let f = hub().await;
+        let task = spawn_orchestrator_task(&f.state, ask(&f, Some("hub")))
+            .await
+            .unwrap()
+            .task;
+        let first = f.wait_for(&task.id, "initial hub turn", at_rest).await;
+        assert_eq!((first.node_id, first.error), (None, None));
+        assert!(store::has_run_here(&f.state.db, &task.id).unwrap());
+
+        f.patch(
+            &task.id,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Failed),
+                error: Some(Some("Claude Code needs Node.js to run.".into())),
+                ..Default::default()
+            },
+        );
+        no_project_work(&f);
+
+        let (status, body) = f
+            .post(&format!("/api/orchestrator/tasks/{}/resume", task.id), None)
+            .await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["error"].as_str(), Some(NO_PROJECT_WORK));
+
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/send", task.id),
+                Some(json!({ "content": "Try again" })),
+            )
+            .await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["error"].as_str(), Some(NO_PROJECT_WORK));
+
+        let node = pair_worker(&f, "mini", 4, None).await;
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/node", task.id),
+                Some(json!({ "requested_node_id": node })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+
+        let (status, body) = f
+            .post(&format!("/api/orchestrator/tasks/{}/resume", task.id), None)
+            .await;
+        assert_eq!(status, 200, "{body}");
+        let done = f.wait_for(&task.id, "resumed turn on worker", at_rest).await;
+        assert_eq!(done.node_id.as_deref(), Some(node.as_str()));
+        assert_eq!(done.error, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn resuming_a_failed_hub_thread_on_auto_moves_to_a_worker_when_project_work_is_off() {
+    within_deadline(async {
+        let f = hub().await;
+        let queued_task = spawn_orchestrator_task(&f.state, ask(&f, Some("hub")))
+            .await
+            .unwrap()
+            .task;
+        let _ = f.wait_for(&queued_task.id, "first hub turn", at_rest).await;
+        f.patch(
+            &queued_task.id,
+            UpdateOrchTaskParams {
+                requested_node_id: Some(None),
+                status: Some(OrchTaskStatus::Failed),
+                error: Some(Some("Claude Code needs Node.js to run.".into())),
+                ..Default::default()
+            },
+        );
+
+        let immediate_task = spawn_orchestrator_task(&f.state, ask(&f, Some("hub")))
+            .await
+            .unwrap()
+            .task;
+        let _ = f
+            .wait_for(&immediate_task.id, "second hub turn", at_rest)
+            .await;
+        f.patch(
+            &immediate_task.id,
+            UpdateOrchTaskParams {
+                requested_node_id: Some(None),
+                status: Some(OrchTaskStatus::Failed),
+                error: Some(Some("Claude Code needs Node.js to run.".into())),
+                ..Default::default()
+            },
+        );
+
+        no_project_work(&f);
+
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/resume", queued_task.id),
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        let waiting = f.get(&queued_task.id);
+        assert_eq!(waiting.status, OrchTaskStatus::Queued);
+        assert_eq!(waiting.error, None);
+        assert_eq!(waiting.queue_reason.as_deref(), Some(WAITS));
+
+        let node = pair_worker(&f, "mini", 4, None).await;
+        let releasing = keep_releasing(&f);
+        let done_queued = f
+            .wait_for(&queued_task.id, "queued auto thread on worker", at_rest)
+            .await;
+        releasing.abort();
+        assert_eq!(done_queued.node_id.as_deref(), Some(node.as_str()));
+        assert_eq!(done_queued.error, None);
+
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/resume", immediate_task.id),
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        let done_immediate = f
+            .wait_for(
+                &immediate_task.id,
+                "immediate auto thread on worker",
+                at_rest,
+            )
+            .await;
+        assert_eq!(done_immediate.node_id.as_deref(), Some(node.as_str()));
+        assert_eq!(done_immediate.error, None);
+        let user_messages: Vec<String> = store::list_task_messages(&f.state.db, &immediate_task.id)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.role == "user")
+            .map(|m| m.content)
+            .collect();
+        let last_user_message = user_messages.last().map(String::as_str).unwrap_or("");
+        assert!(
+            last_user_message.contains("previous turn was paused or interrupted"),
+            "{last_user_message}"
+        );
+    })
+    .await;
+}

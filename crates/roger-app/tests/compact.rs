@@ -156,6 +156,7 @@ fn compact_picker_offers_the_hub_and_its_workers_to_a_phone() {
             hub_name: "pi".into(),
             reachable: true,
             as_of: None,
+            held: Vec::new(),
             workers: vec![
                 HubWorkerView {
                     id: "node_studio".into(),

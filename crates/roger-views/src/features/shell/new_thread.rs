@@ -270,6 +270,9 @@ pub(crate) fn sheet(ctx: &RenderCtx<'_>) -> Element {
     if !can_start {
         body = body.child(offline_notice(ctx));
     }
+    if let Some(notice) = launcher::hub_away_notice(ctx) {
+        body = body.child(notice);
+    }
     body = body.child(section_label(ctx, "PROJECT")).child(row(
         ctx,
         "new-thread-project",

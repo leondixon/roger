@@ -40,6 +40,8 @@ fn give_worker(hub: &Mac, status: WorkerNodeStatus) {
         .db
         .insert_worker_node(&WorkerNodeRecord {
             id: "node_box".to_string(),
+            worker_id: None,
+            moved_to_hub: None,
             name: "box".to_string(),
             tailscale_url: "http://127.0.0.1:9".to_string(),
             token_secret_key: "worker/node_box/token".to_string(),
@@ -131,14 +133,25 @@ async fn a_thread_pinned_to_this_mac_starts_here() {
 }
 
 #[tokio::test]
-async fn a_thread_starts_here_while_the_hub_is_away() {
+async fn auto_while_the_hub_is_away_refuses_instead_of_silently_starting_locally() {
     let (mut hub, laptop) = connected().await;
     hub.go_offline().await;
 
-    let outcome = spawn_orchestrator_task(&laptop.state, draft("Work while on a train"))
+    let refused = spawn_orchestrator_task(&laptop.state, draft("Work while on a train"))
+        .await
+        .unwrap_err()
+        .into_message();
+
+    assert!(refused.contains("Hub is away"), "{refused}");
+    assert_eq!((threads(&hub), threads(&laptop)), (0, 0));
+
+    let pinned_local = SpawnTaskRequest {
+        requested_node_id: Some("local".to_string()),
+        ..draft("Work while on a train")
+    };
+    let outcome = spawn_orchestrator_task(&laptop.state, pinned_local)
         .await
         .unwrap();
-
     assert_eq!(runs_on(&laptop, &outcome.task.id), None);
     assert_eq!(threads(&hub), 0);
 }

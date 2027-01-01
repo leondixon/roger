@@ -34,6 +34,7 @@ pub fn is_hub_node(node_id: &str) -> bool {
 pub enum HubStart {
     Started(Box<SpawnTaskOutcome>),
     Declined(String),
+    HubAway(String),
 }
 
 const GENERIC_REPLY_TITLES: &[&str] = &[
@@ -222,9 +223,9 @@ async fn spawn_on_every_machine(
     if !state.server.is_hub() && state.server.hub_name().is_some() {
         return match state.server.start_on_hub(asked).await? {
             HubStart::Started(outcome) => Ok(*outcome),
-            HubStart::Declined(why) => Err(SpawnTaskError::Conflict(format!(
-                "The hub did not start this on every machine: {why}"
-            ))),
+            HubStart::Declined(why) | HubStart::HubAway(why) => Err(SpawnTaskError::Conflict(
+                format!("The hub did not start this on every machine: {why}"),
+            )),
         };
     }
     let started_from = asked.started_from.as_deref();
@@ -478,12 +479,22 @@ async fn spawn(
         requested_node_id
     };
     let on_hub = state.server.is_hub();
+    let owns_workers = state.server.owns_workers();
+    let is_member = state.server.machine_role() == roger_protocol::MachineRole::Member;
     let on_away_hub = wants_hub && !on_hub;
     refuse_hub_pick(state, requested_node_id.as_deref()).map_err(SpawnTaskError::Conflict)?;
-    if requested_node_id.is_some() && !on_away_hub {
+    if requested_node_id.is_some() && !on_away_hub && owns_workers {
         refuse_if_excluded(state, requested_node_id.as_deref()).map_err(SpawnTaskError::Conflict)?;
     }
 
+    let is_local_held_or_moved = |id: &str| {
+        state
+            .db
+            .get_worker_node(id)
+            .ok()
+            .flatten()
+            .is_some_and(|n| !owns_workers || n.moved_to_hub.is_some())
+    };
     let effective_node_target = requested_node_id
         .as_deref()
         .or_else(|| {
@@ -491,6 +502,11 @@ async fn spawn(
                 .as_ref()
                 .and_then(|p| p.default_node_id.as_deref())
                 .filter(|id| !(on_hub && names_this_machine(id)))
+                .filter(|id| {
+                    id.eq_ignore_ascii_case("auto")
+                        || id.eq_ignore_ascii_case("local")
+                        || !is_local_held_or_moved(id)
+                })
         })
         .map(str::trim)
         .filter(|s| !s.is_empty());
@@ -498,20 +514,29 @@ async fn spawn(
         && effective_node_target.is_some_and(|raw| {
             !raw.eq_ignore_ascii_case("auto") && !raw.eq_ignore_ascii_case("local")
         });
+    if targets_remote_node && !owns_workers && !is_member {
+        let msg = state
+            .server
+            .worker_ownership_error()
+            .unwrap_or_else(|| "Set this machine up as a hub first.".to_string());
+        return Err(SpawnTaskError::Conflict(msg));
+    }
     let effective_is_auto = req.autonomy_mode != AutonomyMode::Turbo
         && effective_node_target.is_none_or(|raw| raw.eq_ignore_ascii_case("auto"));
     let hub_keeps_off = on_hub && requested_node_id.as_deref() != Some("local");
     let defer_for_remote_placement = targets_remote_node
         || hub_keeps_off
         || (effective_is_auto
+            && owns_workers
             && state
                 .db
                 .list_worker_nodes()
                 .unwrap_or_default()
                 .iter()
-                .any(|n| n.enabled));
+                .any(|n| n.enabled && n.moved_to_hub.is_none()));
 
     let unpinned = effective_node_target.is_none_or(|raw| raw.eq_ignore_ascii_case("auto"));
+    let named_worker_on_member = is_member && targets_remote_node;
     if from_member && on_hub && unpinned {
         let could_leave = a_worker_could_take(
             state,
@@ -527,17 +552,33 @@ async fn spawn(
             ));
         }
     }
-    if unpinned || on_away_hub {
+    if unpinned || on_away_hub || named_worker_on_member {
         let away = SpawnTaskRequest {
             source_task_ids: source_task_ids.clone(),
             repo_id: repo_id.clone(),
-            requested_node_id: on_away_hub.then(|| "local".to_string()),
+            requested_node_id: if on_away_hub {
+                Some("local".to_string())
+            } else if named_worker_on_member {
+                effective_node_target.map(str::to_string)
+            } else {
+                None
+            },
             consume_pending_launcher_node: false,
             ..asked
         };
         match state.server.start_on_hub(away).await? {
             HubStart::Started(outcome) => return Ok(*outcome),
-            HubStart::Declined(why) if on_away_hub => {
+            HubStart::HubAway(why) => {
+                if on_away_hub || named_worker_on_member {
+                    return Err(SpawnTaskError::Conflict(format!(
+                        "The hub did not start this thread: {why}"
+                    )));
+                }
+                if is_member {
+                    return Err(SpawnTaskError::Conflict(why));
+                }
+            }
+            HubStart::Declined(why) if on_away_hub || named_worker_on_member => {
                 return Err(SpawnTaskError::Conflict(format!(
                     "The hub did not start this thread: {why}"
                 )));

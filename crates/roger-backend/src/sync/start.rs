@@ -25,21 +25,29 @@ impl SyncService {
         thread: SpawnTaskRequest,
     ) -> Result<HubStart, SpawnTaskError> {
         let declined = |why: &str| Ok(HubStart::Declined(why.to_string()));
-        if state.hub_identity.hub {
+        let hub_away = || {
+            Ok(HubStart::HubAway(
+                "Hub is away. Choose This Mac to start it locally.".to_string(),
+            ))
+        };
+        if state.is_hub() {
             return declined("This Roger is the hub.");
-        }
-        if !self.is_reachable() {
-            return declined("It can't be reached.");
         }
         let (Some(link), Ok(journal)) = (self.link(), self.journal()) else {
             return declined("This Mac is not connected to a hub.");
         };
+        if !self.is_reachable() {
+            return hub_away();
+        }
         let caller = caller(state, &journal).map_err(SpawnTaskError::Internal)?;
         let mut names = BTreeSet::new();
         let text = serde_json::to_string(&thread).map_err(|e| SpawnTaskError::Internal(e.to_string()))?;
         files::named_in(&text, &mut names);
         if let Err(e) = files::send(state, &link, names).await {
             eprintln!("[sync] the hub did not take the files: {}", e.text());
+            if matches!(e, super::link::LinkError::Unreachable(_)) {
+                return hub_away();
+            }
             return declined(&format!("It did not take the files. {}", e.text()));
         }
         let ask = StartAsk {
@@ -50,6 +58,7 @@ impl SyncService {
         let mut outcome = match ask_hub(&link, &ask).await? {
             HubStart::Started(outcome) => outcome,
             HubStart::Declined(why) => return Ok(HubStart::Declined(why)),
+            HubStart::HubAway(why) => return Ok(HubStart::HubAway(why)),
         };
         if let Some(task) = self.arrived_from_hub(state, &outcome.task.id).await? {
             outcome.task = task;
@@ -77,6 +86,11 @@ impl SyncService {
 async fn ask_hub(link: &Link, ask: &StartAsk) -> Result<HubStart, SpawnTaskError> {
     let first = match link.start(ask).await {
         Ok(outcome) => return Ok(HubStart::Started(Box::new(outcome))),
+        Err(StartError::Unreachable) => {
+            return Ok(HubStart::HubAway(
+                "Hub is away. Choose This Mac to start it locally.".to_string(),
+            ));
+        }
         Err(StartError::NotStarted(why)) => {
             eprintln!("[sync] the hub did not start the thread: {why}");
             return Ok(HubStart::Declined(why));

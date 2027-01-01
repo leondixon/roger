@@ -14,6 +14,7 @@ fn test_project_crud_and_unlink_on_delete() {
             color: "#1884fc".into(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,
@@ -49,6 +50,7 @@ fn create_and_update_project_ticket_prefix_validation_and_conflicts() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,
@@ -68,6 +70,7 @@ fn create_and_update_project_ticket_prefix_validation_and_conflicts() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: Some(vec!["ENG".into()]),
             linear_project_ids: None,
             ticket_prefix: Some(" eng ".into()),
@@ -144,4 +147,40 @@ fn create_and_update_project_ticket_prefix_validation_and_conflicts() {
         .unwrap()
         .unwrap();
     assert_eq!(renamed.ticket_prefix, "CSTM");
+}
+
+#[test]
+fn project_auto_merge_base_defaults_true_and_round_trips_false() {
+    let db = Database::open_in_memory().unwrap();
+    let default_proj = db
+        .create_project(CreateProjectReq {
+            name: "DefaultBaseSync".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(default_proj.auto_merge_base);
+    assert!(db.get_project(&default_proj.id).unwrap().unwrap().auto_merge_base);
+
+    let updated = db
+        .update_project(
+            &default_proj.id,
+            UpdateProjectReq {
+                auto_merge_base: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert!(!updated.auto_merge_base);
+    assert!(!db.get_project(&default_proj.id).unwrap().unwrap().auto_merge_base);
+
+    let explicit_false = db
+        .create_project(CreateProjectReq {
+            name: "NoAutoMergeBase".into(),
+            auto_merge_base: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!explicit_false.auto_merge_base);
+    assert!(!db.get_project(&explicit_false.id).unwrap().unwrap().auto_merge_base);
 }

@@ -883,6 +883,7 @@ mod tests {
                 github: Some(github_repo.to_string()),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                auto_merge_base: None,
                 ..Default::default()
             })
             .unwrap();
@@ -1175,6 +1176,8 @@ mod tests {
 
         let make_node = |url: &str, auto_sync_configs: bool| WorkerNodeRecord {
             id: "node_1".to_string(),
+            worker_id: None,
+            moved_to_hub: None,
             name: "Worker".to_string(),
             tailscale_url: url.to_string(),
             token_secret_key: "worker/node_1/token".to_string(),
@@ -1330,6 +1333,8 @@ mod tests {
         };
         let mut node = WorkerNodeRecord {
             id: "node_mac_mini".to_string(),
+            worker_id: None,
+            moved_to_hub: None,
             name: "Mac Mini".to_string(),
             tailscale_url: format!("http://{worker_addr}"),
             token_secret_key: token_key,

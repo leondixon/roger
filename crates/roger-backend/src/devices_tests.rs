@@ -216,7 +216,10 @@ async fn pairing_gives_a_cookie_that_opens_me_and_the_socket() {
 
 #[tokio::test]
 async fn socket_upgrade_with_a_foreign_origin_is_refused() {
-    let hub = start().await;
+    let hub = start_custom(MASTER, |state| {
+        state.hub_identity.hub = true;
+    })
+    .await;
     let (_, cookie) = hub.pair().await;
     for origin in [Some("https://evil.example"), None] {
         let err = hub.ws(&cookie, origin).await.unwrap_err();
@@ -226,7 +229,10 @@ async fn socket_upgrade_with_a_foreign_origin_is_refused() {
 
 #[tokio::test]
 async fn device_writes_need_a_matching_origin() {
-    let hub = start().await;
+    let hub = start_custom(MASTER, |state| {
+        state.hub_identity.hub = true;
+    })
+    .await;
     let (_, cookie) = hub.pair().await;
     let url = hub.url("/api/settings");
     let no_origin = hub
@@ -425,7 +431,10 @@ fn devices_updated_serialises_to_the_wire_shape() {
 
 #[tokio::test]
 async fn devices_are_denied_the_sensitive_routes() {
-    let hub = start().await;
+    let hub = start_custom(MASTER, |state| {
+        state.hub_identity.hub = true;
+    })
+    .await;
     let (_, cookie) = hub.pair().await;
     for (method, path) in [
         (reqwest::Method::GET, "/api/vault/status"),
@@ -462,7 +471,10 @@ async fn devices_are_denied_the_sensitive_routes() {
 
 #[tokio::test]
 async fn a_paired_phone_may_start_a_thread() {
-    let hub = start().await;
+    let hub = start_custom(MASTER, |state| {
+        state.hub_identity.hub = true;
+    })
+    .await;
     let (_, cookie) = hub.pair().await;
     let resp = hub
         .device_write(
@@ -500,7 +512,10 @@ fn route_deny_list_decisions() {
 
 #[tokio::test]
 async fn settings_are_redacted_for_devices() {
-    let hub = start().await;
+    let hub = start_custom(MASTER, |state| {
+        state.hub_identity.hub = true;
+    })
+    .await;
     let (_, cookie) = hub.pair().await;
     let set = hub
         .client
@@ -751,12 +766,17 @@ async fn a_paired_phone_sees_the_hub_workers_without_their_secrets() {
     };
     use tokio_tungstenite::tungstenite::Message;
 
-    let hub = start().await;
+    let hub = start_custom(MASTER, |state| {
+        state.hub_identity.hub = true;
+    })
+    .await;
     let (_, cookie) = hub.pair().await;
     hub.state
         .db
         .insert_worker_node(&WorkerNodeRecord {
             id: "node_studio".into(),
+            worker_id: None,
+            moved_to_hub: None,
             name: "Studio".into(),
             tailscale_url: "http://100.64.0.9:47822".into(),
             token_secret_key: "worker_node_token_node_studio".into(),

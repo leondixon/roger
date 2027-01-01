@@ -37,11 +37,17 @@ pub fn machine_name(conn: &Connection, id: &str) -> Result<Option<String>, Strin
     .map_err(|e| e.to_string())
 }
 
+const AWAY_REFUSAL_SUFFIX: &str = ", so it can't be started here.";
+
+pub(crate) fn is_refusal(error: &str) -> bool {
+    error.ends_with(AWAY_REFUSAL_SUFFIX)
+}
+
 /// why: two agents working on one thread would undo each other.
 pub fn must_run_here(db: &Database, task_id: &str) -> Result<(), String> {
     match db.with_conn(|conn| away_home(conn, task_id))? {
         Some(home) => Err(format!(
-            "This thread runs on {}, so it can't be started here.",
+            "This thread runs on {}{AWAY_REFUSAL_SUFFIX}",
             home.name
         )),
         None => Ok(()),

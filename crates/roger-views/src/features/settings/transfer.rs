@@ -38,7 +38,8 @@ pub(super) fn section(view: &View<'_>) -> Vec<Element> {
     if let Some(status) = &transfer.status {
         blocks.push(progress(view, status));
     }
-    let offered = !view.state.features.settings.hub.connected
+    let offered = view.state.machine_role() == roger_protocol::MachineRole::Hub
+        && !view.state.features.settings.hub.connected
         && !view.state.workers.is_empty()
         && !view.state.hub_transfer_locked()
         && transfer
@@ -447,8 +448,16 @@ mod tests {
     fn state() -> AppState {
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
         state.connection = ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.settings_open = true;
         state.settings_section = SettingsSection::Workers;
+        state
+            .features
+            .settings
+            .draft
+            .expanded_workers
+            .insert(super::super::workers::HUB_EXPAND_ID.into());
         state.workers = ["Linux Box", "Mac mini"]
             .into_iter()
             .map(|name| WorkerNodeView {
@@ -522,8 +531,12 @@ mod tests {
             Some(("Transfer hub to Mac mini".into(), false))
         );
         state.features.settings.hub.connected = true;
+        state.this_machine.hub = false;
+        state.this_machine.role = roger_protocol::MachineRole::Member;
         assert_eq!(find(&state, "hub-transfer"), None);
         state.features.settings.hub.connected = false;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.workers.clear();
         assert_eq!(find(&state, "hub-transfer"), None);
     }

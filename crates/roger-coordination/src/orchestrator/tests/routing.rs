@@ -356,6 +356,7 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,

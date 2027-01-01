@@ -100,6 +100,7 @@ impl Hub {
         db.save_settings(&settings).unwrap();
         let agents = AgentRegistry::open(dir).unwrap();
         let mut state = ServerState::new_with_data_dir(db, agents, dir.to_path_buf(), 0);
+        state.hub_identity.hub = true;
         state.external = external.clone();
         state.bind_ports();
         drop(guard);

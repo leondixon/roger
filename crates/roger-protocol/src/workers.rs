@@ -340,6 +340,8 @@ pub struct WorkerCatchUp {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct WorkerNodeView {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -420,6 +422,37 @@ pub struct WorkerPairReq {
     pub projects_root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_project_work: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct WorkerAdoptReq {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tailscale_url: String,
+    #[serde(default)]
+    pub pairing_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
+    #[serde(default = "default_pair_auto_sync")]
+    pub auto_sync_configs: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_priority: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_slots_override: Option<u32>,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub no_project_work: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_root: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct AdoptReply {
+    pub worker: WorkerNodeView,
+    #[serde(default)]
+    pub already_registered: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

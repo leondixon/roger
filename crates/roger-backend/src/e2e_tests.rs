@@ -1814,6 +1814,7 @@ async fn test_acp_keeps_session_after_transient_error() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,
@@ -2497,6 +2498,7 @@ async fn test_universal_file_viewer_endpoints_e2e() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,
@@ -2728,6 +2730,7 @@ async fn test_standalone_chat_file_viewer_endpoints_e2e() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,
@@ -2746,6 +2749,7 @@ async fn test_standalone_chat_file_viewer_endpoints_e2e() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,
@@ -3127,6 +3131,7 @@ async fn test_update_project_validates_only_a_changed_folder_path() {
             color: "#1884fc".into(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,
@@ -3258,6 +3263,15 @@ async fn test_mockup_picture_shows_the_mockup_when_the_backend_needs_a_token() {
 async fn workers_http_contract_returns_expected_envelopes() {
     let (addr, _state, server_handle) = spawn_test_server("master-secret").await;
     let client = reqwest::Client::new();
+
+    let setup_resp = client
+        .post(format!("http://{addr}/api/hub/setup"))
+        .bearer_auth("master-secret")
+        .json(&json!({ "name": "Test Hub", "project_work": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(setup_resp.status(), 200);
 
     let list_resp = client
         .get(format!("http://{addr}/api/workers"))

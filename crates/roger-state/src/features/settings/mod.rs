@@ -10,8 +10,15 @@ pub use forms::{
 };
 pub use hub::{
     format_last_seen, hub_check_delay_secs, HubBusy, HubEvent, HubState, HubStatus, HubStatusTone,
-    ACTION_CONNECT as HUB_ACTION_CONNECT, ACTION_DISCONNECT as HUB_ACTION_DISCONNECT,
-    ACTION_TEST as HUB_ACTION_TEST, HUB_CHECK_INTERVAL_SECS, HUB_CHECK_MAX_BACKOFF_SECS,
+    ACTION_AWAY_DISMISS as HUB_ACTION_AWAY_DISMISS,
+    ACTION_AWAY_START_LOCAL as HUB_ACTION_AWAY_START_LOCAL, ACTION_CONNECT as HUB_ACTION_CONNECT,
+    ACTION_CONNECT_OPEN as HUB_ACTION_CONNECT_OPEN, ACTION_DISCONNECT as HUB_ACTION_DISCONNECT,
+    ACTION_MEMBER_PAIR_TOGGLE as HUB_ACTION_MEMBER_PAIR_TOGGLE,
+    ACTION_SETUP_CLOSE as HUB_ACTION_SETUP_CLOSE, ACTION_SETUP_OPEN as HUB_ACTION_SETUP_OPEN,
+    ACTION_SETUP_SUBMIT as HUB_ACTION_SETUP_SUBMIT,
+    ACTION_SETUP_TOGGLE_PROJECT_WORK as HUB_ACTION_SETUP_TOGGLE_PROJECT_WORK,
+    ACTION_STOP_SETUP as HUB_ACTION_STOP_SETUP, ACTION_TEST as HUB_ACTION_TEST,
+    HUB_CHECK_INTERVAL_SECS, HUB_CHECK_MAX_BACKOFF_SECS,
 };
 pub(crate) use models::picked;
 pub use models::{fallback_key, ProviderModel};
@@ -403,6 +410,7 @@ impl AppState {
             }
             SettingsSection::Workers => {
                 self.enqueue(WorkerCommand::List {});
+                self.enqueue(roger_protocol::HubCommand::Workers {});
                 self.enqueue(WorkerCommand::ListGithubTokens {});
                 self.load_hub_devices();
                 self.load_hub_update();

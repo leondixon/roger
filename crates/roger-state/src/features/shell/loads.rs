@@ -132,6 +132,7 @@ fn changes_snapshot(event: &ServerEvent) -> bool {
         | ServerEvent::SlackThreadUpdated(_)
         | ServerEvent::SystemComputeUpdated(_)
         | ServerEvent::WorkersUpdated(_)
+        | ServerEvent::HubInfoUpdated(_)
         | ServerEvent::HubWorkersUpdated(_) => true,
         ServerEvent::ChatDone { message, .. } => message.is_some(),
         ServerEvent::ChatStreamSnapshot(_)
@@ -196,6 +197,7 @@ fn changes_orchestrator(event: &OrchEvent) -> bool {
         | OrchEvent::ProjectOriginStatus { .. }
         | OrchEvent::RepoCheckoutUpdated { .. }
         | OrchEvent::ModelChanged { .. }
+        | OrchEvent::TaskBaseSynced { .. }
         | OrchEvent::Unknown => false,
     }
 }

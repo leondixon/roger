@@ -4,11 +4,15 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 ## Owning Paths
 
-`crates/roger-backend/src/hub/{mod,cli,backup,phone_app,project_work,updater}.rs`
+`crates/roger-backend/src/hub/{mod,setup,cli,backup,phone_app,project_work,updater}.rs`
 
 ## Core Types
 
-`HubIdentity`, `HubConfigFile`, `ResolvedHubServe`, `HubCliError`, `InstallOutcome`, `PhoneAppService`, `HubSite`, `HubUpdater`, `HubUpdateStatus`
+`HubIdentity`, `HubSetupRecord`, `MachineRole`, `HubConfigFile`, `ResolvedHubServe`, `HubCliError`, `InstallOutcome`, `PhoneAppService`, `HubSite`, `HubUpdater`, `HubUpdateStatus`
+
+## In-App Hub Setup & Machine Roles
+
+`ServerState::machine_role()` resolves `MachineRole` (first match wins): `Hub` (`hub serve` or persisted `hub_setup`), `Member` (connected to a hub), `Worker` (installed `roger-worker` launchd/systemd service), or `NotSetUp`. `POST /api/hub/setup` and `DELETE /api/hub/setup` (window-only) toggle in-app hub mode without restarting, persist `hub_setup` and `local_no_project_work`, dynamically start/stop the Tailscale listener and `DeviceService` URL, and emit `hub:info_updated`.
 
 ## Phone App
 
@@ -20,7 +24,7 @@ The first `hub serve` on a machine picks `settings.local_no_project_work`: on be
 
 ## Worker Roster
 
-`GET /api/hub/workers` returns `HubWorkersResponse { hub_name, reachable, as_of, workers: [HubWorkerView] }`, built by `WorkerNodeManager::roster()`. Each worker carries only `id, name, status, enabled, no_project_work, active_slots, max_slots, providers, last_seen_at`, so paired phones may read it while `/api/workers*` stays forbidden to them. `hub:workers_updated` carries the same shape to every socket, phones included. A window with no local workers lists these in the new-thread picker and pins the thread by the hub's node id.
+`GET /api/hub/workers` returns `HubWorkersResponse { hub_name, reachable, as_of, workers: [HubWorkerView], held: [HeldWorker] }`. On a Hub it returns the hub's non-moved workers (`held: []`); on a Member it returns the hub's live or cached workers plus any local held workers awaiting automatic move via `POST /api/workers/adopt`; on `Worker` or `NotSetUp` machines `workers` is empty. Only a `Hub` owns workers (`409` on local mutations elsewhere; Members proxy mutations to the hub). `hub:workers_updated` carries the same shape to every socket, phones included.
 
 ## Following main
 
@@ -31,5 +35,7 @@ The first `hub serve` on a machine picks `settings.local_no_project_work`: on be
 ## Events
 
 `hub:update_changed` (`HubUpdateStatus`), sent when the hub's update state changes.
+
+`hub:info_updated` (`HubInfo`), sent when in-app hub setup changes.
 
 `hub:workers_updated` (`HubWorkersResponse`), sent with every `workers:updated`.

@@ -3,8 +3,11 @@ use crate::client::{validate_hub_address, HubProbeOutcome};
 use crate::effect::HubEffect;
 use crate::logic::integrations::dates::parse_iso_ms;
 use crate::{AppState, BackendEffect};
-use roger_core::SettingsSection;
-use roger_protocol::{HubCommand, HubInfo, HubUpdateStatus, HubWorkerView, SyncState, SyncStatus, TransferReport, TransferStatus};
+use roger_core::{SettingsSection, UiCommand};
+use roger_protocol::{
+    HeldWorker, HubCommand, HubInfo, HubSetup, HubUpdateStatus, HubWorkerView, HubWorkersResponse,
+    MachineRole, SyncState, SyncStatus, TransferReport, TransferStatus, WorkerCommand,
+};
 use serde::{Deserialize, Serialize};
 
 pub const ACTION_TEST: &str = "hub:test";
@@ -13,6 +16,15 @@ pub const ACTION_DISCONNECT: &str = "hub:disconnect";
 pub const ACTION_PAIR_PHONE: &str = "hub:pair-phone";
 pub const ACTION_PAIR_MAC: &str = "hub:pair-mac";
 pub const ACTION_REVOKE_DEVICE_PREFIX: &str = "hub:revoke-device:";
+pub const ACTION_SETUP_OPEN: &str = "hub:setup-open";
+pub const ACTION_SETUP_CLOSE: &str = "hub:setup-close";
+pub const ACTION_SETUP_TOGGLE_PROJECT_WORK: &str = "hub:setup-toggle-project-work";
+pub const ACTION_SETUP_SUBMIT: &str = "hub:setup-submit";
+pub const ACTION_STOP_SETUP: &str = "hub:stop-setup";
+pub const ACTION_CONNECT_OPEN: &str = "hub:connect-open";
+pub const ACTION_MEMBER_PAIR_TOGGLE: &str = "hub:member-pair-toggle";
+pub const ACTION_AWAY_START_LOCAL: &str = "hub:away-start-local";
+pub const ACTION_AWAY_DISMISS: &str = "hub:away-dismiss";
 
 /// why: names the hub itself, wherever this window is; the backend sends the thread there.
 pub const HUB_NODE: &str = "hub";
@@ -257,8 +269,18 @@ pub struct HubState {
     pub sync_unsupported: bool,
     pub sync_refused_non_loopback: bool,
     pub workers: Vec<HubWorkerView>,
+    pub workers_hub_name: Option<String>,
+    pub workers_reachable: Option<bool>,
+    pub workers_as_of: Option<String>,
+    pub held: Vec<HeldWorker>,
     pub no_project_work: bool,
     pub update: Option<HubUpdateStatus>,
+    pub setup_open: bool,
+    pub setup_project_work: bool,
+    pub setup_error: Option<String>,
+    pub stop_error: Option<String>,
+    pub member_pair_open: bool,
+    pub connect_open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,12 +332,17 @@ pub enum HubEvent {
 
 impl HubState {
     pub fn is_unreachable(&self) -> bool {
-        self.connected
-            && (matches!(self.status, HubStatus::Unreachable | HubStatus::TimedOut)
-                || self
-                    .sync_status
-                    .as_ref()
-                    .is_some_and(|sync| sync.state == SyncState::Unreachable))
+        self.workers_reachable == Some(false)
+            || (self.connected
+                && (matches!(
+                    self.status,
+                    HubStatus::Unreachable | HubStatus::TimedOut | HubStatus::Refused(_)
+                ) || self.sync_status.as_ref().is_some_and(|sync| {
+                    matches!(
+                        sync.state,
+                        SyncState::Unreachable | SyncState::Connecting | SyncState::Refused
+                    )
+                })))
     }
 
     pub fn status_line(&self, now_ms: i64) -> (HubStatusTone, String) {
@@ -456,9 +483,106 @@ impl AppState {
             sync_unsupported: false,
             sync_refused_non_loopback: false,
             workers: std::mem::take(&mut self.features.settings.hub.workers),
+            workers_hub_name: self.features.settings.hub.workers_hub_name.take(),
+            workers_reachable: self.features.settings.hub.workers_reachable,
+            workers_as_of: self.features.settings.hub.workers_as_of.take(),
+            held: std::mem::take(&mut self.features.settings.hub.held),
             no_project_work: false,
             update: self.features.settings.hub.update.take(),
+            setup_open: false,
+            setup_project_work: false,
+            setup_error: None,
+            stop_error: None,
+            member_pair_open: false,
+            connect_open: false,
         };
+    }
+
+    pub fn machine_role(&self) -> MachineRole {
+        match self.this_machine.role {
+            MachineRole::NotSetUp => {
+                if self.this_machine.hub {
+                    MachineRole::Hub
+                } else if self.features.settings.hub.connected {
+                    MachineRole::Member
+                } else {
+                    MachineRole::NotSetUp
+                }
+            }
+            other => other,
+        }
+    }
+
+    pub fn effective_hub_name(&self) -> Option<&str> {
+        let hub = &self.features.settings.hub;
+        hub.hub_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                hub.workers_hub_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                hub.sync_status
+                    .as_ref()
+                    .and_then(|s| s.hub_name.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
+    pub fn is_member_hub_away(&self) -> bool {
+        if self.connection.is_demo() || self.machine_role() != MachineRole::Member {
+            return false;
+        }
+        let hub = &self.features.settings.hub;
+        hub.workers_reachable == Some(false)
+            || matches!(
+                hub.status,
+                HubStatus::Unreachable | HubStatus::TimedOut | HubStatus::Refused(_)
+            )
+            || hub.sync_status.as_ref().is_some_and(|sync| {
+                matches!(
+                    sync.state,
+                    SyncState::Unreachable | SyncState::Connecting | SyncState::Refused
+                )
+            })
+    }
+
+    pub(crate) fn apply_hub_workers(&mut self, roster: HubWorkersResponse) {
+        let hub = &mut self.features.settings.hub;
+        let name = roster.hub_name.trim();
+        hub.workers_hub_name = (!name.is_empty()).then(|| name.to_string());
+        if !name.is_empty() && hub.hub_name.as_deref().is_none_or(|n| n.trim().is_empty()) {
+            hub.hub_name = Some(name.to_string());
+        }
+        hub.workers_reachable = Some(roster.reachable);
+        hub.workers_as_of = roster.as_of;
+        hub.workers = roster.workers;
+        hub.held = roster.held;
+    }
+
+    pub(crate) fn apply_hub_info(&mut self, info: HubInfo, refresh: bool) {
+        let became_hub = info.role == MachineRole::Hub || info.hub;
+        self.this_machine = info;
+        let is_member = self.machine_role() == MachineRole::Member;
+        let hub = &mut self.features.settings.hub;
+        hub.setup_open = false;
+        hub.setup_error = None;
+        hub.stop_error = None;
+        if !is_member {
+            hub.member_pair_open = false;
+        }
+        if refresh {
+            self.enqueue(WorkerCommand::List {});
+            self.enqueue(HubCommand::Workers {});
+            if became_hub {
+                self.enqueue(HubCommand::Devices {});
+            }
+        }
     }
 
     fn pair_phone(&mut self) -> Option<BackendEffect> {
@@ -503,7 +627,10 @@ impl AppState {
 
     pub(crate) fn load_hub_update(&mut self) {
         if self.connection.is_connected()
-            && (self.this_machine.hub || self.features.settings.hub.connected)
+            && matches!(
+                self.machine_role(),
+                MachineRole::Hub | MachineRole::Member
+            )
         {
             self.enqueue(HubCommand::UpdateStatus {});
         }
@@ -511,7 +638,7 @@ impl AppState {
 
     /// why: only the hub's own windows get `hub:update_changed`, so a member has to ask again.
     pub(crate) fn poll_hub_update(&mut self) {
-        if self.this_machine.hub || !self.features.settings.hub.connected {
+        if self.machine_role() != MachineRole::Member {
             return;
         }
         let every_ms = if self.is_hub_section_visible() {
@@ -527,11 +654,14 @@ impl AppState {
     pub fn can_pair_phone(&self) -> bool {
         self.connection.is_connected()
             && !self.hub_transfer_locked()
-            && (self.this_machine.hub || self.features.settings.hub.connected)
+            && matches!(
+                self.machine_role(),
+                MachineRole::Hub | MachineRole::Member
+            )
     }
 
     pub fn this_machine_label(&self) -> String {
-        if self.this_machine.hub {
+        if self.machine_role() == MachineRole::Hub {
             hub_label(&self.this_machine.name)
         } else {
             "This Mac".to_string()
@@ -539,21 +669,20 @@ impl AppState {
     }
 
     pub fn away_hub_label(&self) -> Option<String> {
-        let hub = &self.features.settings.hub;
-        (hub.connected && !self.this_machine.hub)
-            .then(|| hub_label(hub.hub_name.as_deref().unwrap_or_default()))
+        (self.machine_role() == MachineRole::Member)
+            .then(|| hub_label(self.effective_hub_name().unwrap_or_default()))
     }
 
     pub fn is_hub_node(&self, node_id: &str) -> bool {
-        node_id == HUB_NODE || (self.this_machine.hub && node_id.eq_ignore_ascii_case("local"))
+        node_id == HUB_NODE
+            || (self.machine_role() == MachineRole::Hub && node_id.eq_ignore_ascii_case("local"))
     }
 
     pub fn offers_hub(&self) -> bool {
-        if self.this_machine.hub {
-            !self.settings.as_ref().is_some_and(|s| s.local_no_project_work)
-        } else {
-            let hub = &self.features.settings.hub;
-            hub.connected && !hub.no_project_work
+        match self.machine_role() {
+            MachineRole::Hub => !self.settings.as_ref().is_some_and(|s| s.local_no_project_work),
+            MachineRole::Member => !self.features.settings.hub.no_project_work,
+            _ => false,
         }
     }
 
@@ -568,7 +697,7 @@ impl AppState {
     pub fn can_choose_machine(&self) -> bool {
         !self.workers.is_empty()
             || !self.features.settings.hub.workers.is_empty()
-            || self.this_machine.hub
+            || self.machine_role() == MachineRole::Hub
             || self.away_hub_label().is_some()
     }
 
@@ -593,11 +722,83 @@ impl AppState {
             ACTION_DISCONNECT => self.hub_disconnect(),
             ACTION_PAIR_PHONE => self.pair_phone(),
             ACTION_PAIR_MAC => self.pair_mac(),
+            ACTION_SETUP_OPEN => self.open_hub_setup(),
+            ACTION_SETUP_CLOSE => {
+                self.features.settings.hub.setup_open = false;
+                self.features.settings.hub.setup_error = None;
+                None
+            }
+            ACTION_SETUP_TOGGLE_PROJECT_WORK => {
+                let on = &mut self.features.settings.hub.setup_project_work;
+                *on = !*on;
+                None
+            }
+            ACTION_SETUP_SUBMIT => self.submit_hub_setup(),
+            ACTION_STOP_SETUP => self.stop_hub_setup(),
+            ACTION_CONNECT_OPEN => {
+                self.features.settings.hub.setup_open = false;
+                self.features.settings.hub.connect_open = true;
+                Some(BackendEffect::Ui(UiCommand::Focus {
+                    id: field::HUB_ADDRESS.to_string(),
+                }))
+            }
+            ACTION_MEMBER_PAIR_TOGGLE => {
+                if !self.is_member_hub_away() {
+                    let open = &mut self.features.settings.hub.member_pair_open;
+                    *open = !*open;
+                }
+                None
+            }
+            ACTION_AWAY_START_LOCAL => self.start_hub_away_on_local(),
+            ACTION_AWAY_DISMISS => {
+                self.dismiss_hub_away_prompt();
+                None
+            }
             _ if action.starts_with(ACTION_REVOKE_DEVICE_PREFIX) => {
                 self.revoke_device(&action[ACTION_REVOKE_DEVICE_PREFIX.len()..])
             }
             _ => self.apply_transfer_action(action),
         }
+    }
+
+    fn open_hub_setup(&mut self) -> Option<BackendEffect> {
+        let default_name = self.this_machine.name.trim().to_string();
+        self.features
+            .shell
+            .fields
+            .insert(field::HUB_SETUP_NAME.to_string(), default_name);
+        let project_work = self
+            .compute
+            .as_ref()
+            .is_none_or(|compute| compute.ram_total_gb >= 15.0);
+        let hub = &mut self.features.settings.hub;
+        hub.setup_project_work = project_work;
+        hub.setup_error = None;
+        hub.setup_open = true;
+        Some(BackendEffect::Ui(UiCommand::Focus {
+            id: field::HUB_SETUP_NAME.to_string(),
+        }))
+    }
+
+    fn submit_hub_setup(&mut self) -> Option<BackendEffect> {
+        let name = self.field_text(field::HUB_SETUP_NAME).trim().to_string();
+        if name.is_empty() {
+            self.features.settings.hub.setup_error = Some("Enter a name for this hub.".to_string());
+            return None;
+        }
+        self.features.settings.hub.setup_error = None;
+        let project_work = self.features.settings.hub.setup_project_work;
+        self.request(HubCommand::Setup {
+            body: HubSetup { name, project_work },
+        })
+    }
+
+    fn stop_hub_setup(&mut self) -> Option<BackendEffect> {
+        if self.hub_transfer_locked() {
+            return None;
+        }
+        self.features.settings.hub.stop_error = None;
+        self.request(HubCommand::StopSetup {})
     }
 
     pub(crate) fn on_hub_address_changed(&mut self, text: String) -> Option<BackendEffect> {
@@ -634,6 +835,12 @@ impl AppState {
             hub.sync_status = None;
             hub.sync_unsupported = false;
             hub.sync_refused_non_loopback = false;
+            hub.workers.clear();
+            hub.workers_hub_name = None;
+            hub.workers_reachable = None;
+            hub.workers_as_of = None;
+            hub.held.clear();
+            hub.member_pair_open = false;
             hub.no_project_work = false;
             hub.update = None;
             if was_connected {
@@ -744,6 +951,12 @@ impl AppState {
         hub.sync_status = None;
         hub.sync_unsupported = false;
         hub.sync_refused_non_loopback = false;
+        hub.workers.clear();
+        hub.workers_hub_name = None;
+        hub.workers_reachable = None;
+        hub.workers_as_of = None;
+        hub.held.clear();
+        hub.member_pair_open = false;
         hub.no_project_work = false;
         hub.update = None;
         self.edit_prefs(|prefs| {

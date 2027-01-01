@@ -92,6 +92,8 @@ pub enum ServerEvent {
     WorkersUpdated(Vec<crate::worker::protocol::WorkerNodeView>),
     #[serde(rename = "hub:transfer_updated")]
     HubTransferUpdated(roger_protocol::TransferStatus),
+    #[serde(rename = "hub:info_updated")]
+    HubInfoUpdated(roger_protocol::HubInfo),
     #[serde(rename = "hub:workers_updated")]
     HubWorkersUpdated(roger_protocol::HubWorkersResponse),
     #[serde(rename = "hub:update_changed")]

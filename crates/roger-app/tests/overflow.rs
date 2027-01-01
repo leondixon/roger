@@ -79,6 +79,8 @@ fn assert_descendants_fit_horizontally(tree: &UiTree, root_id: NodeId, context: 
 fn performance_popover_worker_rows_stay_inside_card_and_popover() {
     let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
     state.connection = ConnectionStatus::Connected;
+    state.this_machine.hub = true;
+    state.this_machine.role = roger_protocol::MachineRole::Hub;
     state.now_ms = NOW_MS;
     state.compute = Some(ComputeSnapshot {
         cpu_pct: 42.0,
@@ -177,6 +179,8 @@ fn performance_popover_worker_rows_stay_inside_card_and_popover() {
 fn settings_sections_stay_inside_narrow_and_compact_containers() {
     let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
     state.connection = ConnectionStatus::Connected;
+    state.this_machine.hub = true;
+    state.this_machine.role = roger_protocol::MachineRole::Hub;
     state.now_ms = NOW_MS;
     state.workers = vec![WorkerNodeView {
         id: "omarchy".into(),

@@ -27,7 +27,9 @@ impl AppState {
         self.record_for_loads(&event);
         let fast_progress = matches!(
             &event,
-            ServerEvent::OrchestratorEvent(OrchEvent::TaskProgress { .. })
+            ServerEvent::OrchestratorEvent(
+                OrchEvent::TaskProgress { .. } | OrchEvent::TaskBaseSynced { .. }
+            )
         );
         match event {
             ServerEvent::OrchestratorEvent(event) => self.apply_orch_event(event),
@@ -94,7 +96,8 @@ impl AppState {
             }
             ServerEvent::DevicesUpdated(devices) => self.devices = devices,
             ServerEvent::HubTransferUpdated(status) => self.apply_transfer_status(status),
-            ServerEvent::HubWorkersUpdated(roster) => self.features.settings.hub.workers = roster.workers,
+            ServerEvent::HubInfoUpdated(info) => self.apply_hub_info(info, true),
+            ServerEvent::HubWorkersUpdated(roster) => self.apply_hub_workers(roster),
             ServerEvent::HubUpdateChanged(status) => self.features.settings.hub.update = Some(status),
             ServerEvent::RepoIndexUpdated(index) => self.receive_repo_index(index),
             ServerEvent::SlackThreadUpdated(thread) => self.receive_slack_thread(thread),
@@ -238,16 +241,7 @@ impl AppState {
                     activity
                 };
                 if !text.is_empty() {
-                    if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
-                        task.current_activity = Some(text.clone());
-                    } else if let Some(task) = self.history_tasks.iter_mut().find(|t| t.id == task_id)
-                    {
-                        task.current_activity = Some(text.clone());
-                    } else if let Some(task) = self.failed_tasks.iter_mut().find(|t| t.id == task_id)
-                    {
-                        task.current_activity = Some(text.clone());
-                    }
-                    self.live_activity.insert(task_id, text);
+                    self.set_live_activity(task_id, text);
                 }
                 self.bump_rev();
                 return;
@@ -604,6 +598,27 @@ impl AppState {
             OrchEvent::TaskSteps { task_id, steps } => {
                 self.edit_task(&task_id, |task| task.steps = steps);
             }
+            OrchEvent::TaskBaseSynced {
+                task_id,
+                base_branch,
+                status,
+                ..
+            } => {
+                let text = match status {
+                    BaseSyncStatus::FastForwarded | BaseSyncStatus::Merged => {
+                        format!("Synced latest {base_branch}")
+                    }
+                    BaseSyncStatus::ConflictPrompted => {
+                        format!("Resolving conflicts with {base_branch}")
+                    }
+                    BaseSyncStatus::DirtyDeferred => {
+                        format!("Waiting to merge {base_branch}")
+                    }
+                };
+                self.set_live_activity(task_id, text);
+                self.bump_rev();
+                return;
+            }
             OrchEvent::Unknown => {
                 tracing::warn!("ignoring an unknown orchestrator event from the backend");
             }
@@ -749,6 +764,17 @@ impl AppState {
             task.conflict_resolution = None;
             finish_turn(task);
         });
+    }
+
+    fn set_live_activity(&mut self, task_id: String, text: String) {
+        if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
+            task.current_activity = Some(text.clone());
+        } else if let Some(task) = self.history_tasks.iter_mut().find(|t| t.id == task_id) {
+            task.current_activity = Some(text.clone());
+        } else if let Some(task) = self.failed_tasks.iter_mut().find(|t| t.id == task_id) {
+            task.current_activity = Some(text.clone());
+        }
+        self.live_activity.insert(task_id, text);
     }
 
     fn show_activity_of(&mut self, task: &OrchTask) {
