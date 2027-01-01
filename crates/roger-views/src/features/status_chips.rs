@@ -512,3 +512,18 @@ pub(crate) fn status_marks<'a>(
         None
     }
 }
+
+pub(crate) fn chat_status_marks<'a>(
+    ctx: &'a RenderCtx<'_>,
+) -> impl Fn(&str, &str) -> Option<StatusMark> + 'a {
+    let marks = status_marks(ctx);
+    move |reference, written| {
+        let mut mark = marks(reference, written)?;
+        if is_thread_ref(reference) {
+            if let Some(ticket) = ctx.state.thread_ticket(reference) {
+                mark.text = ticket;
+            }
+        }
+        Some(mark)
+    }
+}

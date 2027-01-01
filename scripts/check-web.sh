@@ -43,6 +43,7 @@ cd "$root/crates/roger-web/tests-e2e"
 bun install --silent
 node check.mjs
 node view.mjs
+node dom.mjs
 if [ "$hub" = 1 ]; then
   node hub.mjs
 fi

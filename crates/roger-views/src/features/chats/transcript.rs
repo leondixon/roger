@@ -4,7 +4,7 @@ use roger_core::{
     MdEvent, NativeAction, ObjectFit, Role, Selectable, ShellAction, Size, TextAlign, TextSpan,
     TextStyle, UiAction,
 };
-use roger_kit::rich::{highlight_text, reference_hover};
+use roger_kit::rich::{highlight_text, reference_hover, StatusMarks};
 use roger_kit::{
     label, paragraph, rich::MarkdownView, scroll_area, stick_to_end, virtual_list_around,
 };
@@ -16,6 +16,7 @@ use roger_state::logic::integrations::linear_mentions::{
     issue_preview, tokenize_composer_text, RichSegmentKind,
 };
 use roger_state::DeckCardKind;
+use roger_text::md::{MdOptions, ThreadTicket};
 
 pub(crate) const TRANSCRIPT_SIDE: f32 = 18.0;
 const GAP: f32 = 14.0;
@@ -47,6 +48,11 @@ pub struct Transcript<'a> {
     pub empty: Element,
     pub below: Option<&'a dyn Fn(usize) -> Option<Element>>,
     pub live_below: Option<&'a dyn Fn() -> Option<Element>>,
+}
+
+struct Mentions<'a> {
+    marks: StatusMarks<'a>,
+    tickets: Vec<ThreadTicket>,
 }
 
 #[derive(Clone, Copy)]
@@ -122,7 +128,16 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
             .map_or_else(String::new, |e| e.id.to_string()),
     };
     let count = entry_count + tail.len();
-    let marks = crate::features::status_chips::status_marks(ctx);
+    let marks = crate::features::status_chips::chat_status_marks(ctx);
+    let mentions = Mentions {
+        marks: &marks,
+        tickets: ctx
+            .state
+            .thread_tickets()
+            .into_iter()
+            .map(|(key, thread_id)| ThreadTicket { key, thread_id })
+            .collect(),
+    };
     let focus_row = ctx
         .ui
         .pending_reveal_texts(&props.id)
@@ -144,10 +159,10 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
             Row::Entry(at) => {
                 let entry = &props.entries[at];
                 let below = props.below.and_then(|below| below(at));
-                (entry.user, message(ctx, &props, entry, below, &marks))
+                (entry.user, message(ctx, &props, entry, below, &mentions))
             }
             Row::Prompt(text) => (true, prompt(ctx, &props, text)),
-            Row::Streaming(reply) => (false, streaming(ctx, &props, reply, &marks)),
+            Row::Streaming(reply) => (false, streaming(ctx, &props, reply, &mentions)),
             Row::LiveBelow => {
                 let content = props
                     .live_below
@@ -221,7 +236,7 @@ fn message(
     props: &Transcript<'_>,
     entry: &Entry<'_>,
     below: Option<Element>,
-    marks: roger_kit::rich::StatusMarks<'_>,
+    mentions: &Mentions<'_>,
 ) -> Element {
     let key = format!("{}-msg-{}", props.id, entry.id);
     if entry.user {
@@ -254,7 +269,7 @@ fn message(
             false,
             props.task_id,
             props.chat_id,
-            marks,
+            mentions,
         );
         if let Some(quote) = ctx.state.features.chats.highlighted_quote.as_deref() {
             highlight_text(&mut rendered, &[quote], ctx.tokens.warning.with_alpha(0.24));
@@ -281,7 +296,7 @@ fn streaming(
     ctx: &RenderCtx<'_>,
     props: &Transcript<'_>,
     reply: &LiveReply,
-    marks: roger_kit::rich::StatusMarks<'_>,
+    mentions: &Mentions<'_>,
 ) -> Element {
     let key = format!("{}-live", props.id);
     let name = if reply.interrupted {
@@ -301,7 +316,7 @@ fn streaming(
         !reply.interrupted,
         props.task_id,
         props.chat_id,
-        marks,
+        mentions,
     ))
 }
 
@@ -312,7 +327,7 @@ fn markdown(
     streaming: bool,
     task_id: Option<&str>,
     chat_id: Option<&str>,
-    marks: roger_kit::rich::StatusMarks<'_>,
+    mentions: &Mentions<'_>,
 ) -> Element {
     let view = ctx.state.features.documents.view(key);
     let events = |event: MdEvent| {
@@ -326,8 +341,18 @@ fn markdown(
             .into(),
         )
     };
+    let tickets: Vec<ThreadTicket> = mentions
+        .tickets
+        .iter()
+        .filter(|ticket| text.contains(&ticket.key))
+        .cloned()
+        .collect();
     let markdown = MarkdownView {
-        statuses: Some(marks),
+        options: MdOptions {
+            thread_mentions: Some(&tickets),
+            ..MdOptions::default()
+        },
+        statuses: Some(mentions.marks),
         events: Some(&events),
         state: Some(&view),
         size: 13.5,
