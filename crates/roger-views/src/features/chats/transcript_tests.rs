@@ -364,22 +364,55 @@ fn typing_dots_animate_while_replying_and_hide_when_done_errored_or_stopped() {
     let mut waiting = render(Kind::Chat, &entries, Some(json!({})));
     assert!(waiting.ui_tree.find_by_test_id("chat-working").is_some());
     assert!(waiting.ui_tree.find_by_test_id("chat-typing-dots").is_some());
-    let phases: Vec<f32> = waiting
+    let bounces: Vec<(usize, roger_core::Bounce, f32)> = waiting
         .interaction
         .live
         .iter()
-        .filter_map(|live| match live.motion {
-            roger_core::LiveMotion::Pulse(wave) => Some(wave.phase),
+        .filter_map(|live| match (&live.motion, &live.resting) {
+            (roger_core::LiveMotion::Bounce(bounce), roger_core::PaintCommand::Rect { bounds, .. }) => {
+                Some((live.command, *bounce, bounds.y))
+            }
             _ => None,
         })
         .collect();
-    assert_eq!(phases.len(), 3, "expected 3 pulsing typing dots: {phases:?}");
-    assert_ne!(phases[0], phases[1]);
-    assert_ne!(phases[1], phases[2]);
+    assert_eq!(
+        bounces.len(),
+        3,
+        "expected 3 bouncing typing dots: {bounces:?}"
+    );
+    assert!(bounces[0].1.phase < bounces[1].1.phase);
+    assert!(bounces[1].1.phase < bounces[2].1.phase);
 
-    let before = waiting.paint_list.clone();
-    waiting.repaint_live(0.35);
-    assert_ne!(before, waiting.paint_list, "typing dots should animate in place");
+    waiting.repaint_live(0.33);
+    let dot_state = |frame: &FrameOutput, idx: usize| match &frame.paint_list.commands[bounces[idx].0] {
+        roger_core::PaintCommand::Rect { bounds, fill, .. } => (bounds.y, fill.a),
+        other => panic!("expected rect command for dot {idx}, got {other:?}"),
+    };
+    let (y0_peak, a0_peak) = dot_state(&waiting, 0);
+    let (y1_rise, a1_rise) = dot_state(&waiting, 1);
+    let (y2_rest, a2_rest) = dot_state(&waiting, 2);
+    assert!(
+        y0_peak < bounces[0].2 - 3.0,
+        "first dot should lift at its peak: y={y0_peak}, rest={}",
+        bounces[0].2
+    );
+    assert!(
+        y1_rise < bounces[1].2 && y1_rise > y0_peak,
+        "second dot should lag behind first dot: y1={y1_rise}, y0={y0_peak}, rest={}",
+        bounces[1].2
+    );
+    assert!(
+        (y2_rest - bounces[2].2).abs() < 0.01,
+        "third dot should rest on baseline before its hop: y2={y2_rest}, rest={}",
+        bounces[2].2
+    );
+    assert!(a0_peak > a1_rise && a1_rise > a2_rest);
+
+    waiting.repaint_live(0.714);
+    let (y0_landed, _) = dot_state(&waiting, 0);
+    let (y2_peak, _) = dot_state(&waiting, 2);
+    assert!((y0_landed - bounces[0].2).abs() < 0.01);
+    assert!(y2_peak < bounces[2].2 - 3.0);
 
     let streaming = render(Kind::Chat, &entries, Some(json!({"text": "Sure, here is"})));
     assert!(streaming.ui_tree.find_by_test_id("chat-working").is_some());
