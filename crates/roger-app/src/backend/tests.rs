@@ -289,8 +289,32 @@ fn outside_dev_mode_nothing_is_reported() {
     assert!(scratch.reports().is_empty());
 }
 
+/// why: an inherited target folder would let the scratch build replace the real `roger-backend`.
+fn rerun_without_shared_target(test: &str) -> bool {
+    const SHARED: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"];
+    if SHARED.iter().all(|name| std::env::var_os(name).is_none()) {
+        return false;
+    }
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", &format!("backend::tests::{test}"), "--nocapture"]);
+    for name in SHARED {
+        command.env_remove(name);
+    }
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[test]
 fn a_dev_reload_swaps_the_backend_and_counts_resumed_threads() {
+    if rerun_without_shared_target("a_dev_reload_swaps_the_backend_and_counts_resumed_threads") {
+        return;
+    }
     let scratch = Scratch::new("reload");
     let binary = scratch.fake_backend();
     let crate_dir = scratch.0.join("crates/roger-backend");
@@ -380,6 +404,9 @@ fn restarting_the_app_keeps_its_backend_and_what_it_held() {
 
 #[test]
 fn backend_is_current_skips_restarting_the_backend_process() {
+    if rerun_without_shared_target("backend_is_current_skips_restarting_the_backend_process") {
+        return;
+    }
     let scratch = Scratch::new("backend_current");
     let binary = scratch.fake_backend();
     let crate_dir = scratch.0.join("crates/roger-backend");
