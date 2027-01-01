@@ -74,6 +74,7 @@ impl BackendClient {
                             resync_task = Some(tokio::spawn(async move {
                                 let mut last_error = String::new();
                                 for try_idx in 0..RESYNC_ATTEMPTS {
+                                    report(LinkEvent::SyncStarted);
                                     match resync_client.fetch_bootstrap().await {
                                         Ok(bundle) => {
                                             report(LinkEvent::Resynced(Box::new(bundle)));

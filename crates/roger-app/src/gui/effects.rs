@@ -14,7 +14,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
 
 pub(super) enum Answer {
-    Loaded(Result<Box<StateSnapshotBundle>, ApiError>),
+    Loaded(u64, Result<Box<StateSnapshotBundle>, ApiError>),
     Finished(Box<ApiCommand>, Result<ApiResponse, ApiError>, u64),
     Streamed(u64, StreamTarget, StreamEvent),
     StreamEnded(u64, StreamTarget, Result<(), ApiError>),
@@ -81,6 +81,7 @@ pub(super) struct BackendLink {
     /// why: the number tells a reply from a stopped earlier one whose last parts may still arrive.
     streams: HashMap<StreamTarget, (u64, AbortHandle)>,
     last_stream: u64,
+    load_due: bool,
 }
 
 impl BackendLink {
@@ -88,7 +89,7 @@ impl BackendLink {
         let runtime = Runtime::new()?;
         let (link, outbound, socket) = open_socket(&runtime, &client, &wake);
         let (answers_tx, answers) = unbounded_channel();
-        let opened = Self {
+        Ok(Self {
             runtime,
             client,
             wake,
@@ -99,16 +100,15 @@ impl BackendLink {
             answers,
             streams: HashMap::new(),
             last_stream: 0,
-        };
-        opened.load();
-        Ok(opened)
+            load_due: true,
+        })
     }
 
     fn reconnect(&mut self) {
         self.socket.abort();
         (self.link, self.outbound, self.socket) =
             open_socket(&self.runtime, &self.client, &self.wake);
-        self.load();
+        self.load_due = true;
     }
 
     fn answer_with(&self, work: impl Future<Output = Answer> + Send + 'static) {
@@ -120,10 +120,11 @@ impl BackendLink {
         });
     }
 
-    fn load(&self) {
+    fn load(&self, state: &mut AppState) {
+        let id = state.begin_load_sync();
         let client = self.client.clone();
         self.answer_with(
-            async move { Answer::Loaded(client.fetch_bootstrap().await.map(Box::new)) },
+            async move { Answer::Loaded(id, client.fetch_bootstrap().await.map(Box::new)) },
         );
     }
 
@@ -171,7 +172,7 @@ impl BackendLink {
                 // why: the connection task only ends together with this window.
                 let _ = self.outbound.send(message);
             }
-            BackendEffect::RefreshBootstrap => self.load(),
+            BackendEffect::RefreshBootstrap => self.load(state),
             BackendEffect::Reconnect => self.reconnect(),
             BackendEffect::SavePrefs
             | BackendEffect::Hub(_)
@@ -223,18 +224,22 @@ impl BackendLink {
         self.answers.try_recv().ok().map(Arrival::Answer)
     }
 
+    fn apply_link(&mut self, event: LinkEvent, state: &mut AppState) {
+        let may_load = event.ends_connecting();
+        apply_link_event(event, state);
+        if may_load && std::mem::take(&mut self.load_due) {
+            self.load(state);
+        }
+    }
+
     pub(super) fn apply(&mut self, arrival: Arrival, state: &mut AppState) {
         let answer = match arrival {
-            Arrival::Link(event) => return apply_link_event(*event, state),
+            Arrival::Link(event) => return self.apply_link(*event, state),
             Arrival::Answer(answer) => answer,
         };
         match answer {
-            Answer::Loaded(Ok(bundle)) => {
-                state.apply_bootstrap(*bundle);
-            }
-            Answer::Loaded(Err(error)) => {
-                state.load_failed(&error.message);
-            }
+            Answer::Loaded(id, Ok(bundle)) => state.apply_load(id, *bundle),
+            Answer::Loaded(id, Err(error)) => state.fail_load(id, &error.message),
             Answer::Finished(command, result, took) => {
                 state.record_api_call(&command, result.as_ref().err(), took);
                 match result {
@@ -276,6 +281,7 @@ pub(super) fn apply_link_event(event: LinkEvent, state: &mut AppState) {
     match event {
         LinkEvent::Status(status) => state.set_connection(status),
         LinkEvent::Server(event) => state.apply_server_event(event),
+        LinkEvent::SyncStarted => state.begin_resync(),
         LinkEvent::Resynced(bundle) => {
             state.resync_after_reconnect(*bundle);
         }

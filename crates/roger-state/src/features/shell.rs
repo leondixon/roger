@@ -13,6 +13,7 @@ mod connection;
 mod history;
 mod keys;
 mod lightbox;
+mod loads;
 mod project_form;
 mod quick;
 mod reporter;
@@ -97,6 +98,8 @@ pub struct ShellState {
     seen_alerts: BTreeSet<InlineAlert>,
     #[serde(skip)]
     load: connection::Load,
+    #[serde(skip)]
+    pub(crate) loads: loads::Loads,
     #[serde(skip)]
     worker_alert: updates::WorkerAlertTray,
     /// why: waits until every resumed thread has had time to report.
@@ -225,6 +228,9 @@ impl AppState {
         auto_fix: bool,
         action: Option<ToastAction>,
     ) {
+        if self.features.shell.loads.is_replaying() {
+            return;
+        }
         let message = message.into();
         let (mut auto_fix, mut action) = (auto_fix, action);
         if variant == ToastVariant::Error && needs_setup(&message) {
