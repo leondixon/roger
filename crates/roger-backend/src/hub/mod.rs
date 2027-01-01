@@ -2,6 +2,7 @@ pub mod backup;
 pub mod cli;
 pub mod phone_app;
 pub(crate) mod project_work;
+pub mod setup;
 pub mod transfer;
 pub mod updater;
 #[cfg(test)]
@@ -13,7 +14,10 @@ use crate::mcp::secrets::write_private;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::{routing::get, Extension, Json, Router};
+use axum::{
+    routing::{get, post},
+    Extension, Json, Router,
+};
 use roger_protocol::{HubUpdateAsk, HubUpdateSettings};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -150,6 +154,10 @@ pub fn load_or_create_machine_id(data_dir: &Path) -> Result<String, String> {
 pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/hub", get(get_hub))
+        .route(
+            "/api/hub/setup",
+            post(setup::setup_hub).delete(setup::teardown_hub),
+        )
         .route("/api/hub/workers", get(get_hub_workers))
         .route(
             UPDATE_ROUTE,
@@ -168,7 +176,7 @@ fn owner_only(auth: &AuthContext) -> Result<(), Response> {
 }
 
 async fn update_status(State(state): State<ServerState>) -> Response {
-    if state.hub_identity.hub {
+    if state.is_hub() {
         return Json(state.hub_updater.status(&state)).into_response();
     }
     crate::sync::forward_to_hub(&state, reqwest::Method::GET, UPDATE_ROUTE, None).await
@@ -182,7 +190,7 @@ async fn ask_for_update(
     if let Err(resp) = owner_only(&auth) {
         return resp;
     }
-    if !state.hub_identity.hub {
+    if !state.is_hub() {
         let body = serde_json::json!(ask);
         return crate::sync::forward_to_hub(&state, reqwest::Method::POST, UPDATE_ROUTE, Some(body))
             .await;
@@ -199,7 +207,7 @@ async fn change_update_settings(
     if let Err(resp) = owner_only(&auth) {
         return resp;
     }
-    if !state.hub_identity.hub {
+    if !state.is_hub() {
         let body = serde_json::json!(settings);
         return crate::sync::forward_to_hub(&state, reqwest::Method::PUT, UPDATE_ROUTE, Some(body))
             .await;
@@ -210,32 +218,17 @@ async fn change_update_settings(
     }
 }
 
-async fn get_hub_workers(
-    State(state): State<ServerState>,
-) -> Result<Json<roger_protocol::HubWorkersResponse>, (axum::http::StatusCode, String)> {
-    state
-        .workers
-        .roster(&state)
-        .map(Json)
-        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
+async fn get_hub_workers(State(state): State<ServerState>) -> Response {
+    crate::http::workers::api_hub_workers(State(state)).await
 }
 
 async fn get_hub(
     State(state): State<ServerState>,
 ) -> Result<Json<roger_protocol::HubInfo>, (axum::http::StatusCode, String)> {
-    let settings = state
-        .db
-        .get_settings()
-        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let identity = state.hub_identity.clone();
-    Ok(Json(roger_protocol::HubInfo {
-        hub: identity.hub,
-        name: identity.name,
-        machine_id: identity.machine_id,
-        version: identity.version,
-        commit: identity.commit,
-        no_project_work: settings.local_no_project_work,
-    }))
+    state
+        .hub_info()
+        .map(Json)
+        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
 #[cfg(test)]

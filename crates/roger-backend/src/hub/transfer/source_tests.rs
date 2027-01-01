@@ -513,7 +513,7 @@ async fn a_switched_off_worker_has_no_connection_left_until_switched_on() {
             });
         }
     });
-    let mac = Mac::open(temp("worker"), "book", false).await;
+    let mac = Mac::open(temp("worker"), "book", true).await;
     mac.worker(OTHER, &url);
     let ids = vec![OTHER.to_string()];
     let connected = || async { open.load(Ordering::SeqCst) == 1 };

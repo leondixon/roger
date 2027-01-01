@@ -167,6 +167,12 @@ async fn world(faults: Option<Faults>) -> World {
     let agents = AgentRegistry::open(&dir).unwrap();
     let mut state = ServerState::new_with_data_dir(db, agents, dir, 0);
     state.hub_identity.name = "MacBook".to_string();
+    let setup = roger_backend_models::worker_types::HubSetupRecord {
+        enabled: true,
+        name: "MacBook".to_string(),
+    };
+    state.db.save_hub_setup(Some(&setup)).unwrap();
+    *state.hub_setup.write().unwrap() = Some(setup);
     state.hub_transfer = Arc::new(TransferService::new(surroundings(faults)));
     drop(build_app(
         state.clone(),
@@ -539,6 +545,12 @@ async fn pi_world(size: Size) -> World {
     let agents = AgentRegistry::open(&dir).unwrap();
     let mut state = ServerState::new_with_data_dir(db, agents, dir, 0);
     state.hub_identity.name = "MacBook".to_string();
+    let setup = roger_backend_models::worker_types::HubSetupRecord {
+        enabled: true,
+        name: "MacBook".to_string(),
+    };
+    state.db.save_hub_setup(Some(&setup)).unwrap();
+    *state.hub_setup.write().unwrap() = Some(setup);
     state.hub_transfer = Arc::new(TransferService::new(surroundings(None)));
     drop(build_app(
         state.clone(),

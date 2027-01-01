@@ -592,4 +592,50 @@ mod auth_tests {
             None
         );
     }
+
+    #[test]
+    fn test_member_route_policy_allows_worker_management_and_denies_hub_setup() {
+        for allowed in [
+            "/api/hub",
+            "/api/hub/workers",
+            "/api/workers",
+            "/api/workers/pair",
+            "/api/workers/adopt",
+            "/api/workers/evaluate-routing",
+            "/api/workers/sync-all",
+            "/api/workers/node_1",
+            "/api/workers/node_1/drain",
+            "/api/workers/node_1/test",
+            "/api/workers/node_1/update",
+            "/api/workers/node_1/update-when-idle",
+            "/api/workers/node_1/force-update",
+            "/api/workers/node_1/sync-config",
+            "/api/workers/node_1/projects-root",
+            "/api/workers/node_1/repos/repo_1/path",
+            "/api/workers/pair-cards",
+            "/api/workers/pair-cards/pc_1/probe",
+            "/api/workers/pair-cards/pc_1/pair",
+            "/api/workers/pair-cards/pc_1/dismiss",
+            "/api/workers/github-tokens",
+            "/api/workers/github-tokens/octocat",
+        ] {
+            assert!(
+                !devices::member_route_denied(allowed),
+                "expected member route {allowed} allowed"
+            );
+        }
+
+        for denied in [
+            "/api/sync/hub",
+            "/api/sync/hub/join",
+            "/api/hub/transfer",
+            "/api/hub/transfer/check",
+            "/api/hub/setup",
+        ] {
+            assert!(
+                devices::member_route_denied(denied),
+                "expected member route {denied} denied"
+            );
+        }
+    }
 }
