@@ -6,7 +6,7 @@ use super::links::{
     replace_bare_file_urls, replace_bare_md_paths, replace_bare_urls, sanitize_image_src,
     starts_with_ci,
 };
-use super::{char_at, char_before, regex, replace_all, Block, FileLink, Inline, LinkTarget, MdOptions};
+use super::{char_at, char_before, regex, replace_all, Block, FileLink, Inline, LinkTarget, MdOptions, ThreadTicket};
 use fancy_regex::Regex;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -874,6 +874,42 @@ impl LinkBuilder<'_, '_> {
             .hold('L', SlotNode::Inline(Inline::Link { target, content }), text)
     }
 
+    fn thread(&mut self, id: &str, written: &str) -> String {
+        let content = vec![Inline::Text(written.to_string())];
+        self.hold(LinkTarget::Status(id.to_string()), content, written)
+    }
+
+    fn code_mentions(
+        &mut self,
+        code: &str,
+        tickets: &[ThreadTicket],
+        thread_id: &Regex,
+    ) -> Option<String> {
+        if let Some(ticket) = tickets.iter().find(|ticket| ticket.key == code.trim()) {
+            return Some(self.thread(&ticket.thread_id, &ticket.key));
+        }
+        let mut out = String::new();
+        let mut cursor = 0;
+        for id in thread_id.find_iter(code).map_while(Result::ok) {
+            out.push_str(&self.code_piece(&code[cursor..id.start()]));
+            out.push_str(&self.thread(id.as_str(), id.as_str()));
+            cursor = id.end();
+        }
+        if cursor == 0 {
+            return None;
+        }
+        out.push_str(&self.code_piece(&code[cursor..]));
+        Some(out)
+    }
+
+    fn code_piece(&mut self, code: &str) -> String {
+        if code.trim().is_empty() {
+            code.to_string()
+        } else {
+            self.slots.hold_code(code.to_string())
+        }
+    }
+
     fn external(&mut self, href: String, label: &str, content: Vec<Inline>) -> String {
         if self.opts.domain_chips {
             if let Some(domain) = external_domain(&href) {
@@ -1031,14 +1067,24 @@ pub(super) fn format_inline(text: &str, slots: &mut Slots, opts: &MdOptions) -> 
             let code = links.slots.restore_text(&c[0]);
             match parse_markdown_path_ref(&code) {
                 Some(link) => links.file(link, vec![Inline::Code(code)], &c[0]),
-                None => c[0].to_string(),
+                None => opts
+                    .thread_mentions
+                    .and_then(|tickets| links.code_mentions(&code, tickets, &THREAD_ID_RE))
+                    .unwrap_or_else(|| c[0].to_string()),
             }
         });
     }
     if out.contains("otask_") {
         out = replace_all(&THREAD_ID_RE, &out, |c| {
-            let id = c[0].to_string();
-            links.hold(LinkTarget::Status(id.clone()), vec![Inline::Text(id)], &c[0])
+            links.thread(&c[0], &c[0])
+        });
+    }
+    if let Some(tickets) = opts.thread_mentions.filter(|tickets| !tickets.is_empty()) {
+        out = replace_all(&ISSUE_KEY_RE, &out, |c| {
+            match tickets.iter().find(|ticket| ticket.key == c[0]) {
+                Some(ticket) => links.thread(&ticket.thread_id, &ticket.key),
+                None => c[0].to_string(),
+            }
         });
     }
     if let Some(issues) = opts.issues {
