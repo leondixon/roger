@@ -740,6 +740,43 @@ pub(super) fn build_plan_step_approve(
             ))
     });
 
+    let summary_block = (!summary_text.is_empty()).then(|| {
+        let summary_key = format!(
+            "plan-approve-summary-{}",
+            decision.map_or(card.id.as_str(), |d| d.id.as_str())
+        );
+        let doc_view = ctx.state.features.documents.view(&summary_key);
+        let doc_key = summary_key.clone();
+        let doc_task = card.task_id.clone();
+        let events = move |event| {
+            Some(
+                roger_core::DocumentsAction::Event {
+                    document: doc_key.clone(),
+                    task_id: Some(doc_task.clone()),
+                    chat_id: None,
+                    event,
+                }
+                .into(),
+            )
+        };
+        let marks = crate::features::status_chips::status_marks(ctx);
+        let worker = super::run_block::worker(ctx, Some(&card.task_id));
+        let md = MarkdownView {
+            run: super::run_block::options(ctx, worker.as_ref()),
+            options: crate::features::status_chips::md_options(ctx),
+            size: 13.0,
+            line_height: 1.45,
+            statuses: Some(&marks),
+            events: Some(&events),
+            state: Some(&doc_view),
+            ..MarkdownView::new(&summary_key)
+        };
+        Element::column(Role::Region)
+            .with_test_id("plan-approve-summary")
+            .with_style(LayoutStyle::column().w_full().shrink(0.0))
+            .child(md.view(summary_text, tokens))
+    });
+
     let upper = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -764,21 +801,7 @@ pub(super) fn build_plan_step_approve(
             )
             .with_role(Role::Heading),
         )
-        .child(crate::features::status_chips::status_linked_text(
-            ctx,
-            &card.task_id,
-            summary_text,
-            TextStyle {
-                font: FontKind::Sans,
-                size: 13.0,
-                weight: FontWeight::Regular,
-                line_height: 1.45,
-                color: tokens.text_primary,
-                align: TextAlign::Left,
-                wrap: true,
-            },
-            false,
-        ))
+        .children(summary_block)
         .children(settled_header);
 
     let mut body = scroll_memory(
