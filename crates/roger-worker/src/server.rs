@@ -25,7 +25,8 @@ use crate::protocol::{
     WorkerNodeStatus, WorkerProbeResponse, WorkerPushBranchReq, WorkerRepoSyncReq,
     WorkerSeedOriginReq, WorkerSetProjectsRootReq, WorkerSetRepoPathReq, WorkerSetRuntimeEnvReq,
     WorkerSetRuntimeEnvResp, WorkerTelemetry, WorkerToHubFrame, WorkerUpdateFromGitReq,
-    WorkerUpdateFromGitResp, TURN_OUTCOME_PAUSED_FOR_LOAD, MAX_SESSION_FRAME_BYTES, WORKER_PROTOCOL_VERSION,
+    WorkerUpdateFromGitResp, TURN_OUTCOME_PAUSED_FOR_LOAD, TURN_OUTCOME_SAFEGUARD_BLOCKED,
+    MAX_SESSION_FRAME_BYTES, WORKER_PROTOCOL_VERSION,
 };
 use crate::terminals::WorkerTerminalManager;
 use roger_workspace::git_diff::{capture_worktree_diff, empty_worktree_trash};
@@ -3236,14 +3237,6 @@ async fn run_remote_turn(
         .ok()
         .and_then(|g| g.clone());
 
-    let acp_session_id = state
-        .db
-        .get_acp_session(&task_id, &dispatch.agent_id, &cwd_str)
-        .ok()
-        .flatten()
-        .map(|s| s.session_id)
-        .or(dispatch.acp_session_id);
-
     if matches!(recorded_cancel, Some(TurnCancelReason::PausedForLoad(_))) {
         let leftovers = state.acp_manager.snapshot_chat_processes(&task_id).await;
         state
@@ -3275,21 +3268,43 @@ async fn run_remote_turn(
         git_sync::worktree_head_and_dirty(&wt_path).await
     };
 
-    let (outcome, error) = match recorded_cancel {
-        Some(TurnCancelReason::PausedForLoad(reason)) => {
-            (TURN_OUTCOME_PAUSED_FOR_LOAD.to_string(), Some(reason))
-        }
+    let (outcome, error, clear_acp_session) = match recorded_cancel {
+        Some(TurnCancelReason::PausedForLoad(reason)) => (
+            TURN_OUTCOME_PAUSED_FOR_LOAD.to_string(),
+            Some(reason),
+            false,
+        ),
         Some(TurnCancelReason::UserCancel) => (
             "cancelled".to_string(),
             turn_res.err().or(stream_err),
+            false,
         ),
         None => match turn_res {
-            Ok(()) => ("completed".to_string(), stream_err),
-            Err(e) if e.to_ascii_lowercase().contains("cancel") => {
-                ("cancelled".to_string(), Some(e))
-            }
-            Err(e) => ("failed".to_string(), Some(e)),
+            Ok(()) => ("completed".to_string(), stream_err, false),
+            Err(e) => match roger_runtime::engine_errors::parse_safeguard_blocked_error(&e) {
+                Some(explanation) => (
+                    TURN_OUTCOME_SAFEGUARD_BLOCKED.to_string(),
+                    explanation,
+                    true,
+                ),
+                None if e.to_ascii_lowercase().contains("cancel") => {
+                    ("cancelled".to_string(), Some(e), false)
+                }
+                None => ("failed".to_string(), Some(e), false),
+            },
         },
+    };
+
+    let acp_session_id = if clear_acp_session {
+        None
+    } else {
+        state
+            .db
+            .get_acp_session(&task_id, &dispatch.agent_id, &cwd_str)
+            .ok()
+            .flatten()
+            .map(|s| s.session_id)
+            .or(dispatch.acp_session_id)
     };
 
     state.deliver_turn_result(
@@ -4195,6 +4210,152 @@ for raw in sys.stdin:
 
         let _ = state.acp_manager.evict_chat_sessions("task_reopen_ok").await;
         let _ = state.acp_manager.evict_chat_sessions("task_reopen_fail").await;
+        proxy_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn safeguard_refusal_reports_blocked_and_clears_session() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("roger-worker-refuse-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let script_path = dir.join("refuse-agent.py");
+        let script = r#"#!/usr/bin/env python3
+import json, sys
+
+sid = "sess-1"
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}), flush=True)
+    elif method == "session/load":
+        sid = params.get("sessionId") or "sess-loaded"
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}}), flush=True)
+    elif method == "session/new":
+        sid = "sess-new"
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}}), flush=True)
+    elif method == "session/prompt":
+        prompt_parts = params.get("prompt") or []
+        text = " ".join(p.get("text", "") for p in prompt_parts if isinstance(p, dict))
+        if "EMPTY_REFUSAL" not in text:
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Safety policy blocked this request."}
+                    }
+                }
+            }), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "refusal"}}), flush=True)
+    elif mid is not None:
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (state, proxy_handle) = WorkerServerState::new(test_worker_cfg(dir.clone()))
+            .await
+            .unwrap();
+        state
+            .agents
+            .upsert(roger_backend_models::models::UpsertAgentReq {
+                id: "refuse-test".to_string(),
+                name: "Refuse Test".to_string(),
+                description: String::new(),
+                transport: "acp".to_string(),
+                command: script_path.to_string_lossy().to_string(),
+                args: vec![],
+                env: HashMap::new(),
+                default_model: "default".to_string(),
+                enabled: true,
+            })
+            .unwrap();
+
+        let run_case = |task_id: &str, prompt: &str| {
+            let state = state.clone();
+            let task_id = task_id.to_string();
+            let prompt = prompt.to_string();
+            async move {
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                *state.ws_outbound.write().unwrap() = Some(tx.clone());
+                let dispatch = RemoteTurnDispatch {
+                    task_id: task_id.clone(),
+                    run_id: format!("run_{task_id}"),
+                    project_id: String::new(),
+                    repo_id: None,
+                    extra_repos: Vec::new(),
+                    repo_slug: String::new(),
+                    branch: String::new(),
+                    base_branch: String::new(),
+                    base_sha: String::new(),
+                    branch_sha: None,
+                    unmerged: Vec::new(),
+                    use_worktree: false,
+                    agent_id: "refuse-test".to_string(),
+                    model: None,
+                    effort: None,
+                    prompt,
+                    context_block: String::new(),
+                    session_token: "tok".to_string(),
+                    acp_session_id: Some("prior-session-id".to_string()),
+                    env_overrides: HashMap::new(),
+                    skip_permission_prompts: true,
+                    may_pause: false,
+                    auto_merge_base: false,
+                    recap: None,
+                };
+                run_remote_turn(state.clone(), tx, dispatch).await;
+                let mut finished = None;
+                while let Ok(frame) = rx.try_recv() {
+                    if let WorkerToHubFrame::TaskTurnFinished {
+                        outcome,
+                        error,
+                        acp_session_id,
+                        ..
+                    } = frame
+                    {
+                        finished = Some((outcome, error, acp_session_id));
+                    }
+                }
+                let has_db_session = state
+                    .db
+                    .has_acp_session(&task_id, "refuse-test")
+                    .unwrap_or(true);
+                (finished, has_db_session)
+            }
+        };
+
+        let (explained, has_db_1) = run_case("task_refuse_explained", "do work").await;
+        assert_eq!(
+            explained,
+            Some((
+                TURN_OUTCOME_SAFEGUARD_BLOCKED.to_string(),
+                Some("Safety policy blocked this request.".to_string()),
+                None,
+            ))
+        );
+        assert!(!has_db_1);
+
+        let (empty, has_db_2) = run_case("task_refuse_empty", "EMPTY_REFUSAL").await;
+        assert_eq!(
+            empty,
+            Some((TURN_OUTCOME_SAFEGUARD_BLOCKED.to_string(), None, None))
+        );
+        assert!(!has_db_2);
+
         proxy_handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }

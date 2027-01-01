@@ -6,6 +6,10 @@ pub struct ReplyText {
 }
 
 impl ReplyText {
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
     pub fn end_block(&mut self) {
         self.block_ended = true;
     }

@@ -61,6 +61,63 @@ fn send_quota_refusal(out: &mut impl Write, session_id: &str, req_id: Option<Val
     );
 }
 
+fn send_safeguard_refusal(
+    out: &mut impl Write,
+    session_id: &str,
+    req_id: Option<Value>,
+    explanation: Option<&str>,
+) {
+    if let Some(text) = explanation.map(str::trim).filter(|s| !s.is_empty()) {
+        send_update(
+            out,
+            session_id,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": text }
+            }),
+        );
+    }
+    if let Some(req_id) = req_id {
+        send_json(
+            out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": { "stopReason": "refusal" }
+            }),
+        );
+    }
+}
+
+fn parse_refuse_flags() -> (bool, Option<String>) {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut refuse = false;
+    let mut reason: Option<String> = None;
+    let mut reason_set = false;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--refuse" {
+            refuse = true;
+        } else if args[i] == "--refuse-reason" {
+            reason_set = true;
+            if let Some(val) = args.get(i + 1) {
+                let trimmed = val.trim();
+                reason = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                i += 1;
+            }
+        } else if let Some(val) = args[i].strip_prefix("--refuse-reason=") {
+            reason_set = true;
+            let trimmed = val.trim();
+            reason = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+        i += 1;
+    }
+    if refuse && !reason_set {
+        reason = Some("Request refused by provider safeguard.".to_string());
+    }
+    (refuse, reason)
+}
+
 fn extract_prompt_text(params: &Value) -> String {
     let mut parts = Vec::new();
     if let Some(arr) = params.get("prompt").and_then(Value::as_array) {
@@ -164,6 +221,7 @@ fn main() {
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
     let quota_exceeded = env::args().any(|arg| arg == "--quota-exceeded");
+    let (refuse_mode, refuse_reason) = parse_refuse_flags();
 
     let mut session_counter: u64 = 0;
     let mut server_req_counter: u64 = 1000;
@@ -412,6 +470,29 @@ fn main() {
 
                 if quota_exceeded {
                     send_quota_refusal(&mut out, &sid, id);
+                    continue;
+                }
+
+                if refuse_mode {
+                    send_safeguard_refusal(&mut out, &sid, id, refuse_reason.as_deref());
+                    continue;
+                }
+
+                if lower.contains("trigger_refusal_empty") {
+                    send_safeguard_refusal(&mut out, &sid, id, None);
+                    continue;
+                }
+
+                if lower.contains("trigger_refusal") {
+                    let custom_reason = prompt_text
+                        .lines()
+                        .find_map(|l| l.trim().strip_prefix("refuse_reason:"))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let explanation = custom_reason
+                        .or(refuse_reason.as_deref())
+                        .or(Some("Request refused by provider safeguard."));
+                    send_safeguard_refusal(&mut out, &sid, id, explanation);
                     continue;
                 }
 
