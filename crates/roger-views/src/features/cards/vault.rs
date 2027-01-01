@@ -1,4 +1,6 @@
-use super::shell::{body, footer, head_with_controls, prose, row, CardButton};
+use super::head::{badge_item, source_badge};
+use super::card_header::{card_header, CardHeader};
+use super::shell::{body, footer, prose, row, CardButton};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -46,15 +48,6 @@ pub fn build_vault_card(
         VaultCardKind::AddToVault => "Add to vault",
         VaultCardKind::AllowStored => "Allow stored key",
     };
-
-    let mut details = vec![badge(&vault_card.key, Tone::Accent, tokens)];
-    if !vault_card.task_title.trim().is_empty() {
-        details.push(badge(
-            format!("From: {}", vault_card.task_title.trim()),
-            Tone::Neutral,
-            tokens,
-        ));
-    }
 
     let mut content = body(ctx, &format!("vault-card-body-{}", vault_card.id));
 
@@ -158,14 +151,17 @@ pub fn build_vault_card(
         }
     };
 
-    base.child(head_with_controls(
-        ctx,
-        head_kind,
-        tokens.accent_text,
-        details,
-        None,
-        (index, total),
-    ))
+    base.child({
+        let mut header =
+            CardHeader::new(ctx, deck, head_kind, tokens.accent_text, (index, total));
+        header
+            .extras
+            .push(badge_item(&vault_card.key, Tone::Accent, tokens));
+        header
+            .extras
+            .extend(source_badge(Some(&vault_card.task_title), tokens));
+        card_header(ctx, header)
+    })
     .child(divider(tokens))
     .child(content)
     .child(divider(tokens))

@@ -2,15 +2,15 @@ use super::action_panel::beside_action_panel;
 use super::approval::build_approval_card;
 use super::ask::under_parent;
 use super::blocked::build_blocked_card;
-use super::catch_up::catch_up_head_button;
+use super::card_header::{card_header, CardHeader};
 use super::decision::build_decision_card;
 use super::failed::build_failed_card;
 use super::head::{
-    compact_head, head_text_style, measure_head_text, model_flag, wrap_head_items, HeadItem,
+    head_text_style, measure_head_text, HeadItem,
 };
 use super::hold::hold_bar;
 use super::mcp::build_mcp_setup_card;
-use super::note::{make_card_text_selectable, make_selectable};
+use super::note::make_card_text_selectable;
 use super::permission::build_permission_card;
 use super::plan::build_plan_card;
 use super::plan_side_chats::{shown_side_chat, side_chat_content_width, STACK_BELOW};
@@ -25,29 +25,20 @@ use super::vault::build_vault_card;
 use super::worker_pair::build_worker_pair_card;
 use super::machine_run::build_machine_run_card;
 use super::workspace_repo::build_workspace_repo_card;
-use crate::features::status_chips::status_chip;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CanvasMode, CanvasStyle, ChatPane, Color, CursorKind, DocumentsAction, Ease, Edges, FontKind,
-    CompactTab, FontWeight, IconKind, MdEvent, NativeAction, ResolvedTokens, Role, ScrollAxis, Shadow, ShellAction,
+    Border, CanvasMode, CanvasStyle, ChatPane, Color, CursorKind, Ease, Edges, FontKind,
+    CompactTab, FontWeight, IconKind, ResolvedTokens, Role, ScrollAxis, Shadow, ShellAction,
     TextAlign, TextStyle, ThreadsDockView, UiAction,
 };
 use roger_kit::{
-    badge, hstack, label, mode_toggle, scroll_area, scroll_axis, scroll_into_view,
-    steady_scrollbar, Tone,
+    label, scroll_area, scroll_axis, scroll_into_view,
+    steady_scrollbar,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
-use roger_protocol::{OrchPlanSideChat, OrchTask};
-use roger_state::logic::plan::card_deck::should_show_card_header_title;
-use roger_state::logic::threads::assignments::{
-    assigned_issue_key, is_auto_fix_task, thread_ticket_id,
-};
-use crate::features::routing_badge::badge_extra_width;
-use roger_state::logic::threads::routing_feedback::{
-    format_task_routing_badge, task_routing_badge_parts,
-};
+use roger_protocol::OrchPlanSideChat;
 use roger_state::logic::threads::threads_hud::compute_threads_dock_layout;
-use roger_state::{AppState, DeckCard, DeckCardKind, PlanStage};
+use roger_state::{DeckCard, DeckCardKind, PlanStage};
 
 pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let cards = ctx.deck_cards();
@@ -280,7 +271,7 @@ pub(super) fn deck_card_inner_width(ctx: &RenderCtx<'_>, wide: bool, compare_wid
     (card_w - 46.0).max(220.0)
 }
 
-fn card_widths(ctx: &RenderCtx<'_>, card: &DeckCard) -> (bool, bool) {
+pub(super) fn card_widths(ctx: &RenderCtx<'_>, card: &DeckCard) -> (bool, bool) {
     if card.kind == DeckCardKind::Chat {
         return (
             ctx.state.features.chats.chat_pane == ChatPane::Terminal,
@@ -774,107 +765,6 @@ fn build_deck_card(
     }
 }
 
-fn source_thread_chips(
-    ctx: &RenderCtx<'_>,
-    task: Option<&OrchTask>,
-    prefix: &str,
-) -> Vec<(Element, f32)> {
-    let Some(t) = task else {
-        return Vec::new();
-    };
-    let tokens = ctx.tokens;
-    let auto_fix = is_auto_fix_task(t);
-    t.source_task_ids
-        .iter()
-        .map(|source_id| {
-            let source_ref = ctx.state.format_source_thread_ref(source_id);
-            if auto_fix {
-                let chip_data = ctx.state.reference_chip(source_id, &source_ref);
-                let width =
-                    measure_head_text("Fixes", FontKind::Sans.normal(), 11.0, FontWeight::Regular)
-                        + 5.0
-                        + measure_head_text(
-                            &chip_data.name,
-                            FontKind::Sans.normal(),
-                            12.5,
-                            FontWeight::Medium,
-                        )
-                        + chip_data.status.as_deref().map_or(0.0, |status| {
-                            5.0 + measure_head_text(
-                                status,
-                                FontKind::Sans.normal(),
-                                11.5,
-                                FontWeight::Regular,
-                            )
-                        })
-                        + 26.0;
-                let row = hstack(5.0)
-                    .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
-                    .child(
-                        Element::text(
-                            "Fixes",
-                            head_text_style(FontKind::Sans, FontWeight::Regular, tokens.text_muted),
-                        )
-                        .with_style(LayoutStyle::default().shrink(0.0)),
-                    )
-                    .child(status_chip(
-                        ctx,
-                        &format!("{prefix}-source-chip"),
-                        source_id,
-                        &source_ref,
-                    ));
-                return (row, width);
-            }
-            let tid = format!("{prefix}-source-chip-{source_id}");
-            let hovered = ctx.is_hovered(&tid);
-            let el = Element::row(Role::Button)
-                .with_test_id(tid)
-                .with_label(format!("From {source_ref}"))
-                .with_action(UiAction::OpenThreadCard(source_id.clone()))
-                .with_focusable(true)
-                .with_cursor(CursorKind::Pointer)
-                .with_style(
-                    LayoutStyle::row()
-                        .px(6.0)
-                        .py(1.5)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .with_background(if hovered {
-                    tokens.bg_surface_hover
-                } else {
-                    tokens.bg_surface
-                })
-                .with_border(Border::new(
-                    1.0,
-                    if hovered {
-                        tokens.border_medium
-                    } else {
-                        tokens.border_subtle
-                    },
-                ))
-                .with_radius(4.0)
-                .child(Element::text(
-                    format!("From {source_ref}"),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 10.5,
-                        weight: FontWeight::Medium,
-                        line_height: 1.2,
-                        color: if hovered {
-                            tokens.text_primary
-                        } else {
-                            tokens.text_muted
-                        },
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
-                ));
-            (el, 80.0)
-        })
-        .collect()
-}
-
 pub(super) fn build_card_head(
     ctx: &RenderCtx<'_>,
     card: &DeckCard,
@@ -882,167 +772,22 @@ pub(super) fn build_card_head(
     total: usize,
 ) -> Element {
     let tokens = ctx.tokens;
-    let task = ctx.state.task_by_id(&card.task_id);
-    let ticket = short_ticket_label(ctx.state, card);
-    let dot_color = card_dot_color(card.kind, tokens);
-    let project = ctx
-        .state
-        .project_name_for(task.and_then(|t| t.project_id.as_deref()))
-        .filter(|s| !s.is_empty());
+    let mut header = CardHeader::new(
+        ctx,
+        card,
+        card.kind.label(),
+        card_dot_color(card.kind, tokens),
+        (active_idx, total),
+    )
+    .with_catch_up(ctx);
 
-    let kind_label = card.kind.label();
-    let kind_font = FontKind::Sans.tracked(11.0 * 0.02);
-    let kind_item = HeadItem::without_sep(
-        hstack(6.0)
-            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
-            .child(dot_el(dot_color, 6.0))
-            .child(
-                Element::text(
-                    kind_label,
-                    head_text_style(FontKind::Sans, FontWeight::SemiBold, dot_color),
-                )
-                .with_letter_spacing_em(0.02),
-            ),
-        12.0 + measure_head_text(kind_label, kind_font, 11.0, FontWeight::SemiBold),
-    );
-
-    let auto_fix_item = task.is_some_and(is_auto_fix_task).then(|| {
-        HeadItem::without_sep(
-            badge("Auto-fix", Tone::Accent, tokens),
-            measure_head_text("Auto-fix", FontKind::Sans, 10.5, FontWeight::Medium) + 14.0,
-        )
-    });
-
-    let mut ticket_item = None;
-    if !ticket.is_empty() {
-        let is_issue_key = task.and_then(assigned_issue_key).is_some();
-        let width = if is_issue_key {
-            measure_head_text(&ticket, FontKind::Sans.normal(), 11.0, FontWeight::SemiBold)
-        } else {
-            measure_head_text(&ticket, FontKind::Mono.normal(), 11.0, FontWeight::Medium)
-        };
-        let issue_url = ctx
-            .state
-            .issue_link(&ticket)
-            .filter(|_| is_issue_key && card.kind == DeckCardKind::Plan);
-        let ticket_el = if let Some(url) = issue_url {
-            issue_link(ctx, ticket, url)
-        } else if is_issue_key {
-            crate::features::status_chips::issue_linked_text(
-                ctx,
-                &ticket,
-                head_text_style(FontKind::Sans, FontWeight::SemiBold, tokens.text_primary),
-                false,
-            )
-            .with_style(LayoutStyle::default().shrink(0.0))
-        } else {
-            Element::text(
-                ticket,
-                head_text_style(FontKind::Mono, FontWeight::Medium, tokens.text_muted),
-            )
-            .with_style(LayoutStyle::default().shrink(0.0))
-        };
-        ticket_item = Some(HeadItem::new(ticket_el, width));
-    }
-
-    let source_items = source_thread_chips(ctx, task, "card")
-        .into_iter()
-        .map(|(chip, width)| HeadItem::new(chip, width));
-
-    let decision = card
-        .decision_id
-        .as_deref()
-        .and_then(|id| ctx.state.decision_by_id(id));
-    let body_heading = decision.map(|d| d.title.as_str()).filter(|s| !s.is_empty());
-    let mut title_item = None;
-    let mut items = Vec::new();
-    if let Some(t) = task {
-        if should_show_card_header_title(Some(t.title.as_str()), body_heading) {
-            let mut title_el = crate::features::status_chips::issue_linked_text(
-                ctx,
-                t.title.as_str(),
-                head_text_style(FontKind::Sans, FontWeight::Medium, tokens.text_primary),
-                false,
-            )
-            .ellipsis();
-            title_el.style.max_width = Dim::Px(260.0);
-            let width =
-                measure_head_text(&t.title, FontKind::Sans.normal(), 11.0, FontWeight::Medium)
-                    .min(260.0);
-            title_item = Some(HeadItem::new(title_el.with_tooltip(t.title.clone()), width));
-        }
-    }
-
-    if let Some(proj) = project.as_deref() {
-        let width = measure_head_text(proj, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
-        items.push(HeadItem::new(
-            Element::text(
-                proj,
-                head_text_style(FontKind::Sans, FontWeight::Regular, tokens.text_muted),
-            )
-            .ellipsis(),
-            width,
-        ));
-    }
-
-    let branch = task
-        .and_then(|t| t.branch.as_deref())
-        .filter(|s| !s.is_empty());
-    if let Some(branch) = branch.filter(|_| card.kind != DeckCardKind::Plan) {
-        let width =
-            15.0 + measure_head_text(branch, FontKind::Mono.normal(), 11.0, FontWeight::Regular);
-        items.push(HeadItem::new(
-            hstack(4.0)
-                .with_style(
-                    LayoutStyle::row()
-                        .gap(4.0)
-                        .align(Align::Center)
-                        .min_w(0.0)
-                        .max_w_full()
-                        .shrink(1.0),
-                )
-                .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                .child(
-                    Element::text(
-                        branch,
-                        head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted),
-                    )
-                    .ellipsis(),
-                ),
-            width,
-        ));
-    }
-
-    if let Some(t) = task {
-        if let Some((chip, width)) = super::head::node_chip(ctx, t) {
-            items.push(HeadItem::new(chip, width));
-        }
-    }
-
-    if let Some(t) = task {
-        if let Some((chip, width)) = super::head::clank_chip(ctx, t) {
-            items.push(HeadItem::new(chip, width));
-        }
-    }
-
-    if let Some(t) = task {
-        if let Some(flag) = model_flag(ctx, t) {
-            let models = ctx.state.features.settings.models.as_ref();
-            let shown = format_task_routing_badge(t, models);
-            let parts = task_routing_badge_parts(t, ctx.state.settings.as_ref(), models);
-            let width =
-                measure_head_text(&shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular)
-                    + badge_extra_width(&parts)
-                    + 14.0;
-            items.push(HeadItem::new(flag, width));
-        }
-    }
-
-    if let Some(artifact) = card
+    let plan = card
         .decision_id
         .as_deref()
         .filter(|_| card.kind == DeckCardKind::Plan)
-        .and_then(|decision_id| ctx.state.plan_artifact(decision_id, &card.task_id))
+        .and_then(|id| ctx.state.decision_by_id(id));
+    if let Some(artifact) = plan
+        .and_then(|plan| ctx.state.plan_artifact(&plan.id, &card.task_id))
         .filter(|artifact| artifact.version >= 2)
     {
         let suffix = if artifact.edited_by_user {
@@ -1052,7 +797,7 @@ pub(super) fn build_card_head(
         };
         let text = format!("v{}{suffix}", artifact.version);
         let width = measure_head_text(&text, FontKind::Mono.normal(), 11.0, FontWeight::SemiBold);
-        items.push(HeadItem::new(
+        header.extras.push(HeadItem::new(
             Element::text(
                 text,
                 head_text_style(FontKind::Mono, FontWeight::SemiBold, tokens.accent_text),
@@ -1061,269 +806,14 @@ pub(super) fn build_card_head(
             width,
         ));
     }
-
-    let plan = decision.filter(|_| card.kind == DeckCardKind::Plan);
-    let has_stepper = plan.is_some_and(|plan| ctx.state.plan_has_stepper(plan));
-    let pos_text = format!("{} / {}", active_idx + 1, total);
-    let pos_color = if has_stepper
-        && plan.is_some_and(|plan| ctx.state.plan_stage(plan) == PlanStage::Approve)
-    {
-        tokens.success
-    } else {
-        tokens.text_muted
-    };
-
-    let pos_el = Element::text(
-        pos_text.clone(),
-        TextStyle {
-            align: TextAlign::Right,
-            ..head_text_style(FontKind::Mono, FontWeight::Regular, pos_color)
-        },
-    )
-    .with_style(LayoutStyle::default().shrink(0.0));
-
-    let card_auto = ctx.state.is_autonomous(&card.task_id);
-    let (catch_up_btn, catch_up_w) = catch_up_head_button(ctx, &card.task_id);
-
-    let right = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).shrink(0.0))
-        .child(catch_up_btn)
-        .child(crate::features::cards::head::with_turbo_click(ctx, mode_toggle(
-            "card-autonomy-toggle",
-            ctx.state.autonomy_tag(&card.task_id),
-            card_auto,
-            UiAction::ToggleCardAutonomy(card.task_id.clone()),
-            ctx.is_hovered("card-autonomy-toggle"),
-            tokens,
-        ), &card.task_id));
-
-    if card.kind == DeckCardKind::Plan {
-        let meta = ticket_item
-            .into_iter()
-            .chain(auto_fix_item)
-            .chain(source_items)
-            .chain(title_item)
-            .chain(items)
-            .chain(branch.map(|branch| branch_copy(ctx, &card.task_id, branch)))
-            .collect();
-        return plan_head(ctx, card, kind_item.element, right.child(pos_el), meta)
-            .children(task.and_then(|t| super::head::node_menu(ctx, t)));
+    if plan.is_some_and(|plan| {
+        ctx.state.plan_has_stepper(plan) && ctx.state.plan_stage(plan) == PlanStage::Approve
+    }) {
+        if let Some((_, color)) = header.position.as_mut() {
+            *color = tokens.success;
+        }
     }
-
-    if ctx.is_compact() {
-        let lead = std::iter::once(kind_item)
-            .chain(ticket_item)
-            .map(|item| item.element)
-            .collect();
-        let chips = auto_fix_item
-            .into_iter()
-            .chain(source_items)
-            .chain(items)
-            .map(|item| item.element)
-            .collect();
-        let title = title_item.map(|item| item.element);
-        let head = compact_head(ctx, "card-head", &card.id, lead, vec![right], title, chips);
-        return head.children(task.and_then(|t| super::head::node_menu(ctx, t)));
-    }
-    let right = right.child(pos_el);
-    let items = std::iter::once(kind_item)
-        .chain(auto_fix_item)
-        .chain(ticket_item)
-        .chain(source_items)
-        .chain(title_item)
-        .chain(items)
-        .collect();
-
-    let right_w = measure_head_text(
-        &pos_text,
-        FontKind::Mono.normal(),
-        11.0,
-        FontWeight::Regular,
-    ) + 134.0
-        + catch_up_w;
-    let (wide, compare_wide) = card_widths(ctx, card);
-    let left = wrap_head_items(
-        items,
-        deck_card_inner_width(ctx, wide, compare_wide) - right_w,
-        tokens,
-    );
-
-    Element::row(Role::Region)
-        .with_test_id("card-head")
-        .with_normal_tracking()
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .justify(Justify::SpaceBetween)
-                .gap(12.0)
-                .shrink(0.0),
-        )
-        .child(left)
-        .child(right)
-        .children(task.and_then(|t| super::head::node_menu(ctx, t)))
-}
-
-const BRANCH_MAX_WIDTH: f32 = 220.0;
-
-fn issue_link(ctx: &RenderCtx<'_>, key: String, url: String) -> Element {
-    let tokens = ctx.tokens;
-    let test_id = "plan-ticket-open";
-    let lit = ctx.is_hovered(test_id) || ctx.is_focused(test_id);
-    let color = if lit {
-        tokens.accent_text
-    } else {
-        tokens.text_primary
-    };
-    Element::row(Role::Button)
-        .with_test_id(test_id)
-        .with_label(format!("Open {key} in Linear"))
-        .with_tooltip(format!("Open {key} in Linear"))
-        .with_action(UiAction::Native(NativeAction::OpenExternal(url)))
-        .with_focusable(true)
-        .with_focused(ctx.is_focused(test_id))
-        .with_cursor(CursorKind::Pointer)
-        .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
-        .child(Element::text(
-            key,
-            head_text_style(FontKind::Sans, FontWeight::SemiBold, color),
-        ))
-}
-
-fn branch_copy(ctx: &RenderCtx<'_>, task_id: &str, branch: &str) -> HeadItem {
-    let tokens = ctx.tokens;
-    let test_id = "plan-branch-copy";
-    let document = format!("plan-branch:{task_id}");
-    let copied = ctx.state.is_copied(&document);
-    let lit = ctx.is_hovered(test_id) || ctx.is_focused(test_id);
-    let (icon, text, color) = if copied {
-        (IconKind::Check, "Copied", tokens.success)
-    } else if lit {
-        (IconKind::GitBranch, branch, tokens.text_primary)
-    } else {
-        (IconKind::GitBranch, branch, tokens.text_muted)
-    };
-    let width = (15.0
-        + measure_head_text(text, FontKind::Mono.normal(), 11.0, FontWeight::Regular))
-    .ceil()
-    .min(BRANCH_MAX_WIDTH);
-    let mut style = LayoutStyle::row()
-        .gap(4.0)
-        .align(Align::Center)
-        .min_w(0.0)
-        .shrink(1.0)
-        .clip();
-    style.max_width = Dim::Px(BRANCH_MAX_WIDTH);
-    let element = Element::row(Role::Button)
-        .with_test_id(test_id)
-        .with_label(if copied {
-            "Copied".to_string()
-        } else {
-            format!("Copy branch {branch}")
-        })
-        .with_tooltip(branch)
-        .with_action(
-            DocumentsAction::Event {
-                document: document.clone(),
-                task_id: None,
-                chat_id: None,
-                event: MdEvent::CopyCode {
-                    block: document,
-                    code: branch.to_string(),
-                },
-            }
-            .into(),
-        )
-        .with_focusable(true)
-        .with_focused(ctx.is_focused(test_id))
-        .with_cursor(CursorKind::Pointer)
-        .with_style(style)
-        .child(Element::icon(icon, color, 11.0))
-        .child(
-            Element::text(
-                text,
-                head_text_style(FontKind::Mono, FontWeight::Regular, color),
-            )
-            .ellipsis(),
-        );
-    HeadItem::new(element, width)
-}
-
-fn plan_head(
-    ctx: &RenderCtx<'_>,
-    card: &DeckCard,
-    status: Element,
-    controls: Element,
-    meta: Vec<HeadItem>,
-) -> Element {
-    let title = make_selectable(
-        Element::text(
-            card.title.clone(),
-            TextStyle {
-                font: FontKind::Sans,
-                size: 17.0,
-                weight: FontWeight::SemiBold,
-                line_height: 1.32,
-                color: ctx.tokens.text_strong,
-                align: TextAlign::Left,
-                wrap: true,
-            },
-        )
-        .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0))
-        .with_letter_spacing_em(-0.018)
-        .with_role(Role::Heading),
-        format!("plan-title-{}", card.id),
-    );
-    if ctx.is_compact() {
-        let chips = meta.into_iter().map(|item| item.element).collect();
-        return compact_head(
-            ctx,
-            "card-head",
-            &card.id,
-            vec![status],
-            vec![controls],
-            Some(title),
-            chips,
-        );
-    }
-    let (wide, compare_wide) = card_widths(ctx, card);
-    let meta = wrap_head_items(
-        meta,
-        deck_card_inner_width(ctx, wide, compare_wide),
-        ctx.tokens,
-    );
-    let top = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .align(Align::Start)
-                .gap(16.0)
-                .shrink(0.0),
-        )
-        .child(title)
-        .child(
-            hstack(12.0)
-                .with_style(LayoutStyle::row().gap(12.0).align(Align::Center).shrink(0.0))
-                .child(status)
-                .child(controls),
-        );
-    Element::column(Role::Region)
-        .with_test_id("card-head")
-        .with_normal_tracking()
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(22.0, 12.0))
-                .gap(5.0)
-                .shrink(0.0),
-        )
-        .child(top)
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().shrink(0.0))
-                .child(meta),
-        )
+    card_header(ctx, header)
 }
 
 pub(super) fn card_relations(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
@@ -1356,16 +846,4 @@ pub(super) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         | DeckCardKind::Terminal
         | DeckCardKind::VaultSecret => tokens.accent_text,
     }
-}
-
-pub(super) fn short_ticket_label(state: &AppState, card: &DeckCard) -> String {
-    let Some(task) = state.task_by_id(&card.task_id) else {
-        return card.kind.label().to_string();
-    };
-    let prefixes = state
-        .projects
-        .iter()
-        .map(|project| (project.id.clone(), project.ticket_prefix.clone()))
-        .collect();
-    thread_ticket_id(task, &prefixes).unwrap_or_else(|| card.kind.label().to_string())
 }

@@ -3,6 +3,7 @@ mod approval;
 mod artifacts;
 mod ask;
 pub(crate) mod blocked;
+mod card_header;
 mod catch_up;
 mod controls;
 mod decision;
@@ -49,8 +50,8 @@ pub(crate) use strip::build_card_strip;
 pub(crate) use tool_fix::{tool_buttons, tool_note};
 pub(crate) use terminal::{machine_label, session_body, session_footer};
 
-use catch_up::{catch_up_block, catch_up_head_button};
-use head::{measure_head_text, model_flag, wrap_head_items, HeadItem};
+use catch_up::catch_up_block;
+use head::measure_head_text;
 use hold::hold_buttons;
 use note::flat_composer;
 use thumbnails::{result_picture, review_thumbnail_strip};

@@ -2166,15 +2166,22 @@ fn force_update_confirm(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     let threads = threads_on(view.state, id)
         .len()
         .max(worker.telemetry.active_slots);
+    let execs = worker.telemetry.running_execs as usize;
     let terminals = worker.telemetry.open_terminals as usize;
     let counted = |count: usize, noun: &str| {
         format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
     };
-    let effect = match (threads, terminals) {
-        (0, 0) => "Restarts this worker now".to_string(),
-        (0, terminals) => format!("Closes {}", counted(terminals, "open terminal")),
-        (threads, 0) => format!("Interrupts {}", counted(threads, "running thread")),
-        (threads, terminals) => format!(
+    let effect = match (threads, execs, terminals) {
+        (0, 0, 0) => "Restarts this worker now".to_string(),
+        (0, 0, terminals) => format!("Closes {}", counted(terminals, "open terminal")),
+        (0, execs, 0) => format!("Interrupts {}", counted(execs, "running check")),
+        (0, execs, terminals) => format!(
+            "Interrupts {} and closes {}",
+            counted(execs, "running check"),
+            counted(terminals, "terminal")
+        ),
+        (threads, _, 0) => format!("Interrupts {}", counted(threads, "running thread")),
+        (threads, _, terminals) => format!(
             "Interrupts {} and closes {}",
             counted(threads, "running thread"),
             counted(terminals, "terminal")

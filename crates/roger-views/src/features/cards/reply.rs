@@ -1,8 +1,10 @@
+use roger_kit::Tone;
+use super::card_header::{card_header, CardHeader};
+use super::head::{badge_item, HeadItem};
 use super::artifacts::artifact_display_icon;
 use super::note::box_composer;
 use super::shell::{
-    body, head_with_controls, markdown, prose, row, runnable_markdown, CardButton,
-};
+    body, markdown, prose, row, runnable_markdown, CardButton};
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -247,29 +249,22 @@ pub fn build_reply_card(
         .map(|model| format_task_model_label(model, ctx.state.features.settings.models.as_ref()))
         .filter(|model| !model.is_empty());
 
-    let mut details = Vec::new();
-    if let Some(model) = model {
-        details.push(
-            Element::row(Role::Badge)
-                .with_style(
-                    LayoutStyle::row()
-                        .padding(Edges::xy(7.0, 1.0))
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .with_background(tokens.bg_surface_hover)
-                .with_border(Border::new(1.0, tokens.border_subtle))
-                .with_radius(999.0)
-                .child(label(model, 11.0, FontWeight::Regular, tokens.text_secondary)),
-        );
-    }
     let thread_chips = chips(ctx, reply);
+    let mut header =
+        CardHeader::new(ctx, card, "Roger Reply", tokens.warning, (active_idx, total));
+    header.icon = Some(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 16.0));
+    header.controls.extend(copy_button(ctx, reply));
+    if let Some(model) = model {
+        header.extras.push(badge_item(&model, Tone::Neutral, tokens));
+    }
     if !thread_chips.is_empty() {
-        details.push(
+        let width = 120.0 * thread_chips.len() as f32;
+        header.extras.push(HeadItem::new(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
                 .children(thread_chips),
-        );
+            width,
+        ));
     }
 
     let mut turns = stick_to_end(
@@ -376,23 +371,8 @@ pub fn build_reply_card(
         );
     actions.style.flex_shrink = 0.0;
 
-    let mut reply_head = head_with_controls(
-        ctx,
-        "Roger Reply",
-        tokens.warning,
-        details,
-        copy_button(ctx, reply),
-        (active_idx, total),
-    );
-    let depth = if ctx.is_compact() { 3 } else { 2 };
-    let dot = (0..depth).fold(reply_head.children.first_mut(), |el, _| {
-        el?.children.first_mut()
-    });
-    if let Some(dot) = dot {
-        *dot = Element::pixel_art(PixelSpriteKind::RogerAppIcon, 16.0);
-    }
     base.with_label("Roger Reply")
-        .child(reply_head)
+        .child(card_header(ctx, header))
         .child(divider(tokens))
         .child(turns)
         .child(divider(tokens))

@@ -1,6 +1,6 @@
 use super::shell::key_hint;
 use super::head::{
-    artifacts_footer, request_action_button, request_head, request_mono_pill, RequestButtonTone,
+    artifacts_footer, request_action_button, request_header, request_mono_pill, RequestButtonTone,
 };
 use super::note::note_composer;
 use super::thread::follow_up_dock;
@@ -1481,12 +1481,11 @@ pub fn build_approval_card<'a>(
     }
 
     let mut element = base
-        .child(request_head(
+        .child(request_header(
             ctx,
-            "Approval",
-            task,
+            deck_card,
+            ("Approval", tokens.warning),
             approval.chat_id.as_deref(),
-            &approval.summary,
             (active_idx, total),
         ))
         .children(

@@ -1,23 +1,23 @@
+use super::card_header::{card_header, CardHeader};
 use super::controls::{open_work_button, thread_controls};
 use super::live::parent_line;
-use super::shell::{body, footer, head_with_controls, heading, markdown, prose, row, CardButton};
+use super::shell::{body, footer, markdown, prose, row, CardButton};
 use super::progress::progress;
 use super::steps::steps;
 use crate::features::composer::hover_preview;
 use crate::features::status_chips::relations_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, NativeAction, Role,
-    Selectable, TextAlign, TextStyle, UiAction,
+    BlockBreak, Color, CursorKind, Edges, FontWeight, IconKind, NativeAction, Role,
+    Selectable, UiAction,
 };
-use roger_kit::{divider, label, mode_toggle, ButtonVariant};
+use roger_kit::{divider, label, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
-    OrchTask, OrchTaskBlocker, OrchTaskStatus, StatusRefTone, TaskCommand, UnblockTaskBody,
+    OrchTask, OrchTaskBlocker, StatusRefTone, TaskCommand, UnblockTaskBody,
 };
 use roger_state::logic::integrations::linear_issue_links::issue_url;
 use roger_state::logic::integrations::linear_mentions::linear_context_item;
-use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
 use roger_state::logic::threads::thread_blocking::{is_linear_blocker, outcome_label};
 use roger_state::logic::threads::thread_context::{build_thread_context_item, ThreadContextOptions};
 use roger_state::logic::threads::thread_status::describe_thread_status;
@@ -35,56 +35,6 @@ pub fn build_blocked_card(
         return base;
     };
     let id = task.id.as_str();
-
-    let details: Vec<Element> = if let Some(key) = assigned_issue_key(task) {
-        vec![crate::features::status_chips::issue_linked_text(
-            ctx,
-            key,
-            TextStyle {
-                font: FontKind::Sans,
-                size: 11.0,
-                weight: FontWeight::SemiBold,
-                line_height: 1.3,
-                color: tokens.text_primary,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-            false,
-        )
-        .with_tooltip(format!("This thread is assigned {key}"))]
-    } else if let Some(ticket_id) = internal_ticket_id(task, &ctx.state.ticket_prefixes()) {
-        vec![
-            Element::text(
-                ticket_id,
-                TextStyle {
-                    font: FontKind::Mono,
-                    size: 11.0,
-                    weight: FontWeight::Medium,
-                    line_height: 1.3,
-                    color: tokens.text_muted,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            )
-            .with_tooltip("Internal ticket"),
-        ]
-    } else {
-        Vec::new()
-    };
-    let settled = task.status == OrchTaskStatus::Cancelled
-        || task.merged_at.is_some()
-        || task.acknowledged_at.is_some();
-    let controls = (!settled).then(|| {
-        crate::features::cards::head::with_turbo_click(ctx, mode_toggle(
-            "card-autonomy-toggle",
-            ctx.state.autonomy_tag(id),
-            ctx.state.is_autonomous(id),
-            UiAction::ToggleCardAutonomy(id.to_string()),
-            ctx.is_hovered("card-autonomy-toggle"),
-            tokens,
-        )
-        .with_label(format!("Autonomous mode for {}", task.title)), id)
-    });
 
     let goal = Some(task.goal.trim())
         .filter(|goal| !goal.is_empty())
@@ -125,13 +75,6 @@ pub fn build_blocked_card(
                 .padding(Edges::new(16.0, 22.0, 18.0, 22.0))
                 .gap(18.0)
                 .clip(),
-        )
-        .child(
-            heading(ctx, &task.title).with_selectable(Selectable {
-                key: format!("blocked-title:{id}"),
-                brk: BlockBreak::Paragraph,
-                ..Selectable::default()
-            }),
         )
         .children(parent_line(ctx, task))
         .child(section(ctx, "What this thread will do").child({
@@ -185,13 +128,9 @@ pub fn build_blocked_card(
     .with_background(tokens.bg_chat);
     actions.style.padding = Edges::new(12.0, 22.0, 14.0, 22.0);
 
-    base.child(head_with_controls(
+    base.child(card_header(
         ctx,
-        "Blocked",
-        tokens.text_muted,
-        details,
-        controls,
-        (index, total),
+        CardHeader::new(ctx, card, "Blocked", tokens.text_secondary, (index, total)),
     ))
     .children(relations_strip(ctx, task, false))
     .child(divider(tokens))
