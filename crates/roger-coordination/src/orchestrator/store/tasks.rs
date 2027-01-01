@@ -166,8 +166,14 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
     node_id,
     requested_node_id,
     remote_branch_sha,
-    COALESCE((SELECT m.name FROM sync_machines m WHERE m.id = orch_tasks.home_machine_id),
-             (SELECT w.name FROM worker_nodes w WHERE w.id = orch_tasks.node_id LIMIT 1)),
+    CASE
+        WHEN lower(COALESCE(node_id, '')) NOT IN ('', 'local', 'hub')
+            THEN (SELECT w.name FROM worker_nodes w WHERE w.id = orch_tasks.node_id)
+        WHEN COALESCE(node_id, '') = '' AND status != 'running'
+             AND lower(COALESCE(requested_node_id, '')) NOT IN ('', 'auto', 'every', 'local', 'hub')
+            THEN (SELECT w.name FROM worker_nodes w WHERE w.id = orch_tasks.requested_node_id)
+        ELSE (SELECT m.name FROM sync_machines m WHERE m.id = orch_tasks.home_machine_id)
+    END,
     source_task_ids_json,
     base_routing_slot,
     slot_escalation_reason,
