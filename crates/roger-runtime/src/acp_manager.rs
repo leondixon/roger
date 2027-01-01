@@ -3560,6 +3560,7 @@ fn parse_plan_entry(item: &Value) -> Option<PlanEntry> {
         .get("content")
         .or_else(|| item.get("title"))
         .or_else(|| item.get("text"))
+        .or_else(|| item.get("step"))
         .or_else(|| item.get("description"))
         .or_else(|| item.get("label"))
         .or_else(|| item.get("activeForm"))
@@ -3610,18 +3611,23 @@ pub fn extract_plan_entries_from_tool_call(update: &Value) -> Option<Vec<PlanEnt
         .get("steps")
         .or_else(|| input.get("todos"))
         .or_else(|| input.get("entries"))
+        .or_else(|| input.get("plan"))
+        .or_else(|| input.get("items"))
         .and_then(Value::as_array)?;
 
     if arr.is_empty() {
         return None;
     }
 
-    // Require items to look like task entries (have a status/state alongside title/content)
     let looks_like_plan = arr.iter().all(|item| {
         let has_text = item
             .get("content")
             .or_else(|| item.get("title"))
             .or_else(|| item.get("text"))
+            .or_else(|| item.get("step"))
+            .or_else(|| item.get("label"))
+            .or_else(|| item.get("description"))
+            .or_else(|| item.get("activeForm"))
             .and_then(Value::as_str)
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
@@ -3959,6 +3965,21 @@ mod tests {
         assert_eq!(parsed_todos.len(), 1);
         assert_eq!(parsed_todos[0].content, "Verify build");
         assert_eq!(parsed_todos[0].priority.as_deref(), Some("low"));
+
+        let update_plan = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-2b",
+            "title": "update_plan",
+            "rawInput": {
+                "plan": [
+                    { "step": "Upgrade step derivation", "status": "in_progress" }
+                ]
+            }
+        });
+        let parsed_plan = extract_plan_entries_from_tool_call(&update_plan).expect("plan parsed");
+        assert_eq!(parsed_plan.len(), 1);
+        assert_eq!(parsed_plan[0].content, "Upgrade step derivation");
+        assert_eq!(parsed_plan[0].status, "in_progress");
 
         let unrelated = json!({
             "sessionUpdate": "tool_call",
