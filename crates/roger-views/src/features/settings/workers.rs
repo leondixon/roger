@@ -4,8 +4,8 @@ use crate::features::cards::{tool_buttons, tool_note};
 use crate::features::shell::{dialog_modal, DialogSpec};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CardsAction, Edges, FontKind, FontWeight, IconKind, NativeAction, Role, Secrecy,
-    SettingsAction, TextAlign, TextStyle, UiAction,
+    Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, IconKind, NativeAction, Role,
+    Secrecy, SettingsAction, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{
     button, divider, label, paragraph, split_wrapping_row, text_field, ButtonVariant, FieldProps,
@@ -835,15 +835,41 @@ fn routing(view: &View<'_>) -> Element {
                     .rows(4),
                 )),
         );
-    heading(view, "workers-routing", IconKind::Layers, Vec::new())
-        .child(view.setting_custom(
-            "Auto routing mode",
-            description,
-            view.segmented_xs("workers-routing-mode", "Node routing", options.into(), &active),
-            true,
-        ))
-        .child(divider(view.tokens))
-        .child(instructions)
+    let mut card = heading(view, "workers-routing", IconKind::Layers, Vec::new());
+    if !view.state.this_machine.hub {
+        let local_no_project_work = view
+            .state
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.local_no_project_work);
+        let local_label = "This Mac: machine actions only (no project work)";
+        let local_action: UiAction = SettingsAction::Patch(serde_json::json!({
+            "local_no_project_work": !local_no_project_work
+        }))
+        .into();
+        let local_switch = view.switch_small(
+            "local-no-project-work",
+            local_label,
+            local_no_project_work,
+            local_action,
+        );
+        card = card
+            .child(view.setting_custom(
+                local_label,
+                "Allows terminals and machine actions on this Mac without routing project threads here.",
+                local_switch,
+                true,
+            ))
+            .child(divider(view.tokens));
+    }
+    card.child(view.setting_custom(
+        "Auto routing mode",
+        description,
+        view.segmented_xs("workers-routing-mode", "Node routing", options.into(), &active),
+        true,
+    ))
+    .child(divider(view.tokens))
+    .child(instructions)
 }
 
 fn hub(view: &View<'_>) -> Element {
@@ -1072,29 +1098,67 @@ fn hub(view: &View<'_>) -> Element {
             );
         }
     }
-    let local_no_project_work = state
-        .settings
-        .as_ref()
-        .is_some_and(|s| s.local_no_project_work);
-    let local_no_project_work_label = "Machine actions only (no project work)";
-    let local_no_project_work_action: UiAction = SettingsAction::Patch(serde_json::json!({
-        "local_no_project_work": !local_no_project_work
-    }))
-    .into();
-    let local_no_project_work_switch = view.switch_small(
-        "hub-local-no-project-work",
-        local_no_project_work_label,
-        local_no_project_work,
-        local_no_project_work_action,
+    let is_this_hub = state.this_machine.hub;
+    let hub_no_project_work = if is_this_hub {
+        state
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.local_no_project_work)
+    } else {
+        hub.no_project_work
+    };
+    let hub_name = if is_this_hub {
+        state.this_machine.name.trim()
+    } else {
+        hub.hub_name.as_deref().map(str::trim).unwrap_or("")
+    };
+    let hub_display = if hub_name.is_empty() {
+        "the hub".to_string()
+    } else {
+        format!("{hub_name} (the hub)")
+    };
+    let hub_toggle_label = "Machine actions only (no project work)";
+    let hub_toggle_cmd = HubCommand::SetProjectWork {
+        no_project_work: !hub_no_project_work,
+    };
+    let hub_toggle_disabled = if is_this_hub {
+        demo || state.hub_transfer_locked() || state.is_loading(hub_toggle_cmd.clone())
+    } else {
+        demo || !hub.connected
+            || hub.is_unreachable()
+            || state.hub_transfer_locked()
+            || state.is_loading(hub_toggle_cmd.clone())
+    };
+    let hub_toggle_desc = if !is_this_hub && !hub.connected {
+        "Connect to a hub to control whether it accepts project work.".to_string()
+    } else if !is_this_hub && hub.is_unreachable() {
+        format!("{hub_display} is currently unreachable. Reconnect to change this setting.")
+    } else {
+        format!(
+            "Allows terminals, machine actions, and hub coordination on {hub_display} while keeping project threads on workers. A new hub with less than 15 GB of memory starts with this on."
+        )
+    };
+    let mut hub_no_project_work_switch = view.switch_small(
+        "hub-no-project-work",
+        hub_toggle_label,
+        hub_no_project_work,
+        run(hub_toggle_cmd),
     );
+    if hub_toggle_disabled {
+        hub_no_project_work_switch.action = None;
+        hub_no_project_work_switch = hub_no_project_work_switch
+            .with_disabled(true)
+            .with_focusable(false)
+            .with_effects(0.5, 0.0, 0.0);
+    }
     let mut card = card.child(actions).child(divider(tokens));
     if let Some(update) = &state.features.settings.hub.update {
         card = card.children(hub_update(view, update)).child(divider(tokens));
     }
     card.child(view.setting_custom(
-            local_no_project_work_label,
-            "Allows terminals, machine actions, and hub coordination on this machine while keeping project threads on workers. A new hub with less than 15 GB of memory starts with this on.",
-            local_no_project_work_switch,
+            hub_toggle_label,
+            &hub_toggle_desc,
+            hub_no_project_work_switch,
             true,
         ))
         .children(super::phone::section(view))
@@ -1948,6 +2012,13 @@ fn manual_update_guidance(view: &View<'_>, worker: &WorkerNodeView) -> Option<El
 fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     let tokens = view.tokens;
     let id = worker.id.clone();
+    let expanded = view
+        .state
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .contains(&id);
     let tone = match worker.status {
         WorkerNodeStatus::Online => Tone::Success,
         WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => Tone::Warning,
@@ -1966,7 +2037,13 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
                 .with_test_id(format!("worker-catching-up-{id}")),
         );
     }
-    let sync_badge = if worker.config_in_sync {
+    let sync_badge = if !expanded {
+        if catch_up_failed {
+            Some((Tone::Warning, "Out of date"))
+        } else {
+            None
+        }
+    } else if worker.config_in_sync {
         Some((Tone::Success, "In sync"))
     } else if catching_up || is_offline(worker) {
         None
@@ -2226,28 +2303,137 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             true,
         ))
         .child(toggle);
+    let running_value = match worker.max_slots_override {
+        Some(limit) => format!("{}/{limit}", worker.telemetry.active_slots),
+        None => format!("{} · Auto", worker.telemetry.active_slots),
+    };
+    let no_project_work_label = "Machine actions only (no project work)";
+    let no_project_work_update = WorkerCommand::Update {
+        id: id.clone(),
+        body: PatchWorkerReq {
+            no_project_work: Some(!worker.no_project_work),
+            ..Default::default()
+        },
+    };
+    let no_project_work_id = format!("worker-no-project-work-{id}");
+    let mut no_project_work_switch = view.switch_small(
+        &no_project_work_id,
+        no_project_work_label,
+        worker.no_project_work,
+        run(no_project_work_update),
+    );
+    if view.state.hub_transfer_locked() {
+        no_project_work_switch.action = None;
+        no_project_work_switch = no_project_work_switch
+            .with_disabled(true)
+            .with_focusable(false)
+            .with_effects(0.5, 0.0, 0.0);
+    }
+
+    let toggle_id = format!("worker-toggle-{id}");
+    let toggle_hovered = view.ctx.ui.is_hovered(&toggle_id);
+    let toggle_focused = view.ctx.ui.is_focused(&toggle_id);
+    let chevron = if expanded {
+        IconKind::ChevronDown
+    } else {
+        IconKind::ChevronRight
+    };
+    let toggle_btn = Element::row(Role::Button)
+        .with_test_id(&toggle_id)
+        .with_label(format!(
+            "{} {}",
+            if expanded { "Collapse" } else { "Expand" },
+            worker.name
+        ))
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_action(SettingsAction::ToggleWorkerExpanded(id.clone()).into())
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .padding(Edges::xy(4.0, 3.0))
+                .align(Align::Center),
+        )
+        .with_background(if toggle_hovered {
+            tokens.bg_surface_hover
+        } else {
+            roger_core::Color::TRANSPARENT
+        })
+        .with_border(if toggle_focused {
+            Border::new(1.0, tokens.accent_color)
+        } else {
+            Border::new(1.0, roger_core::Color::TRANSPARENT)
+        })
+        .with_radius(tokens.radius_sm)
+        .child(Element::icon(chevron, tokens.text_muted, 14.0))
+        .child(
+            wrapping_row(6.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .wrapping(),
+                )
+                .child(label(&worker.name, 13.5, FontWeight::SemiBold, tokens.text_strong).ellipsis())
+                .children(badges),
+        );
+
+    let slots_pill = view
+        .outline_pill_badge(running_value.clone(), true)
+        .with_test_id(format!("worker-slots-summary-{id}"))
+        .with_tooltip("Running threads / slot limit");
+    let quick_controls = row(10.0)
+        .with_style(
+            LayoutStyle::row()
+                .gap(10.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(slots_pill)
+        .child(
+            row(6.0)
+                .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+                .child(label(
+                    "Machine actions only",
+                    11.5,
+                    FontWeight::Medium,
+                    tokens.text_secondary,
+                ))
+                .child(no_project_work_switch),
+        );
+
+    let mut header_row = split_wrapping_row(10.0)
+        .child(toggle_btn)
+        .child(quick_controls);
+    header_row.style = header_row.style.w_full().align(Align::Center).shrink(0.0);
+
+    let mut card = view
+        .card(&format!("worker-{id}"))
+        .with_label(worker.name.clone())
+        .child(header_row);
+    if !expanded {
+        return card;
+    }
+
     let key = format!("worker:{id}");
-    let mut remove = Vec::new();
+    let mut actions_bar = split_wrapping_row(8.0).child(actions);
     if !view.confirming(&key) && !view.state.hub_transfer_locked() {
-        remove.push(view.danger_icon_button(
+        actions_bar = actions_bar.child(view.danger_icon_button(
             &format!("worker-delete-{id}"),
             &format!("Remove worker {}", worker.name),
             IconKind::Trash2,
             SettingsAction::Confirm(Some(key.clone())),
         ));
     }
+    actions_bar.style = actions_bar.style.w_full().align(Align::Center).shrink(0.0);
 
-    let header = view.card_header_titled(
-        IconKind::Server,
-        label(&worker.name, 13.5, FontWeight::SemiBold, tokens.text_strong).ellipsis(),
-        badges,
-        remove,
-    );
-    let mut card = view
-        .card(&format!("worker-{id}"))
-        .with_label(worker.name.clone())
-        .child(header)
-        .child(actions);
+    card = card.child(divider(tokens)).child(actions_bar);
     if !is_offline(worker) && !worker.capabilities.supports_terminal {
         card = card.child(
             paragraph(
@@ -2398,10 +2584,6 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         }
     }
     let telemetry = &worker.telemetry;
-    let running_value = match worker.max_slots_override {
-        Some(limit) => format!("{}/{limit}", telemetry.active_slots),
-        None => format!("{} · Auto", telemetry.active_slots),
-    };
     let mut metrics = wrapping_row(6.0)
         .child(
             metric(view, "Running", running_value)
@@ -2522,29 +2704,6 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         true,
     );
 
-    let no_project_work_label = "Machine actions only (no project work)";
-    let no_project_work_update = WorkerCommand::Update {
-        id: id.clone(),
-        body: PatchWorkerReq {
-            no_project_work: Some(!worker.no_project_work),
-            ..Default::default()
-        },
-    };
-    let no_project_work_id = format!("worker-no-project-work-{id}");
-    let mut no_project_work_switch = view.switch_small(
-        &no_project_work_id,
-        no_project_work_label,
-        worker.no_project_work,
-        run(no_project_work_update),
-    );
-    if view.state.hub_transfer_locked() {
-        no_project_work_switch.action = None;
-        no_project_work_switch = no_project_work_switch
-            .with_disabled(true)
-            .with_focusable(false)
-            .with_effects(0.5, 0.0, 0.0);
-    }
-
     let auto_sync = "Keep up to date";
     let update = WorkerCommand::Update {
         id: id.clone(),
@@ -2565,13 +2724,6 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     }
     card.child(divider(tokens))
         .child(thread_limit_row)
-        .child(divider(tokens))
-        .child(view.setting_custom(
-            no_project_work_label,
-            "Allows terminals and machine actions on this worker without routing project threads here.",
-            no_project_work_switch,
-            true,
-        ))
         .child(divider(tokens))
         .child(view.setting_custom(
             auto_sync,
@@ -2924,6 +3076,13 @@ mod tests {
             },
         ];
 
+        state
+            .features
+            .settings
+            .draft
+            .expanded_workers
+            .extend(["mini".into(), "studio".into()]);
+
         let bundle = TokenBundle::embedded();
         let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
         let engine = FontEngine::new();
@@ -3168,6 +3327,17 @@ mod tests {
             },
         ];
 
+        state.features.settings.draft.expanded_workers.extend([
+            "healthy".into(),
+            "failed".into(),
+            "waiting".into(),
+            "uploading".into(),
+            "restarting".into(),
+            "old404".into(),
+            "no501".into(),
+            "linux".into(),
+        ]);
+
         let bundle = TokenBundle::embedded();
         let engine = FontEngine::new();
         let viewport = Size::new(1280.0, 2400.0);
@@ -3371,6 +3541,12 @@ mod tests {
             },
             ..Default::default()
         }];
+        state
+            .features
+            .settings
+            .draft
+            .expanded_workers
+            .insert("omarchy".into());
         let frame = render_view(
             &state,
             &tokens,
@@ -3551,6 +3727,9 @@ mod tests {
 
     #[test]
     fn no_project_work_badge_and_toggles_render_for_workers_and_hub() {
+        use roger_core::{SettingsAction, UiAction};
+        use roger_protocol::{ApiCommand, ApiResponse, HubCommand, HubReply};
+
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
         state.connection = ConnectionStatus::Connected;
         state.settings_open = true;
@@ -3566,6 +3745,11 @@ mod tests {
                 enabled: true,
                 status: WorkerNodeStatus::Online,
                 no_project_work: true,
+                max_slots_override: Some(4),
+                telemetry: WorkerTelemetry {
+                    active_slots: 1,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             WorkerNodeView {
@@ -3579,12 +3763,105 @@ mod tests {
         ];
 
         let bundle = TokenBundle::embedded();
-        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
         let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 2000.0);
+
+        for theme in [ThemeMode::Dark, ThemeMode::Light] {
+            let tokens = bundle.resolve(theme, AccentName::Indigo, 3);
+            let frame = render_view(
+                &state,
+                &tokens,
+                viewport,
+                ViewMode::Main,
+                0.0,
+                None,
+                None,
+                0,
+                &engine,
+            );
+
+            let pi_badge = frame
+                .ui_tree
+                .find_by_test_id("worker-no-project-work-badge-pi")
+                .expect("pi no_project_work badge");
+            assert_eq!(pi_badge.label, "Machine actions only");
+            assert!(frame
+                .ui_tree
+                .find_by_test_id("worker-no-project-work-badge-mini")
+                .is_none());
+
+            let pi_slots = frame
+                .ui_tree
+                .find_by_test_id("worker-slots-summary-pi")
+                .expect("pi slots summary");
+            assert_eq!(pi_slots.label, "1/4");
+            let mini_slots = frame
+                .ui_tree
+                .find_by_test_id("worker-slots-summary-mini")
+                .expect("mini slots summary");
+            assert_eq!(mini_slots.label, "0 · Auto");
+
+            let pi_toggle = frame
+                .ui_tree
+                .find_by_test_id("worker-no-project-work-pi")
+                .expect("pi toggle on collapsed header");
+            assert_eq!(pi_toggle.label, "Machine actions only (no project work)");
+            assert_eq!(pi_toggle.checked, Some(true));
+            assert!(!pi_toggle.disabled);
+
+            let mini_toggle = frame
+                .ui_tree
+                .find_by_test_id("worker-no-project-work-mini")
+                .expect("mini toggle on collapsed header");
+            assert_eq!(mini_toggle.checked, Some(false));
+            assert!(!mini_toggle.disabled);
+
+            assert!(frame
+                .ui_tree
+                .find_by_test_id("worker-autosync-pi")
+                .is_none());
+            assert!(frame
+                .ui_tree
+                .find_by_test_id("worker-toggle-pi")
+                .is_some());
+
+            let local_toggle = frame
+                .ui_tree
+                .find_by_test_id("local-no-project-work")
+                .expect("this mac local_no_project_work toggle");
+            assert_eq!(local_toggle.checked, Some(true));
+            assert!(!local_toggle.disabled);
+
+            let hub_toggle = frame
+                .ui_tree
+                .find_by_test_id("hub-no-project-work")
+                .expect("hub remote toggle");
+            assert_eq!(hub_toggle.checked, Some(false));
+            assert!(hub_toggle.disabled);
+        }
+
+        state.apply_hub_event(HubEvent::ConnectFinished {
+            address: "http://100.64.1.2:47821".into(),
+            outcome: HubProbeOutcome::Connected(HubInfo {
+                hub: true,
+                name: "Studio Hub".into(),
+                machine_id: "m-hub".into(),
+                version: "0.1.0".into(),
+                commit: None,
+                no_project_work: false,
+            }),
+            saved_token: true,
+            at_ms: 1_798_365_900_000,
+        });
+        state.apply_action(UiAction::from(SettingsAction::ToggleWorkerExpanded(
+            "pi".into(),
+        )));
+
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
         let frame = render_view(
             &state,
             &tokens,
-            Size::new(1280.0, 2000.0),
+            viewport,
             ViewMode::Main,
             0.0,
             None,
@@ -3592,37 +3869,75 @@ mod tests {
             0,
             &engine,
         );
-
-        let pi_badge = frame
-            .ui_tree
-            .find_by_test_id("worker-no-project-work-badge-pi")
-            .expect("pi no_project_work badge");
-        assert_eq!(pi_badge.label, "Machine actions only");
-        assert!(frame
-            .ui_tree
-            .find_by_test_id("worker-no-project-work-badge-mini")
-            .is_none());
-
-        let pi_toggle = frame
-            .ui_tree
-            .find_by_test_id("worker-no-project-work-pi")
-            .expect("pi toggle");
-        assert_eq!(pi_toggle.label, "Machine actions only (no project work)");
-        assert_eq!(pi_toggle.checked, Some(true));
-        assert!(!pi_toggle.disabled);
-
-        let mini_toggle = frame
-            .ui_tree
-            .find_by_test_id("worker-no-project-work-mini")
-            .expect("mini toggle");
-        assert_eq!(mini_toggle.checked, Some(false));
-        assert!(!mini_toggle.disabled);
-
         let hub_toggle = frame
             .ui_tree
-            .find_by_test_id("hub-local-no-project-work")
-            .expect("hub local_no_project_work toggle");
-        assert_eq!(hub_toggle.label, "Machine actions only (no project work)");
+            .find_by_test_id("hub-no-project-work")
+            .expect("connected hub remote toggle");
+        assert!(!hub_toggle.disabled);
+        assert_eq!(hub_toggle.checked, Some(false));
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("worker-autosync-pi")
+            .is_some());
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("worker-autosync-mini")
+            .is_none());
+
+        let cmd = ApiCommand::from(HubCommand::SetProjectWork {
+            no_project_work: true,
+        });
+        state.apply_response(
+            &cmd,
+            ApiResponse::Hub(HubReply::SetProjectWork(Box::new(HubInfo {
+                hub: true,
+                name: "Studio Hub".into(),
+                machine_id: "m-hub".into(),
+                version: "0.1.0".into(),
+                commit: None,
+                no_project_work: true,
+            }))),
+        );
+        assert!(!state.offers_hub());
+        let frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+        let hub_toggle = frame
+            .ui_tree
+            .find_by_test_id("hub-no-project-work")
+            .expect("updated hub remote toggle");
+        assert_eq!(hub_toggle.checked, Some(true));
+
+        state.this_machine.hub = true;
+        state.this_machine.name = "Mac Mini".into();
+        let frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("local-no-project-work")
+            .is_none());
+        let hub_toggle = frame
+            .ui_tree
+            .find_by_test_id("hub-no-project-work")
+            .expect("this-machine hub toggle");
+        assert!(!hub_toggle.disabled);
         assert_eq!(hub_toggle.checked, Some(true));
     }
 }

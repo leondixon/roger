@@ -385,6 +385,12 @@ fn worker_settings_list_missing_tools_and_install_them_in_the_terminal_section()
     let mut app = app(held(), worker());
     app.state_mut()
         .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+    app.state_mut()
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("mini".into());
     app.take_effects();
     run(
         &mut app,
