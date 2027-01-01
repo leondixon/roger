@@ -486,6 +486,48 @@ fn plan_step_tab(
         .child(underline)
 }
 
+fn overview_button(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
+    let tokens = ctx.tokens;
+    let decision_id = card.decision_id.as_deref()?;
+    let view = ctx.state.features.cards.plan_view.as_ref()?;
+    if view.outline.overview.is_empty() {
+        return None;
+    }
+    let open = ctx.state.plan_reading(decision_id).overview_open;
+    let hovered = ctx.is_hovered("plan-overview");
+    let fg = if open || hovered {
+        tokens.text_strong
+    } else {
+        tokens.text_muted
+    };
+    Some(
+        Element::row(Role::Button)
+            .with_test_id("plan-overview")
+            .with_label("Overview")
+            .with_selected(open)
+            .with_tooltip("Show or hide the plan overview")
+            .with_action(CardsAction::TogglePlanOverview(decision_id.to_string()).into())
+            .with_focusable(true)
+            .with_focused(ctx.is_focused("plan-overview"))
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .align(Align::Center)
+                    .gap(4.0)
+                    .px(6.0)
+                    .py(3.0)
+                    .shrink(0.0),
+            )
+            .with_radius(6.0)
+            .with_background(if open || hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(label("Overview", 11.0, FontWeight::Medium, fg)),
+    )
+}
+
 fn document_actions(ctx: &RenderCtx<'_>, card: &DeckCard) -> Vec<Element> {
     let tokens = ctx.tokens;
     let full_screen = Element::row(Role::Button)
@@ -532,6 +574,7 @@ fn document_actions(ctx: &RenderCtx<'_>, card: &DeckCard) -> Vec<Element> {
         ));
     plan_side_chat_button(ctx, card)
         .into_iter()
+        .chain(overview_button(ctx, card))
         .chain(plan_edit_button(ctx, card))
         .chain([full_screen])
         .collect()
