@@ -1,7 +1,7 @@
 use roger_runtime::{build_slots, locate};
 use roger_runtime::process_tree::{self, ProcessSnapshot};
 use crate::git_sync;
-use crate::protocol::{WorkerExecReq, WorkerExecState, WorkerExecStatus};
+use crate::protocol::{WorkerExecLane, WorkerExecReq, WorkerExecState, WorkerExecStatus};
 use crate::server::WorkerServerState;
 use roger_workspace::git_diff::{run_git_with_timeout, slugify_worktree_segment};
 use axum::{
@@ -335,27 +335,47 @@ async fn execute(
     req: WorkerExecReq,
     mut cancelled: watch::Receiver<bool>,
 ) {
-    let slug = slugify_worktree_segment(&req.repo_slug, "repo", 40);
-    let turn = state.execs.repo_turn(&slug);
-    let one_exec = tokio::select! {
-        biased;
-        // why: a dropped sender means the exec was deleted while it was being set up.
-        _ = cancelled.wait_for(|c| *c) => None,
-        guard = turn.lock() => Some(guard),
-    };
-    let status = match one_exec {
-        Some(_one_exec) => {
-            let target_dir = state.execs.root.join("targets").join(&slug);
-            match run.check_out(&state, &req.head_sha).await {
-                Ok(()) => run_script(&target_dir, &run, &req, cancelled).await,
-                Err(e) => Some(WorkerExecStatus {
-                    state: WorkerExecState::Finished,
-                    output: format!("Failed to check out {}: {e}", req.head_sha),
-                    ..Default::default()
-                }),
+    let status = match req.lane {
+        WorkerExecLane::Metadata => {
+            let is_cancelled = *cancelled.borrow() || cancelled.has_changed().is_err();
+            if is_cancelled {
+                None
+            } else {
+                let target_dir = run.scratch().join("target");
+                match run.check_out(&state, &req.head_sha).await {
+                    Ok(()) => run_script(&target_dir, &run, &req, cancelled).await,
+                    Err(e) => Some(WorkerExecStatus {
+                        state: WorkerExecState::Finished,
+                        output: format!("Failed to check out {}: {e}", req.head_sha),
+                        ..Default::default()
+                    }),
+                }
             }
         }
-        None => None,
+        WorkerExecLane::Heavy => {
+            let slug = slugify_worktree_segment(&req.repo_slug, "repo", 40);
+            let turn = state.execs.repo_turn(&slug);
+            let one_exec = tokio::select! {
+                biased;
+                // why: a dropped sender means the exec was deleted while it was being set up.
+                _ = cancelled.wait_for(|c| *c) => None,
+                guard = turn.lock() => Some(guard),
+            };
+            match one_exec {
+                Some(_one_exec) => {
+                    let target_dir = state.execs.root.join("targets").join(&slug);
+                    match run.check_out(&state, &req.head_sha).await {
+                        Ok(()) => run_script(&target_dir, &run, &req, cancelled).await,
+                        Err(e) => Some(WorkerExecStatus {
+                            state: WorkerExecState::Finished,
+                            output: format!("Failed to check out {}: {e}", req.head_sha),
+                            ..Default::default()
+                        }),
+                    }
+                }
+                None => None,
+            }
+        }
     };
     run.remove(&state).await;
     if let Some(status) = status {
@@ -533,4 +553,191 @@ async fn collect_files(scratch: &Path, names: &[String]) -> BTreeMap<String, Str
         }
     }
     files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::WorkerSetRepoPathReq;
+    use crate::server::spawn_worker_with_state_for_test;
+
+    const TOKEN: &str = "rgw_exec_lane_test";
+
+    fn temp_root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn checkout_with_commit(root: &Path) -> (PathBuf, String) {
+        let checkout = root.join("repo");
+        std::fs::create_dir_all(&checkout).unwrap();
+        git(&checkout, &["init", "-b", "main"]);
+        git(&checkout, &["config", "user.email", "test@example.com"]);
+        git(&checkout, &["config", "user.name", "Test"]);
+        std::fs::write(checkout.join("README.md"), "hello\n").unwrap();
+        git(&checkout, &["add", "README.md"]);
+        git(&checkout, &["commit", "-m", "initial"]);
+        let sha = git(&checkout, &["rev-parse", "HEAD"]);
+        (checkout, sha)
+    }
+
+    #[tokio::test]
+    async fn metadata_lane_bypasses_repo_turn_while_heavy_holds_it() {
+        let root = temp_root("worker-exec-lane");
+        let (checkout, sha) = checkout_with_commit(&root);
+        let (addr, _state, handle) =
+            spawn_worker_with_state_for_test(root.join("data"), TOKEN.to_string(), true)
+                .await
+                .unwrap();
+        let client = reqwest::Client::new();
+        let url = |path: &str| format!("http://{addr}/worker{path}");
+
+        let linked = client
+            .put(url("/repos/proj1/path"))
+            .bearer_auth(TOKEN)
+            .json(&WorkerSetRepoPathReq {
+                path: checkout.to_string_lossy().to_string(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(linked.status().is_success());
+
+        let started_marker = root.join("heavy.started");
+        let release_marker = root.join("heavy.release");
+
+        let heavy_req = WorkerExecReq {
+            exec_id: "exec_heavy".to_string(),
+            project_id: "proj1".to_string(),
+            repo_slug: "demo".to_string(),
+            head_sha: sha.clone(),
+            script: format!(
+                ": > '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; echo \"$CARGO_TARGET_DIR\"",
+                started_marker.display(),
+                release_marker.display(),
+            ),
+            timeout_secs: 30,
+            lane: WorkerExecLane::Heavy,
+            ..Default::default()
+        };
+        let heavy_resp = client
+            .post(url("/exec"))
+            .bearer_auth(TOKEN)
+            .json(&heavy_req)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(heavy_resp.status(), reqwest::StatusCode::ACCEPTED);
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !started_marker.exists() {
+            assert!(Instant::now() < deadline, "heavy exec never started");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let meta_req = WorkerExecReq {
+            exec_id: "exec_meta".to_string(),
+            project_id: "proj1".to_string(),
+            repo_slug: "demo".to_string(),
+            head_sha: sha,
+            script: r#"echo "meta-ok"; echo "$CARGO_TARGET_DIR""#.to_string(),
+            timeout_secs: 30,
+            lane: WorkerExecLane::Metadata,
+            ..Default::default()
+        };
+        let meta_resp = client
+            .post(url("/exec"))
+            .bearer_auth(TOKEN)
+            .json(&meta_req)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(meta_resp.status(), reqwest::StatusCode::ACCEPTED);
+
+        let meta_deadline = Instant::now() + Duration::from_secs(10);
+        let meta_status = loop {
+            let status: WorkerExecStatus = client
+                .get(url("/exec/exec_meta"))
+                .bearer_auth(TOKEN)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if status.state != WorkerExecState::Running {
+                break status;
+            }
+            assert!(
+                Instant::now() < meta_deadline,
+                "metadata exec was blocked by heavy exec"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        assert_eq!(meta_status.state, WorkerExecState::Finished);
+        assert_eq!(meta_status.exit_code, Some(0), "{}", meta_status.output);
+        assert!(meta_status.stdout.contains("meta-ok"), "{}", meta_status.stdout);
+        assert!(
+            !meta_status.stdout.contains("exec/targets/demo"),
+            "metadata lane must not use shared CARGO_TARGET_DIR: {}",
+            meta_status.stdout
+        );
+
+        let heavy_still_running: WorkerExecStatus = client
+            .get(url("/exec/exec_heavy"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(heavy_still_running.state, WorkerExecState::Running);
+
+        std::fs::write(&release_marker, "").unwrap();
+        let heavy_deadline = Instant::now() + Duration::from_secs(15);
+        let heavy_status = loop {
+            let status: WorkerExecStatus = client
+                .get(url("/exec/exec_heavy"))
+                .bearer_auth(TOKEN)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if status.state != WorkerExecState::Running {
+                break status;
+            }
+            assert!(Instant::now() < heavy_deadline, "heavy exec never finished");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        assert_eq!(heavy_status.state, WorkerExecState::Finished);
+        assert_eq!(heavy_status.exit_code, Some(0), "{}", heavy_status.output);
+        assert!(
+            heavy_status.stdout.contains("exec/targets/demo"),
+            "{}",
+            heavy_status.stdout
+        );
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

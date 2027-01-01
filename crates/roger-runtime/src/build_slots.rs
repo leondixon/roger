@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -17,12 +17,17 @@ const SHIM_DIR_SUFFIX: &str = "build-slots/bin";
 const HELD_ENV: &str = "ROGER_BUILD_SLOT";
 const HOPS_ENV: &str = "ROGER_BUILD_SHIM_HOPS";
 const JOBS_ENV: &str = "CARGO_BUILD_JOBS";
+const PRIORITY_WAITERS_DIR: &str = "priority-waiters";
 const TOOLS: [&str; 4] = ["cargo", "bun", "npm", "pnpm"];
 const POLL: Duration = Duration::from_millis(300);
+
+pub const PRIORITY_ENV: &str = "ROGER_BUILD_SLOT_PRIORITY";
+pub const PRIORITY_HIGH: &str = "high";
 
 static SHIM_DIR: OnceLock<PathBuf> = OnceLock::new();
 static CHILD: AtomicI32 = AtomicI32::new(0);
 static PENDING_SIGNAL: AtomicI32 = AtomicI32::new(0);
+static PRIORITY_WAITER_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn run_if_requested() -> Option<i32> {
     let mut args = env::args_os().skip(1);
@@ -125,6 +130,10 @@ pub fn path_without_shims(base: &std::ffi::OsStr) -> OsString {
 
 pub fn forget_inherited_slot(command: &mut tokio::process::Command) {
     command.env_remove(HELD_ENV).env_remove(HOPS_ENV);
+}
+
+pub fn set_high_priority(cmd: &mut tokio::process::Command) {
+    cmd.env(PRIORITY_ENV, PRIORITY_HIGH);
 }
 
 fn slot_limit(settings: &AppSettings) -> u32 {
@@ -432,15 +441,81 @@ fn is_heavy_script(name: &str) -> bool {
         })
 }
 
+fn is_high_priority() -> bool {
+    env::var(PRIORITY_ENV).ok().as_deref() == Some(PRIORITY_HIGH)
+}
+
+fn pid_is_alive(pid: libc::pid_t) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: libc::kill with signal 0 only checks process existence.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+struct PriorityWaiterGuard {
+    path: PathBuf,
+}
+
+impl PriorityWaiterGuard {
+    fn register(slots_dir: &Path) -> Option<Self> {
+        let dir = slots_dir.join(PRIORITY_WAITERS_DIR);
+        fs::create_dir_all(&dir).ok()?;
+        let counter = PRIORITY_WAITER_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{}-{counter}", std::process::id()));
+        fs::write(&path, "").ok()?;
+        Some(Self { path })
+    }
+}
+
+impl Drop for PriorityWaiterGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn has_live_priority_waiters(slots_dir: &Path) -> bool {
+    let dir = slots_dir.join(PRIORITY_WAITERS_DIR);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return false;
+    };
+    let mut live = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|s| s.split('-').next())
+            .and_then(|s| s.parse::<libc::pid_t>().ok())
+        else {
+            let _ = fs::remove_file(entry.path());
+            continue;
+        };
+        if pid_is_alive(pid) {
+            live = true;
+        } else {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    live
+}
+
 fn acquire(slots_dir: &Path) -> Result<Option<(File, u32)>, String> {
+    let high_priority = is_high_priority();
     let mut waiting_since = None;
+    let mut _priority_waiter = None;
     let acquired = loop {
         let limit = read_limit(slots_dir)?;
         if limit == 0 {
             break None;
         }
-        if let Some(slot) = try_acquire(slots_dir, limit)? {
+        if let Some(slot) = try_acquire(slots_dir, limit, high_priority)? {
             break Some((slot, limit));
+        }
+        if high_priority && _priority_waiter.is_none() {
+            _priority_waiter = PriorityWaiterGuard::register(slots_dir);
         }
         if waiting_since.is_none() {
             eprintln!(
@@ -450,6 +525,7 @@ fn acquire(slots_dir: &Path) -> Result<Option<(File, u32)>, String> {
         }
         std::thread::sleep(POLL);
     };
+    drop(_priority_waiter);
     if let Some(since) = waiting_since {
         eprintln!(
             "[roger] Starting after waiting {}s for a build slot",
@@ -459,7 +535,10 @@ fn acquire(slots_dir: &Path) -> Result<Option<(File, u32)>, String> {
     Ok(acquired)
 }
 
-fn try_acquire(slots_dir: &Path, limit: u32) -> Result<Option<File>, String> {
+fn try_acquire(slots_dir: &Path, limit: u32, high_priority: bool) -> Result<Option<File>, String> {
+    if !high_priority && has_live_priority_waiters(slots_dir) {
+        return Ok(None);
+    }
     for index in 0..limit {
         let path = slots_dir.join(format!("slot-{index}"));
         let file = OpenOptions::new()
@@ -1051,5 +1130,49 @@ shift 3
         assert_eq!(read_current_limit(&dir), Some(3));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dead_priority_waiter_marker_is_pruned_and_does_not_block_normal_callers() {
+        let slots_dir =
+            env::temp_dir().join(format!("roger-slot-dead-waiter-{}", uuid::Uuid::new_v4()));
+        let waiters_dir = slots_dir.join(PRIORITY_WAITERS_DIR);
+        fs::create_dir_all(&waiters_dir).unwrap();
+
+        let mut child = Command::new("/bin/sh").args(["-c", "true"]).spawn().unwrap();
+        let dead_pid = child.id();
+        let _ = child.wait().unwrap();
+
+        let stale = waiters_dir.join(format!("{dead_pid}-0"));
+        fs::write(&stale, "").unwrap();
+        assert!(stale.exists());
+
+        let slot = try_acquire(&slots_dir, 1, false).unwrap();
+        assert!(slot.is_some());
+        assert!(!stale.exists());
+
+        drop(slot);
+        let _ = fs::remove_dir_all(&slots_dir);
+    }
+
+    #[test]
+    fn live_priority_waiter_blocks_normal_caller_while_high_priority_succeeds() {
+        let slots_dir =
+            env::temp_dir().join(format!("roger-slot-live-waiter-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&slots_dir).unwrap();
+
+        let guard = PriorityWaiterGuard::register(&slots_dir).unwrap();
+        assert!(guard.path.exists());
+
+        assert!(try_acquire(&slots_dir, 1, false).unwrap().is_none());
+
+        let high_slot = try_acquire(&slots_dir, 1, true).unwrap();
+        assert!(high_slot.is_some());
+        drop(high_slot);
+
+        drop(guard);
+        assert!(try_acquire(&slots_dir, 1, false).unwrap().is_some());
+
+        let _ = fs::remove_dir_all(&slots_dir);
     }
 }
