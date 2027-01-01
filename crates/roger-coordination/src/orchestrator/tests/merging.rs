@@ -1,4 +1,6 @@
 use super::fixtures::{git_sync, init_temp_git_repo, post_json, spawn_test_server};
+use super::super::lifecycle_fixture::{commit_file, fixture};
+use super::super::merging::maybe_run_queued_merge;
 use super::super::store::{self, CreateOrchDecisionParams, CreateOrchTaskParams};
 use super::super::types::*;
 use crate::state::AppState;
@@ -7,6 +9,7 @@ use crate::runtime::agent_registry::AgentRegistry;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::time::Duration;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
@@ -1432,4 +1435,70 @@ async fn a_merge_keeps_a_worktree_in_use_says_why_and_the_sweep_finishes_the_job
         None
     );
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn a_message_sent_before_a_merge_is_recorded_is_refused() {
+    for queued in [false, true] {
+        let f = fixture().await;
+        let (thread, worktree) = f.thread("landing", None).await;
+        let id = thread.id.as_str();
+        commit_file(&worktree, "landed.txt", "work\n");
+        f.patch(
+            id,
+            store::UpdateOrchTaskParams {
+                status: Some(if queued {
+                    OrchTaskStatus::Shipping
+                } else {
+                    OrchTaskStatus::ReadyToShip
+                }),
+                merge_queued: Some(queued),
+                ..Default::default()
+            },
+        );
+
+        let recording_held_up = f.state.acp_manager.lock_sessions().await;
+        let merging = async {
+            if queued {
+                maybe_run_queued_merge(f.state.clone(), id.to_string()).await;
+            } else {
+                let (status, body) = f.merge(id, None).await;
+                assert_eq!(status, 200, "{body}");
+            }
+        };
+        let messaging = async {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while !f.repo.join("landed.txt").exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the merge should land");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(f.get(id).status, OrchTaskStatus::Shipping);
+            let (status, body) = f
+                .post(
+                    &format!("/api/orchestrator/tasks/{id}/send"),
+                    Some(json!({ "content": "one more thing" })),
+                )
+                .await;
+            assert_eq!(status, 409, "queued {queued}: {body}");
+            assert!(!f.state.orchestrator.is_task_active(id).await);
+            drop(recording_held_up);
+        };
+        tokio::join!(merging, messaging);
+
+        let merged = f
+            .wait_for(id, "the merge to be recorded", |t| t.status == OrchTaskStatus::Completed)
+            .await;
+        assert!(merged.merged_at.is_some());
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while worktree.exists() || f.state.orchestrator.is_merge_active(id).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the worktree should be removed and the claim released");
+        assert!(store::list_task_messages(&f.state.db, id).unwrap().is_empty());
+    }
 }
