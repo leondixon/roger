@@ -67,7 +67,12 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
             })
         }),
         DeckCardKind::Reply => card.id.strip_prefix("reply:").map(reply_field),
-        DeckCardKind::Thread => Some(composer_field(&card.task_id)),
+        DeckCardKind::Thread
+        | DeckCardKind::Failed
+        | DeckCardKind::Permission
+        | DeckCardKind::Approval => state
+            .task_by_id(&card.task_id)
+            .map(|task| composer_field(&task.id)),
         DeckCardKind::Results => decision.map(note_field),
         DeckCardKind::Review | DeckCardKind::Audit => Some(review_field(&card.task_id)),
         DeckCardKind::Plan => {
@@ -109,9 +114,6 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
         | DeckCardKind::MachineRun
         | DeckCardKind::Terminal
         | DeckCardKind::VaultSecret
-        | DeckCardKind::Permission
-        | DeckCardKind::Approval
-        | DeckCardKind::Failed
         | DeckCardKind::Blocked => None,
     }
 }
