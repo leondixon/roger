@@ -1678,3 +1678,260 @@ async fn task_complete_refuses_open_questions_and_unapproved_planning_passes() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn silent_compaction_times_out_marks_call_failed_kills_child_and_allows_followup() {
+    within_deadline(async {
+        let f = fixture().await;
+        f.state
+            .acp_manager
+            .set_silence_limits(crate::runtime::acp_manager::TurnSilenceLimits {
+                compaction: Duration::from_millis(150),
+                model_wait: Duration::from_millis(400),
+            });
+        let (task, wt) = f.thread("Silent compaction stall", None).await;
+        let pid_file = f.tmp.join("compaction-child.pid");
+        let once_file = f.tmp.join("compaction-once");
+
+        super::runner::spawn_task_turn(
+            f.state.clone(),
+            task.id.clone(),
+            format!(
+                "pidfile={} once={} silent_compaction",
+                pid_file.display(),
+                once_file.display()
+            ),
+        )
+        .await
+        .unwrap();
+
+        let failed = f
+            .wait_for(&task.id, "compaction timeout", |t| {
+                t.status == OrchTaskStatus::Failed
+            })
+            .await;
+        let err = failed.error.as_deref().unwrap_or("");
+        assert!(
+            err.contains("stopped responding while compacting the conversation"),
+            "unexpected timeout error: {err}"
+        );
+        assert!(!err.to_ascii_lowercase().contains("cancel"), "{err}");
+
+        let messages = store::list_task_messages(&f.state.db, &task.id).unwrap();
+        let compact_call = messages
+            .iter()
+            .flat_map(|m| m.tool_calls.iter())
+            .find(|tc| tc.title == "Compact conversation")
+            .expect("compaction tool call should be persisted");
+        assert_eq!(compact_call.status, "failed");
+
+        let pid_str = std::fs::read_to_string(&pid_file).expect("mock should have written pidfile");
+        let pid = pid_str.trim();
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(!alive, "timed-out child process {pid} should be gone");
+
+        let persisted = f
+            .state
+            .db
+            .get_acp_session(&task.id, "mock", &wt.to_string_lossy())
+            .unwrap();
+        assert!(
+            persisted.is_some(),
+            "persisted ACP session should remain so follow-up resumes"
+        );
+
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/send", task.id),
+                Some(json!({ "content": "continue after stall" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+
+        let recovered = f
+            .wait_for(&task.id, "follow-up turn completion", |t| {
+                t.status != OrchTaskStatus::Running && t.status != OrchTaskStatus::Failed
+            })
+            .await;
+        assert!(recovered.error.is_none(), "{:?}", recovered.error);
+        let after_messages = store::list_task_messages(&f.state.db, &task.id).unwrap();
+        assert!(
+            after_messages
+                .iter()
+                .rev()
+                .any(|m| m.role == "assistant" && !m.content.trim().is_empty()),
+            "follow-up turn should persist an assistant reply"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn silent_model_wait_times_out_with_model_message() {
+    within_deadline(async {
+        let f = fixture().await;
+        f.state
+            .acp_manager
+            .set_silence_limits(crate::runtime::acp_manager::TurnSilenceLimits {
+                compaction: Duration::from_millis(120),
+                model_wait: Duration::from_millis(200),
+            });
+        let (task, _) = f.thread("Silent model wait", None).await;
+
+        super::runner::spawn_task_turn(
+            f.state.clone(),
+            task.id.clone(),
+            "silent_model".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let failed = f
+            .wait_for(&task.id, "model silence timeout", |t| {
+                t.status == OrchTaskStatus::Failed
+            })
+            .await;
+        let err = failed.error.as_deref().unwrap_or("");
+        assert!(
+            err.contains("stopped responding (no output for"),
+            "unexpected timeout error: {err}"
+        );
+        assert!(!err.contains("compacting"), "{err}");
+        assert!(!err.to_ascii_lowercase().contains("cancel"), "{err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn silent_ordinary_tool_and_open_compaction_before_tool_survive_past_limits() {
+    within_deadline(async {
+        let f = fixture().await;
+        f.state
+            .acp_manager
+            .set_silence_limits(crate::runtime::acp_manager::TurnSilenceLimits {
+                compaction: Duration::from_millis(100),
+                model_wait: Duration::from_millis(150),
+            });
+
+        let (plain_tool, _) = f.thread("Slow tool call", None).await;
+        super::runner::spawn_task_turn(
+            f.state.clone(),
+            plain_tool.id.clone(),
+            "slow_tool=300".to_string(),
+        )
+        .await
+        .unwrap();
+        let plain_done = f
+            .wait_for(&plain_tool.id, "slow tool turn", |t| {
+                t.status != OrchTaskStatus::Running
+            })
+            .await;
+        assert_ne!(
+            plain_done.status,
+            OrchTaskStatus::Failed,
+            "ordinary tool call should not time out: {:?}",
+            plain_done.error
+        );
+        let plain_msgs = store::list_task_messages(&f.state.db, &plain_tool.id).unwrap();
+        assert!(
+            plain_msgs
+                .iter()
+                .any(|m| m.content.contains("Slow tool finished")),
+            "{plain_msgs:?}"
+        );
+
+        let (open_compact, _) = f.thread("Open compaction then slow tool", None).await;
+        super::runner::spawn_task_turn(
+            f.state.clone(),
+            open_compact.id.clone(),
+            "open_compaction_then_slow_tool=300".to_string(),
+        )
+        .await
+        .unwrap();
+        let compact_done = f
+            .wait_for(&open_compact.id, "open compaction then slow tool turn", |t| {
+                t.status != OrchTaskStatus::Running
+            })
+            .await;
+        assert_ne!(
+            compact_done.status,
+            OrchTaskStatus::Failed,
+            "later tool call should clear open compaction limit: {:?}",
+            compact_done.error
+        );
+        let compact_msgs = store::list_task_messages(&f.state.db, &open_compact.id).unwrap();
+        assert!(
+            compact_msgs
+                .iter()
+                .any(|m| m.content.contains("Recovered after open compaction")),
+            "{compact_msgs:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn saved_in_progress_tool_call_is_not_shown_as_running_without_live_transcript() {
+    within_deadline(async {
+        let f = fixture().await;
+        let (task, _) = f.thread("Stale tool call after restart", None).await;
+        f.set_status(&task.id, OrchTaskStatus::Running);
+        store::add_task_message(
+            &f.state.db,
+            &task.id,
+            "assistant",
+            "",
+            Vec::new(),
+            vec![
+                crate::models::ToolCallRecord {
+                    id: "tc-stale-1".into(),
+                    title: "Compact conversation".into(),
+                    kind: "other".into(),
+                    status: "in_progress".into(),
+                    input: None,
+                    output: None,
+                    diff: None,
+                },
+                crate::models::ToolCallRecord {
+                    id: "tc-done-2".into(),
+                    title: "Read file".into(),
+                    kind: "read".into(),
+                    status: "completed".into(),
+                    input: None,
+                    output: None,
+                    diff: None,
+                },
+            ],
+        )
+        .unwrap();
+
+        let overview: Value = f
+            .client
+            .get(format!("{}/api/orchestrator", f.base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let calls = overview["live_task_activity"][&task.id]["tool_calls"]
+            .as_array()
+            .expect("live_task_activity should include saved tool calls");
+        let stale = calls
+            .iter()
+            .find(|c| c["id"] == "tc-stale-1")
+            .expect("stale call present");
+        let done = calls
+            .iter()
+            .find(|c| c["id"] == "tc-done-2")
+            .expect("completed call present");
+        assert_eq!(stale["status"], "cancelled");
+        assert_eq!(done["status"], "completed");
+    })
+    .await;
+}

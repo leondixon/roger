@@ -534,6 +534,162 @@ fn main() {
                     }
                 }
 
+                if let Some(pid_path) = prompt_text
+                    .split_once("pidfile=")
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                {
+                    let _ = std::fs::write(pid_path, std::process::id().to_string());
+                }
+
+                let skip_once = prompt_text
+                    .split_once("once=")
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    .is_some_and(|marker| {
+                        let path = std::path::Path::new(marker);
+                        if path.exists() {
+                            true
+                        } else {
+                            let _ = std::fs::write(path, "1");
+                            false
+                        }
+                    });
+
+                if !skip_once && lower.contains("silent_compaction") {
+                    server_req_counter += 1;
+                    let tc_id = format!("tc-compact-{server_req_counter}");
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": tc_id,
+                            "title": "Compact conversation",
+                            "kind": "other",
+                            "status": "in_progress",
+                            "_meta": { "claudeCode": { "toolName": "compact" } }
+                        }),
+                    );
+                    thread::sleep(Duration::from_secs(30));
+                    continue;
+                }
+
+                if lower.contains("silent_model") {
+                    thread::sleep(Duration::from_secs(30));
+                    continue;
+                }
+
+                if let Some(ms) = prompt_text
+                    .split_once("open_compaction_then_slow_tool=")
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    server_req_counter += 1;
+                    let compact_id = format!("tc-compact-{server_req_counter}");
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": compact_id,
+                            "title": "Compact conversation",
+                            "kind": "other",
+                            "status": "in_progress",
+                            "_meta": { "claudeCode": { "toolName": "compact" } }
+                        }),
+                    );
+                    server_req_counter += 1;
+                    let tool_id = format!("tc-slow-{server_req_counter}");
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": tool_id,
+                            "title": "Run build",
+                            "kind": "execute",
+                            "status": "in_progress"
+                        }),
+                    );
+                    thread::sleep(Duration::from_millis(ms));
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": tool_id,
+                            "status": "completed"
+                        }),
+                    );
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "Recovered after open compaction" }
+                        }),
+                    );
+                    if let Some(req_id) = id {
+                        send_json(
+                            &mut out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "result": { "stopReason": "end_turn" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+
+                if let Some(ms) = prompt_text
+                    .split_once("slow_tool=")
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    server_req_counter += 1;
+                    let tool_id = format!("tc-slow-{server_req_counter}");
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": tool_id,
+                            "title": "Run tests",
+                            "kind": "execute",
+                            "status": "in_progress"
+                        }),
+                    );
+                    thread::sleep(Duration::from_millis(ms));
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": tool_id,
+                            "status": "completed"
+                        }),
+                    );
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "Slow tool finished" }
+                        }),
+                    );
+                    if let Some(req_id) = id {
+                        send_json(
+                            &mut out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "result": { "stopReason": "end_turn" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+
                 // `holdturn=<path>` keeps the turn open until the file exists, then ends it normally.
                 if let Some(release) = prompt_text
                     .split_once("holdturn=")

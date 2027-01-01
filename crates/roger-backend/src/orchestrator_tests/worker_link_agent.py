@@ -82,7 +82,13 @@ def turn(mid, sid):
                              "rawOutput": {"text": "x" * step["size"]}})
             write(f"{n}.out", True)
         elif step["do"] == "call":
-            write(f"{n}.out", call(step, n))
+            tc_id = f"tc-call-{n}"
+            update(sid, {"sessionUpdate": "tool_call", "toolCallId": tc_id,
+                         "title": step["tool"], "kind": "other", "status": "in_progress"})
+            result = call(step, n)
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tc_id,
+                         "status": "completed"})
+            write(f"{n}.out", result)
         elif step["do"] == "end":
             write(f"{n}.out", True)
             return send({"id": mid, "result": {"stopReason": "end_turn"}})
