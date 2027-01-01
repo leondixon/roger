@@ -15,6 +15,7 @@ use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
@@ -69,6 +70,9 @@ impl Link {
                         _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
                         _ = state.wait_for(|up| !up) => {}
                     }
+                    // why: an agent started just then can inherit a socket, so dropping it cuts nothing.
+                    let _ = near.shutdown().await;
+                    let _ = far.shutdown().await;
                 });
             }
         });
@@ -197,20 +201,23 @@ impl Rig {
             worker,
             worker_task,
             external,
-            node_id: node.id,
+            node_id: node.id.clone(),
         };
-        rig.until_online().await;
+        rig.until_online(Some(&node.created_at)).await;
         rig
     }
 
-    async fn until_online(&self) {
+    /// why: pairing already marks the worker online, before the connection is open.
+    async fn until_online(&self, seen_before: Option<&str>) {
         let (state, id) = (self.hub.state.app.clone(), self.node_id.clone());
         self.hub
             .run(async move { state.workers.ensure_connection(state.clone(), id).await })
             .await;
         until("the worker to be online", || {
             let node = self.hub.state.db.get_worker_node(&self.node_id).unwrap().unwrap();
-            node.status == WorkerNodeStatus::Online && !node.capabilities.agents.is_empty()
+            node.status == WorkerNodeStatus::Online
+                && !node.capabilities.agents.is_empty()
+                && node.last_seen_at.as_deref() != seen_before
         })
         .await;
     }
@@ -226,12 +233,13 @@ impl Rig {
 
     async fn restart_hub(&mut self) {
         self.hub.crash();
+        let node = self.hub.state.db.get_worker_node(&self.node_id).unwrap().unwrap();
         self.hub = Hub::open(&self.base.join("hub"), &self.external);
         let state = self.hub.state.app.clone();
         self.hub
             .run(async move { claim_interrupted_threads(&state, &[], &[]).await })
             .await;
-        self.until_online().await;
+        self.until_online(node.last_seen_at.as_deref()).await;
     }
 
     async fn start(&self, project_id: Option<String>) -> String {
