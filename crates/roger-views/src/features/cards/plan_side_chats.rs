@@ -5,7 +5,7 @@ use super::shell::{side_chat_tab_bar, SideChatTab};
 use super::plan_replies::{edit_blocks, markdown, runnable_markdown};
 use crate::features::chats::{
     brand_logo, side_chat_effort_controls, side_chat_model_popover, thread_proposal_list,
-    transcript, Entry, Kind, Transcript, TRANSCRIPT_SIDE,
+    transcript, typing_indicator, Entry, Kind, Transcript, TRANSCRIPT_SIDE,
 };
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::icon_button;
@@ -838,11 +838,18 @@ fn edits(ctx: &RenderCtx<'_>, mut body: Element, chat: &OrchPlanSideChat) -> Ele
     body
 }
 
-fn after_messages(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
+fn has_after_messages(chat: &OrchPlanSideChat, has_live: bool) -> bool {
+    (chat.working && !has_live)
+        || (chat.error.is_some() && !chat.working)
+        || !chat.edits.is_empty()
+        || chat.conflict_note.is_some()
+}
+
+fn after_messages(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, show_working: bool) -> Element {
     let tokens = ctx.tokens;
     let mut column = Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().gap(12.0).shrink(0.0));
-    if chat.working {
+    if chat.working && show_working {
         let progress = ctx.state.plan_side_chat_progress(&chat.id);
         let preview = progress.map_or("", |p| p.preview.as_str());
         if !preview.is_empty() {
@@ -855,24 +862,8 @@ fn after_messages(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         }
         let activity = progress
             .and_then(|p| p.activity.as_deref())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(if preview.is_empty() {
-                "Thinking…"
-            } else {
-                "Writing…"
-            });
-        column = column.child(
-            Element::row(Role::Status)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .gap(6.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .child(Element::icon(IconKind::Loader2, tokens.accent_text, 12.0))
-                .child(paragraph(activity, 12.0, tokens.text_muted, 1.4)),
-        );
+            .filter(|s| !s.trim().is_empty());
+        column = column.child(typing_indicator(ctx, "plan-side-working", activity));
     }
     if let Some(error) = chat.error.as_deref().filter(|_| !chat.working) {
         let retry = PlanCommand::RetrySideChat {
@@ -930,22 +921,9 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         .collect();
     let count = entries.len();
     let below = |at: usize| {
-        let proposals = chat
-            .messages
+        chat.messages
             .get(at)
-            .and_then(|message| thread_proposal_list(ctx, &message.thread_proposals));
-        let trailing = (at + 1 == count).then(|| after_messages(ctx, chat));
-        match (proposals, trailing) {
-            (Some(proposals), Some(trailing)) => Some(
-                Element::column(Role::Region)
-                    .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
-                    .child(proposals)
-                    .child(trailing),
-            ),
-            (Some(proposals), None) => Some(proposals),
-            (None, Some(trailing)) => Some(trailing),
-            (None, None) => None,
-        }
+            .and_then(|message| thread_proposal_list(ctx, &message.thread_proposals))
     };
     let empty = if count == 0 {
         let mut intro = Element::column(Role::Region)
@@ -1035,7 +1013,7 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             }
             intro = intro.child(chips);
         }
-        intro.child(after_messages(ctx, chat))
+        intro
     } else {
         spacer()
     };
@@ -1062,6 +1040,9 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let live_below = || thread_proposal_list(ctx, live_proposals);
+    let live = ctx.state.shown_reply(&target);
+    let show_trailing = has_after_messages(chat, live.is_some());
+    let trailing = || Some(after_messages(ctx, chat, live.is_none()));
     body.child(transcript(
         ctx,
         Transcript {
@@ -1070,12 +1051,13 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             task_id: Some(&chat.task_id),
             chat_id: None,
             entries,
-            live: ctx.state.shown_reply(&target),
+            live,
             error: chats.reply_error(&target),
             retry,
             empty,
             below: Some(&below),
             live_below: (!live_proposals.is_empty()).then_some(&live_below),
+            trailing: show_trailing.then_some(&trailing),
         },
     ))
 }

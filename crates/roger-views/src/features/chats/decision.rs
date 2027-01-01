@@ -515,6 +515,7 @@ fn messages(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
             empty,
             below: Some(&below),
             live_below: (!live_proposals.is_empty()).then_some(&live_below),
+            trailing: None,
         },
     )
 }

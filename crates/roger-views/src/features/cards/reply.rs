@@ -5,6 +5,7 @@ use super::artifacts::artifact_display_icon;
 use super::note::box_composer;
 use super::shell::{
     body, markdown, prose, row, runnable_markdown, CardButton};
+use crate::features::chats::typing_indicator;
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -291,23 +292,19 @@ pub fn build_reply_card(
             section = section.child(asked(ctx, &format!("pending-{}", reply.id), &pending.prompt_text));
         }
         section = match ctx.state.streaming_reply(&reply.id) {
-            Some(live) => section.child(markdown(
+            Some(live) => section
+                .child(markdown(
+                    ctx,
+                    &format!("reply-live-{}", reply.id),
+                    live,
+                    None,
+                ))
+                .child(typing_indicator(ctx, "reply-working", None)),
+            None => section.child(typing_indicator(
                 ctx,
-                &format!("reply-live-{}", reply.id),
-                live,
-                None,
+                "reply-working",
+                Some(&ctx.state.reply_status(&reply.id)),
             )),
-            None => section.child(
-                Element::row(Role::Status)
-                    .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
-                    .child(Element::icon(IconKind::Loader2, tokens.text_muted, 12.0))
-                    .child(label(
-                        ctx.state.reply_status(&reply.id),
-                        12.0,
-                        FontWeight::Regular,
-                        tokens.text_muted,
-                    )),
-            ),
         };
         turns = turns.child(section);
     }

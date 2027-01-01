@@ -3006,3 +3006,58 @@ fn every_kind_of_thread_card_can_change_its_machine_from_the_header() {
         );
     }
 }
+
+#[test]
+fn plan_side_chat_shows_animated_typing_dots_below_user_message_while_working() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Refunds".into(),
+        status: "open".into(),
+        working: true,
+        messages: vec![OrchPlanSideChatMessage {
+            id: "u1".into(),
+            role: "user".into(),
+            content: "Can we simplify the retry policy?".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-pill-side_1" },
+            { "op": "assert_node", "test_id": "plan-side:side_1-msg-u1" },
+            { "op": "assert_node", "test_id": "plan-side-working" },
+            { "op": "assert_node", "test_id": "chat-typing-dots" }
+        ]),
+    );
+    let frame = app.render_frame().unwrap();
+    let user_msg = frame
+        .ui_tree
+        .find_by_test_id("plan-side:side_1-msg-u1")
+        .unwrap();
+    let working = frame.ui_tree.find_by_test_id("plan-side-working").unwrap();
+    assert!(
+        working.bounds.y >= user_msg.bounds.bottom() - 1.0,
+        "typing indicator should appear below user message: working={:?} user={:?}",
+        working.bounds,
+        user_msg.bounds
+    );
+    let pulses = frame
+        .interaction
+        .live
+        .iter()
+        .filter(|live| matches!(live.motion, roger_core::LiveMotion::Pulse(_)))
+        .count();
+    assert!(pulses >= 3, "expected 3 pulsing dots, got {pulses}");
+
+    app.state.features.chats.plan_side_chats[0].working = false;
+    let finished = app.render_frame().unwrap();
+    assert!(finished.ui_tree.find_by_test_id("plan-side-working").is_none());
+    assert!(finished.ui_tree.find_by_test_id("chat-typing-dots").is_none());
+}

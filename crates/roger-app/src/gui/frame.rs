@@ -51,9 +51,18 @@ impl RogerAppHandler {
         })
     }
 
+    fn has_visible_fast_pulse(&self) -> bool {
+        self.last_frame.interaction.live.iter().any(|live| {
+            matches!(
+                live.motion,
+                roger_core::LiveMotion::Pulse(wave) if wave.radians_per_sec >= 5.0
+            )
+        })
+    }
+
     fn spinner_is_animating(&self) -> bool {
         orbit_moves(
-            self.has_visible_spinner(),
+            self.has_visible_spinner() || self.has_visible_fast_pulse(),
             self.input.ui.motion.reduced,
             self.window_focused && !self.window_occluded,
         )
@@ -86,6 +95,15 @@ impl RogerAppHandler {
     }
 
     fn has_live_pulse(&self) -> bool {
+        if self
+            .last_frame
+            .interaction
+            .live
+            .iter()
+            .any(|live| matches!(live.motion, roger_core::LiveMotion::Pulse(_)))
+        {
+            return true;
+        }
         if self.state.inspector_open() {
             return false;
         }
