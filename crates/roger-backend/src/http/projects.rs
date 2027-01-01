@@ -132,6 +132,8 @@ struct CreateProjectBody {
     #[serde(default)]
     auto_push_on_merge: Option<bool>,
     #[serde(default)]
+    auto_merge_base: Option<bool>,
+    #[serde(default)]
     linear_team_keys: Option<Vec<String>>,
     #[serde(default)]
     linear_project_ids: Option<Vec<String>>,
@@ -159,6 +161,7 @@ async fn create_project(
         color: body.color,
         default_use_worktree: body.default_use_worktree,
         auto_push_on_merge: body.auto_push_on_merge,
+        auto_merge_base: body.auto_merge_base,
         linear_team_keys: body.linear_team_keys,
         linear_project_ids: body.linear_project_ids,
         ticket_prefix: body.ticket_prefix,

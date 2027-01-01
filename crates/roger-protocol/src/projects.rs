@@ -39,6 +39,8 @@ pub struct Project {
     pub default_use_worktree: bool,
     #[serde(default = "default_true")]
     pub auto_push_on_merge: bool,
+    #[serde(default = "default_true")]
+    pub auto_merge_base: bool,
     #[serde(default)]
     pub linear_team_keys: Vec<String>,
     #[serde(default)]
@@ -111,6 +113,8 @@ pub struct CreateProjectReq {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_push_on_merge: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_merge_base: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear_team_keys: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear_project_ids: Option<Vec<String>>,
@@ -142,6 +146,8 @@ pub struct UpdateProjectReq {
     pub default_use_worktree: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_push_on_merge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_merge_base: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear_team_keys: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
