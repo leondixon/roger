@@ -35,6 +35,8 @@ pub struct ActiveStreamEntry {
     pub stream_id: String,
     pub cancel_tx: Option<oneshot::Sender<()>>,
     pub snapshot: ActiveStreamSnapshot,
+    /// why: a quit already saved this reply, so its turn must not save it again.
+    pub saved_by_quit: bool,
 }
 
 #[derive(Clone)]

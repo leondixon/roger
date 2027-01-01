@@ -1496,7 +1496,7 @@ fn a_failed_plan_explainer_is_retried_for_that_plan() {
 }
 
 #[test]
-fn a_plan_shows_its_other_artifacts_under_the_document_only() {
+fn a_plan_keeps_its_other_artifacts_while_a_decision_is_open() {
     let mut state = live();
     state.tasks = vec![OrchTask {
         status: OrchTaskStatus::NeedsDecision,
@@ -1552,7 +1552,7 @@ fn a_plan_shows_its_other_artifacts_under_the_document_only() {
     let mut app = harness(state);
     run(
         &mut app,
-        json!([{ "op": "assert_absent", "test_id": "artifact-pill-r1" }]),
+        json!([{ "op": "assert_node", "test_id": "artifact-pill-r1" }]),
     );
 }
 

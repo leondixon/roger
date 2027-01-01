@@ -1319,7 +1319,7 @@ fn switching_to_an_unviewed_review_card_resets_scroll_to_top() {
 }
 
 #[test]
-fn switching_to_an_unviewed_plan_card_resets_scroll_to_top_and_keeps_same_plan_scroll() {
+fn switching_to_an_unviewed_plan_card_resets_scroll_to_top() {
     let long_plan = (1..=60)
         .map(|i| format!("Paragraph {i} describing the plan section in full detail.\n"))
         .collect::<Vec<_>>()
@@ -1414,23 +1414,6 @@ fn switching_to_an_unviewed_plan_card_resets_scroll_to_top_and_keeps_same_plan_s
         .y;
     assert!(scrolled_y > 0.0, "expected first plan document to scroll down");
 
-    run(
-        &mut app,
-        json!([
-            { "op": "click", "test_id": "decision-next-step" },
-            { "op": "click", "test_id": "plan-step-back" }
-        ]),
-    );
-    let back_y = app
-        .render_frame()
-        .unwrap()
-        .interaction
-        .scroll("plan-document")
-        .unwrap()
-        .offset
-        .y;
-    assert_eq!(back_y, scrolled_y);
-
     run(&mut app, json!([{ "op": "click", "test_id": "deck-next" }]));
     let next_frame = app.render_frame().unwrap();
     assert_eq!(app.state().selected_deck_index, 1);
@@ -1481,7 +1464,7 @@ fn each_plan_decision_step_shows_its_own_subsection_context() {
             { "op": "assert_node", "test_id": "plan-anchored-context-body" }
         ]),
     );
-    let step1_tree = app.dump_tree().unwrap();
+    let step1_tree = anchored_context(&mut app);
     assert!(step1_tree.contains("Height is 1.75 m."), "{step1_tree}");
     assert!(!step1_tree.contains("Rig hierarchy joints"), "{step1_tree}");
     assert!(!step1_tree.contains("stride cadence"), "{step1_tree}");
@@ -1495,7 +1478,7 @@ fn each_plan_decision_step_shows_its_own_subsection_context() {
             { "op": "assert_node", "test_id": "plan-anchored-context-body" }
         ]),
     );
-    let step2_tree = app.dump_tree().unwrap();
+    let step2_tree = anchored_context(&mut app);
     assert!(step2_tree.contains("stride cadence"), "{step2_tree}");
     assert!(!step2_tree.contains("Height is 1.75 m."), "{step2_tree}");
     assert!(!step2_tree.contains("Rig hierarchy joints"), "{step2_tree}");
@@ -1536,7 +1519,7 @@ fn each_plan_decision_step_shows_its_own_subsection_context() {
             { "op": "assert_node", "test_id": "plan-anchored-context-body" }
         ]),
     );
-    let step3_tree = app.dump_tree().unwrap();
+    let step3_tree = anchored_context(&mut app);
     assert!(step3_tree.contains("Forage and build triggers"), "{step3_tree}");
     assert!(!step3_tree.contains("Height is 1.75 m."), "{step3_tree}");
     assert!(!step3_tree.contains("stride cadence"), "{step3_tree}");
@@ -1592,7 +1575,7 @@ fn plan_decision_context_resolves_h4_breadcrumbs_and_parent_narrowing() {
             { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Foot roll" }
         ]),
     );
-    let step1_tree = app.dump_tree().unwrap();
+    let step1_tree = anchored_context(&mut app);
     assert!(step1_tree.contains("Ankle pivot locks heel contact"), "{step1_tree}");
     assert!(!step1_tree.contains("Upper arm twist bone"), "{step1_tree}");
 
@@ -1603,7 +1586,7 @@ fn plan_decision_context_resolves_h4_breadcrumbs_and_parent_narrowing() {
             { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Movement speed and gait" }
         ]),
     );
-    let step2_tree = app.dump_tree().unwrap();
+    let step2_tree = anchored_context(&mut app);
     assert!(step2_tree.contains("Stride cycle tunes walk tempo"), "{step2_tree}");
     assert!(!step2_tree.contains("Combat and gather clips"), "{step2_tree}");
 
@@ -1614,7 +1597,7 @@ fn plan_decision_context_resolves_h4_breadcrumbs_and_parent_narrowing() {
             { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Clip triggers" }
         ]),
     );
-    let step3_tree = app.dump_tree().unwrap();
+    let step3_tree = anchored_context(&mut app);
     assert!(step3_tree.contains("Combat and gather clips"), "{step3_tree}");
     assert!(!step3_tree.contains("Stride cycle tunes walk tempo"), "{step3_tree}");
 }
@@ -1911,7 +1894,7 @@ Ship behind a workspace flag.";
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "plan-step-1" },
+            { "op": "click", "test_id": "plan-open-decision-0" },
             { "op": "assert_absent", "test_id": "plan-question-updated-q1" },
             {
                 "op": "assert_node",
@@ -1996,10 +1979,10 @@ Every workspace can join a 7-day opt-in preview.";
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "plan-step-1" },
+            { "op": "click", "test_id": "plan-open-decision-0" },
             { "op": "assert_absent", "test_id": "plan-question-updated-q1" },
             { "op": "assert_absent", "test_id": "plan-question-plan-updated-q1" },
-            { "op": "click", "test_id": "plan-step-2" },
+            { "op": "click", "test_id": "plan-open-decision-1" },
             {
                 "op": "assert_node",
                 "test_id": "plan-question-updated-q2",
@@ -2329,6 +2312,17 @@ Reclaim **~85.0 GB** from `100.87.244.99` via *required* `git worktree prune` in
     );
 }
 
+fn anchored_context(app: &mut TestHarness<impl ViewRenderer>) -> String {
+    let tree = app.dump_tree().unwrap();
+    let depth = |line: &str| line.len() - line.trim_start().len();
+    let mut lines = tree
+        .lines()
+        .skip_while(|line| !line.contains("[id=plan-anchored-context]"));
+    let head = lines.next().expect("the anchored plan section");
+    let inside = lines.take_while(|line| depth(line) > depth(head));
+    std::iter::once(head).chain(inside).collect::<Vec<_>>().join("\n")
+}
+
 fn painted_text(app: &mut TestHarness<impl ViewRenderer>, needle: &str) -> Option<roger_core::Rect> {
     let frame = app.render_frame().unwrap();
     frame.paint_list.commands.iter().find_map(|command| match command {
@@ -2341,58 +2335,69 @@ fn painted_text(app: &mut TestHarness<impl ViewRenderer>, needle: &str) -> Optio
     })
 }
 
-fn scrolled(app: &mut TestHarness<impl ViewRenderer>, id: &str) -> f32 {
-    let frame = app.render_frame().unwrap();
-    frame.interaction.scroll(id).unwrap().offset.y
-}
-
 #[test]
-fn plan_steps_open_at_their_top_and_keep_the_place_they_were_left_at() {
+fn a_plan_decision_opens_inline_and_collapses_to_its_answer_once_picked() {
     let mut state = live();
     three_question_plan(&mut state);
-    let lines = "Round once, at the end of the sale.\n\n".repeat(60);
     state.artifacts = vec![OrchArtifact {
         id: "spec".into(),
         task_id: "otask_3".into(),
         decision_id: Some("odec_3".into()),
         kind: "spec".into(),
-        content: Some(format!(
-            "## Totals\n\n{lines}## Coins\n\n{lines}## Refunds\n\n{lines}"
-        )),
+        content: Some("## Overview\n\nRound till totals once.".into()),
         ..Default::default()
     }];
-    for question in &mut state.decisions[0].questions {
-        question.prompt = "Where should rounding live, and why there?\n\n".repeat(40);
+    let prompts = ["Where should rounding live?", "Keep pennies?", "Round refunds too?"];
+    for (question, prompt) in state.decisions[0].questions.iter_mut().zip(prompts) {
+        question.prompt = prompt.into();
     }
-    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
     let mut app = harness(state);
-    let click = |app: &mut TestHarness<_>, id: &str| {
-        run(app, json!([{ "op": "click", "test_id": id }]));
-    };
 
-    assert_eq!(scrolled(&mut app, "plan-document"), 0.0);
-    click(&mut app, "plan-section-1");
-    app.scroll("plan-document", 0.0, 300.0).unwrap();
-    let plan = scrolled(&mut app, "plan-document");
-    assert!(plan > 0.0);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "plan-open-decision-0", "selected": false },
+            { "op": "assert_absent", "test_id": "option-odec_3-q1_b" },
+            { "op": "assert_absent", "test_id": "plan-step-1" },
+            { "op": "assert_node", "test_id": "plan-step-4", "label_contains": "Approve" }
+        ]),
+    );
+    shots(&mut app, "plan-decisions-unanswered");
 
-    click(&mut app, "decision-next-step");
-    assert_eq!(scrolled(&mut app, "plan-decision-body"), 0.0);
-    app.scroll("plan-decision-body", 0.0, 120.0).unwrap();
-    let first = scrolled(&mut app, "plan-decision-body");
-    assert!(first > 0.0);
-    click(&mut app, "decision-next-step");
-    assert_eq!(scrolled(&mut app, "plan-decision-body"), 0.0);
-    app.scroll("plan-decision-body", 0.0, 60.0).unwrap();
-    let second = scrolled(&mut app, "plan-decision-body");
-    assert_ne!(first, second);
-    click(&mut app, "plan-step-back");
-    assert_eq!(scrolled(&mut app, "plan-decision-body"), first);
-    click(&mut app, "decision-next-step");
-    assert_eq!(scrolled(&mut app, "plan-decision-body"), second);
-    click(&mut app, "plan-step-back");
-    click(&mut app, "plan-step-back");
-    assert_eq!(scrolled(&mut app, "plan-document"), plan);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-open-decision-0" },
+            { "op": "assert_node", "test_id": "plan-open-decision-0", "selected": true },
+            { "op": "assert_node", "test_id": "option-odec_3-q1_b" },
+            { "op": "assert_node", "test_id": "plan-note-dock" }
+        ]),
+    );
+    shots(&mut app, "plan-decisions-expanded");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "option-odec_3-q1_b" },
+            { "op": "assert_absent", "test_id": "option-odec_3-q1_b" },
+            { "op": "assert_node", "test_id": "plan-open-decision-0", "label_contains": "Answer: Change it" }
+        ]),
+    );
+    shots(&mut app, "plan-decisions-answered");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-open-decision-0" },
+            { "op": "click", "test_id": "option-odec_3-q1_a" },
+            { "op": "assert_node", "test_id": "plan-open-decision-0", "label_contains": "Answer: Keep it" },
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "assert_node", "test_id": "plan-open-decision-1", "selected": true },
+            { "op": "click", "test_id": "plan-open-decision-1" },
+            { "op": "assert_node", "test_id": "plan-open-decision-1", "selected": false }
+        ]),
+    );
+    assert_eq!(app.state().plan_step, 0);
 }
 
 fn note_bar_paint(app: &mut TestHarness<impl ViewRenderer>, dock: &str) -> Vec<String> {
@@ -2415,7 +2420,7 @@ fn note_bar_paint(app: &mut TestHarness<impl ViewRenderer>, dock: &str) -> Vec<S
                 && bounds.x + bounds.width <= area.x + area.width + 0.5 =>
             {
                 Some(format!(
-                    "{:.0},{:.0} {:.0}x{:.0} {radii:?} {fill:?} {border:?} {shadow:?}",
+                    "{:.2},{:.2} {:.0}x{:.0} {radii:?} {fill:?} {border:?} {shadow:?}",
                     bounds.x - area.x,
                     bounds.y - area.y,
                     bounds.width,

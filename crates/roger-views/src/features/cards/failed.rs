@@ -6,6 +6,7 @@ use super::shell::{
 };
 use super::progress::progress;
 use super::steps::steps;
+use super::thread::follow_up_dock;
 use crate::features::status_chips::{relations_strip, status_chip};
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
@@ -253,6 +254,7 @@ pub fn build_failed_card(
         .child(divider(tokens))
         .child(content)
         .child(divider(tokens))
+        .child(follow_up_dock(ctx, task))
         .child(actions)
 }
 

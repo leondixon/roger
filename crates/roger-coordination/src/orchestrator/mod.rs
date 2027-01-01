@@ -87,6 +87,7 @@ pub use bus::{
 pub use merging::reconcile_interrupted_merges;
 pub use crate::runtime::oneshot::run_fast_summarizer;
 pub use routes::orchestrator_router;
+pub use side_chat_common::{cut_off, CUT_OFF_NOTE};
 pub use task_lifecycle::reconcile_interrupted_tasks;
 pub use task_lifecycle::reconcile_stale_runtime_tasks;
 pub use store::reset_interrupted_plan_replies;

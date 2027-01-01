@@ -16,8 +16,10 @@ const TRAY_WIDTH: f32 = 56.0;
 
 fn showing(ctx: &RenderCtx<'_>) -> (Option<String>, bool, Option<WorkerMismatchAlert>) {
     let state = ctx.state;
+    let error = state.connection_error();
     (
-        state.connection_error().map(str::to_string),
+        // why: the stopped banner already says why there is no connection.
+        error.filter(|_| state.backend_stopped().is_none()).map(str::to_string),
         state.is_reconnecting(),
         state.worker_mismatch_alert(),
     )
@@ -27,6 +29,27 @@ pub(super) fn connection_banners(ctx: &RenderCtx<'_>, width: f32) -> Option<Elem
     let tokens = ctx.tokens;
     let (error, reconnecting, mismatch) = showing(ctx);
     let mut banners = Vec::new();
+    if let Some(reason) = ctx.state.backend_stopped() {
+        banners.push(
+            banner(tokens, tokens.danger, Role::Alert, "backend-stopped", width)
+                .with_label(format!("Roger's backend stopped: {reason}"))
+                .child(banner_body(
+                    IconKind::AlertTriangle,
+                    tokens.danger,
+                    "Roger's backend stopped",
+                    Some(reason.to_string()),
+                    tokens,
+                ))
+                .child(banner_action(
+                    ctx,
+                    "backend-restart",
+                    "Restart",
+                    ButtonVariant::Danger,
+                    None,
+                    ShellAction::RestartBackend.into(),
+                )),
+        );
+    }
     if let Some(message) = error {
         banners.push(
             banner(tokens, tokens.danger, Role::Alert, "connection-error", width)

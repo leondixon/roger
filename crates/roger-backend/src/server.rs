@@ -188,6 +188,7 @@ async fn wait_for_shutdown(shutdown_state: ServerState, exit_with_launcher: bool
             _ = shutdown_state.hub_updater.restart_requested() => hub::updater::force_restart_soon(),
         }
     }
+    http::chats::save_replies_before_quitting(&shutdown_state).await;
     shutdown_state.sync.close();
     shutdown_state
         .test_runner

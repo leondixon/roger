@@ -664,7 +664,7 @@ pub async fn api_stream_decision_chat(
         }
 
         let mut cleaned = strip_thread_proposals(&raw_accumulated);
-        if client_cancelled {
+        if client_cancelled || stream_err.is_some() {
             cleaned = super::side_chat_common::cut_off(&cleaned);
         }
         let should_save = !cleaned.is_empty() || !pending_proposals.is_empty();
@@ -707,13 +707,14 @@ pub async fn api_stream_decision_chat(
                     emit_sse(&sse_tx, "error", json!({ "error": e }).to_string()).await;
                 }
             }
-        } else if !client_cancelled {
+        } else {
+            stream_err.get_or_insert_with(|| "The agent returned no answer. Try again.".to_string());
+        }
+        if let Some(err) = stream_err.filter(|_| !client_cancelled) {
             let _ = state_clone
                 .acp_manager
                 .evict_chat_sessions(&session_id_for_evict)
                 .await;
-            let err = stream_err
-                .unwrap_or_else(|| "The agent returned no answer. Try again.".to_string());
             emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
         }
     });
