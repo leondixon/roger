@@ -70,7 +70,8 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
         DeckCardKind::Thread
         | DeckCardKind::Failed
         | DeckCardKind::Permission
-        | DeckCardKind::Approval => state
+        | DeckCardKind::Approval
+        | DeckCardKind::Terminal => state
             .task_by_id(&card.task_id)
             .map(|task| composer_field(&task.id)),
         DeckCardKind::Results => decision.map(note_field),
@@ -112,7 +113,6 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
         | DeckCardKind::WorkerPair
         | DeckCardKind::WorkspaceRepo
         | DeckCardKind::MachineRun
-        | DeckCardKind::Terminal
         | DeckCardKind::VaultSecret
         | DeckCardKind::Blocked => None,
     }
