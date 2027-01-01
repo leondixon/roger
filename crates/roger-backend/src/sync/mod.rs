@@ -9,11 +9,13 @@ mod member;
 mod requests;
 mod start;
 pub mod wire;
+pub(crate) mod workers;
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) use hub_side::welcome;
+pub(crate) use workers::{held_workers_for, refresh_hub_workers};
 pub use away::{away_middleware, away_tool};
 
 use crate::app::{ServerState, AuthContext};
@@ -67,6 +69,7 @@ pub struct SyncService {
     pub(self) exchanging: tokio::sync::Mutex<()>,
     pub(self) running_requests: tokio::sync::Mutex<()>,
     configuring: tokio::sync::Mutex<()>,
+    pub(super) cached_workers: Mutex<workers::CachedHubWorkers>,
 }
 
 fn hold<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -104,6 +107,7 @@ impl SyncService {
             exchanging: tokio::sync::Mutex::default(),
             running_requests: tokio::sync::Mutex::default(),
             configuring: tokio::sync::Mutex::default(),
+            cached_workers: Mutex::default(),
         }
     }
 
@@ -559,6 +563,7 @@ async fn follow(state: &ServerState, link: Link) -> Result<(), String> {
     }
     state.sync.set_repo_updates_seen(0);
     hold(&state.sync.seen).clear();
+    *hold(&state.sync.cached_workers) = workers::CachedHubWorkers::default();
     take_asks(state, Asks::default());
     *hold(&state.sync.status) = SyncStatus {
         on: true,
@@ -575,6 +580,18 @@ pub(crate) async fn connect_to(state: &ServerState, address: &str, token: &str) 
 
 pub(crate) fn is_connected(state: &ServerState) -> bool {
     state.sync.link().is_some()
+}
+
+impl SyncService {
+    pub(crate) async fn forward_to_hub(
+        &self,
+        state: &ServerState,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Response {
+        forward_to_hub(state, method, path, body).await
+    }
 }
 
 pub(crate) async fn forward_to_hub(
@@ -640,6 +657,7 @@ pub(crate) async fn leave_hub(state: &ServerState) {
     *hold(&state.sync.hub_id) = None;
     state.sync.set_repo_updates_seen(0);
     hold(&state.sync.seen).clear();
+    *hold(&state.sync.cached_workers) = workers::CachedHubWorkers::default();
     *hold(&state.sync.status) = SyncStatus::default();
     take_asks(state, Asks::default());
 }

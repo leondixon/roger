@@ -26,10 +26,10 @@ impl AppState {
             self.sync_worker_alert();
         }
         if loaded(HubCommand::Info {}.into()) {
-            self.this_machine = bundle.this_machine;
+            self.apply_hub_info(bundle.this_machine, false);
         }
         if loaded(HubCommand::Workers {}.into()) {
-            self.features.settings.hub.workers = bundle.hub_workers.workers;
+            self.apply_hub_workers(bundle.hub_workers);
         }
         if loaded(SettingsCommand::ListAgents {}.into()) {
             self.receive_agents(bundle.agents);

@@ -849,6 +849,8 @@ async fn unencrypted_worker_gets_no_secrets_and_no_drop_read() {
         .db
         .insert_worker_node(&WorkerNodeRecord {
             id: "node_plain".into(),
+            worker_id: None,
+            moved_to_hub: None,
             name: "Plain Box".into(),
             tailscale_url: "http://192.168.1.50:47822".into(),
             token_secret_key: "worker/node_plain".into(),

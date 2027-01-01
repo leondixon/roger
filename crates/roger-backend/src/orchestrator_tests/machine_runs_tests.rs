@@ -95,6 +95,8 @@ fn record(name: &str, url: String) -> WorkerNodeRecord {
     let now = chrono::Utc::now().to_rfc3339();
     WorkerNodeRecord {
         id: format!("node_{name}"),
+        worker_id: None,
+        moved_to_hub: None,
         name: name.into(),
         tailscale_url: url,
         token_secret_key: worker_token_secret_key(&format!("node_{name}")),
@@ -145,6 +147,7 @@ impl Fixture {
     }
 
     async fn worker(&self, name: &str) -> Worker {
+        self.enable_hub().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let node_id = format!("node_{name}");
         self.state
@@ -396,6 +399,7 @@ async fn a_failed_machine_does_not_hold_up_the_rest_and_only_it_is_retried() {
 async fn unavailable_machines_say_why_and_an_offline_one_runs_once_it_is_back() {
     within_deadline(async {
         let fx = fixture().await;
+        fx.enable_hub().await;
         fx.unreachable("asleep", |n| n.status = WorkerNodeStatus::Offline);
         fx.unreachable("off", |n| n.enabled = false);
         fx.unreachable("shut", |_| {});

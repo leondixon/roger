@@ -416,8 +416,14 @@ pub fn spawn_stack_routing_evaluation(state: AppState, trigger_label: String) {
 }
 
 async fn evaluate_stack_routing(state: AppState, trigger_label: String) {
+    if !state.server.owns_workers() {
+        return;
+    }
     let workers: Vec<WorkerNodeRecord> = match state.db.list_worker_nodes() {
-        Ok(list) => list.into_iter().filter(|w| !w.no_project_work).collect(),
+        Ok(list) => list
+            .into_iter()
+            .filter(|w| w.moved_to_hub.is_none() && !w.no_project_work)
+            .collect(),
         _ => return,
     };
     if workers.is_empty() {
@@ -653,6 +659,12 @@ pub fn spawn_offline_fallback_evaluation(
     // why: moving it would make one machine do the action twice and this one never.
     if super::machine_runs::is_fixed_to_machine(&state.db, &task_id).unwrap_or(false)
         || has_pending_offline_fallback(&state.db, &task_id)
+        || store::get_task(&state.db, &task_id)
+            .ok()
+            .flatten()
+            .is_some_and(|t| {
+                t.parent_task_id.is_some() && t.autonomy_mode == super::types::AutonomyMode::Full
+            })
     {
         return;
     }
@@ -682,43 +694,48 @@ fn collect_online_candidates(
     let local_max = settings.compute_max_concurrent_tasks.max(1) as usize;
     let local_free = local_max.saturating_sub(running_here);
 
-    let mut online_workers: Vec<OnlineCandidate> = state
-        .db
-        .list_worker_nodes()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|n| {
-            if n.id == offline_node_id
-                || is_node_excluded(&settings.node_routing_excluded_nodes, &n.id)
-                || (has_project && n.no_project_work)
-                || !n.enabled
-                || !matches!(n.status, WorkerNodeStatus::Online | WorkerNodeStatus::Degraded)
-                || protocol_mismatch_version(&n).is_some()
-                || state.workers.update_wait(&n).is_some()
-            {
-                return None;
-            }
-            let crate::worker::protocol::Admission::Open { headroom } =
-                evaluate_worker_admission(&n, 0)
-            else {
-                return None;
-            };
-            let free_slots = (headroom * 100.0).round().max(1.0) as usize;
-            let hw = format_worker_hw_line(&n);
-            let active = n.telemetry.active_slots;
-            Some(OnlineCandidate {
-                id: n.id,
-                name: n.name,
-                summary: format!(
-                    "{hw} · {active} running · CPU {:.0}% · RAM {:.0}%",
-                    n.telemetry.cpu_pct, n.telemetry.ram_pct
-                ),
-                free_slots,
-                priority: n.routing_priority,
-                is_local: false,
+    let mut online_workers: Vec<OnlineCandidate> = if state.server.owns_workers() {
+        state
+            .db
+            .list_worker_nodes()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|n| {
+                if n.id == offline_node_id
+                    || n.moved_to_hub.is_some()
+                    || is_node_excluded(&settings.node_routing_excluded_nodes, &n.id)
+                    || (has_project && n.no_project_work)
+                    || !n.enabled
+                    || !matches!(n.status, WorkerNodeStatus::Online | WorkerNodeStatus::Degraded)
+                    || protocol_mismatch_version(&n).is_some()
+                    || state.workers.update_wait(&n).is_some()
+                {
+                    return None;
+                }
+                let crate::worker::protocol::Admission::Open { headroom } =
+                    evaluate_worker_admission(&n, 0)
+                else {
+                    return None;
+                };
+                let free_slots = (headroom * 100.0).round().max(1.0) as usize;
+                let hw = format_worker_hw_line(&n);
+                let active = n.telemetry.active_slots;
+                Some(OnlineCandidate {
+                    id: n.id,
+                    name: n.name,
+                    summary: format!(
+                        "{hw} · {active} running · CPU {:.0}% · RAM {:.0}%",
+                        n.telemetry.cpu_pct, n.telemetry.ram_pct
+                    ),
+                    free_slots,
+                    priority: n.routing_priority,
+                    is_local: false,
+                })
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     online_workers.sort_by(|a, b| {
         a.priority
@@ -1240,6 +1257,8 @@ mod tests {
         let now = Utc::now().to_rfc3339();
         WorkerNodeRecord {
             id: id.to_string(),
+            worker_id: None,
+            moved_to_hub: None,
             name: name.to_string(),
             tailscale_url: format!("http://100.64.0.1:47822/{id}"),
             token_secret_key: format!("worker/{id}/token"),

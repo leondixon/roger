@@ -21,6 +21,7 @@ pub fn start(state: &ServerState, link: Link) -> Vec<JoinHandle<()>> {
     vec![
         tokio::spawn(keep_pulling(state.clone(), link.clone(), caught_up.clone())),
         tokio::spawn(keep_pushing(state.clone(), link, caught_up)),
+        tokio::spawn(super::workers::keep_syncing_workers(state.clone())),
     ]
 }
 

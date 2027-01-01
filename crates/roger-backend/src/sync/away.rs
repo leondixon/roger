@@ -37,6 +37,26 @@ pub async fn away_middleware(
     }
     let path = request.uri().path().to_string();
     let method = request.method().clone();
+    if path.starts_with("/api/workers/pair-cards")
+        && state.machine_role() == roger_protocol::MachineRole::Member
+    {
+        let body = if matches!(method, Method::GET | Method::HEAD | Method::DELETE) {
+            None
+        } else {
+            match json_body(request).await {
+                Ok(Value::Null) => None,
+                Ok(v) => Some(v),
+                Err(refused) => return refused,
+            }
+        };
+        let reqwest_method =
+            reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
+        let resp = super::forward_to_hub(&state, reqwest_method, &path, body).await;
+        if resp.status().is_success() && path.ends_with("/pair") {
+            let _ = super::refresh_hub_workers(&state).await;
+        }
+        return resp;
+    }
     match (&method, path.as_str()) {
         (&Method::GET, "/api/permissions" | "/api/approvals") => {
             return with_asks_from_hub(&state, &path, next.run(request).await).await;

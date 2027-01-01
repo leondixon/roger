@@ -169,7 +169,7 @@ impl HubUpdater {
     pub fn status(&self, state: &ServerState) -> HubUpdateStatus {
         let record = lock(&self.record).clone();
         HubUpdateStatus {
-            hub_name: state.hub_identity.name.clone(),
+            hub_name: state.effective_machine_name(),
             follow_main: record.follow_main,
             error: record.error,
             failed_commit: record.failed_commit,

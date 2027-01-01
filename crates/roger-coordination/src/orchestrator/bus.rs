@@ -2158,6 +2158,8 @@ mod tests {
             .db
             .insert_worker_node(&WorkerNodeRecord {
                 id: "node_gpu_box".to_string(),
+                worker_id: None,
+                moved_to_hub: None,
                 name: "Omarchy GPU".to_string(),
                 tailscale_url: "https://omarchy.ts.net".to_string(),
                 token_secret_key: "worker/node_gpu_box/token".to_string(),

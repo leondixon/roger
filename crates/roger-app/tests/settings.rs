@@ -175,6 +175,8 @@ fn setup_installs_and_signs_in_and_shows_what_the_backend_answers() {
 
 fn seeded() -> AppState {
     let mut state = live();
+    state.this_machine.hub = true;
+    state.this_machine.role = MachineRole::Hub;
     state.agents = vec![AgentStatusView {
         id: "ledgerbot".into(),
         name: "Ledger Bot".into(),
@@ -538,6 +540,7 @@ fn hub_section_shows_not_connected_in_demo_and_renders_live_states() {
             version: "0.1.0".into(),
             commit: Some("abc1234".into()),
             no_project_work: false,
+            ..Default::default()
         }),
         saved_token: true,
         at_ms: 1_000_000,
@@ -727,6 +730,8 @@ fn worker_and_hub_mismatches_surface_banner_badge_and_workers_guidance_in_dark_a
     shots(&mut app, "workers-manual-update");
 
     app.state_mut().workers.clear();
+    app.state_mut().this_machine.hub = false;
+    app.state_mut().this_machine.role = MachineRole::Member;
     app.state_mut().settings_open = false;
     app.state_mut().apply_hub_event(HubEvent::ConnectFinished {
         address: "http://100.64.1.2:47821".into(),
@@ -737,6 +742,7 @@ fn worker_and_hub_mismatches_surface_banner_badge_and_workers_guidance_in_dark_a
             version: "0.2.0".into(),
             commit: Some("fedcba9".into()),
             no_project_work: false,
+            ..Default::default()
         }),
         saved_token: true,
         at_ms: 1_000_000,
@@ -1754,10 +1760,390 @@ fn a_hub_whose_update_needs_someone_raises_the_worker_alert() {
 }
 
 #[test]
+fn not_set_up_view_shows_setup_and_held_workers_without_pairing_form_in_dark_and_light() {
+    let mut state = live();
+    state.this_machine = HubInfo {
+        hub: false,
+        name: "MacBook Pro".into(),
+        role: MachineRole::NotSetUp,
+        ..Default::default()
+    };
+    state.apply_response(
+        &ApiCommand::from(HubCommand::Workers {}),
+        ApiResponse::Hub(HubReply::Workers(Box::new(HubWorkersResponse {
+            hub_name: String::new(),
+            reachable: false,
+            as_of: None,
+            workers: Vec::new(),
+            held: vec![HeldWorker {
+                id: "w-1".into(),
+                name: "Studio Box".into(),
+                unfinished_threads: 0,
+                waiting_for: None,
+            }],
+        }))),
+    );
+    open_at(&mut state, SettingsSection::Workers);
+    let mut app = harness(state);
+
+    for theme in ["Dark", "Light"] {
+        run(
+            &mut app,
+            json!([
+                { "op": "set_theme", "theme": theme },
+                { "op": "assert_node", "test_id": "workers-not-set-up", "label_contains": "No hub yet" },
+                { "op": "assert_node", "test_id": "hub-setup-open", "label_contains": "Set up as hub" },
+                { "op": "assert_node", "test_id": "hub-connect-open", "label_contains": "Connect to a hub" },
+                { "op": "assert_node", "test_id": "workers-held", "label_contains": "Waiting for a hub" },
+                { "op": "assert_node", "test_id": "worker-held-w-1", "label_contains": "no new threads" },
+                { "op": "assert_absent", "test_id": "workers-pair" },
+                { "op": "assert_absent", "test_id": "workers-list" }
+            ]),
+        );
+    }
+    shots(&mut app, "workers-not-set-up");
+}
+
+#[test]
+fn set_up_as_hub_form_defaults_project_work_by_ram_and_submits_setup_command() {
+    let mut state = live();
+    state.this_machine = HubInfo {
+        hub: false,
+        name: "Mac Mini".into(),
+        role: MachineRole::NotSetUp,
+        ..Default::default()
+    };
+    state.compute = Some(ComputeSnapshot {
+        ram_total_gb: 8.0,
+        ..Default::default()
+    });
+    open_at(&mut state, SettingsSection::Workers);
+    state.apply_response(
+        &ApiCommand::from(WorkerCommand::List {}),
+        ApiResponse::Worker(WorkerReply::List(Box::default())),
+    );
+    state.apply_response(
+        &ApiCommand::from(HubCommand::Workers {}),
+        ApiResponse::Hub(HubReply::Workers(Box::default())),
+    );
+    state.take_effects();
+    let mut app = harness(state);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "hub-setup-open" },
+            { "op": "assert_node", "test_id": "hub-setup-form" },
+            { "op": "assert_node", "test_id": "hub-setup-project-work", "checked": false }
+        ]),
+    );
+    assert_eq!(
+        app.state().field_text("settings-field-hub-setup-name"),
+        "Mac Mini"
+    );
+
+    app.state_mut().compute = Some(ComputeSnapshot {
+        ram_total_gb: 32.0,
+        ..Default::default()
+    });
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "hub-setup-cancel" },
+            { "op": "assert_absent", "test_id": "hub-setup-form" },
+            { "op": "click", "test_id": "hub-setup-open" },
+            { "op": "assert_node", "test_id": "hub-setup-project-work", "checked": true }
+        ]),
+    );
+    for theme in ["Dark", "Light"] {
+        run(
+            &mut app,
+            json!([
+                { "op": "set_theme", "theme": theme },
+                { "op": "assert_node", "test_id": "hub-setup-form" },
+                { "op": "assert_node", "test_id": "hub-setup-submit", "label_contains": "Set up hub" }
+            ]),
+        );
+    }
+    shots(&mut app, "workers-hub-setup-form");
+
+    app.take_effects();
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "hub-setup-project-work" },
+            { "op": "assert_node", "test_id": "hub-setup-project-work", "checked": false },
+            { "op": "click", "test_id": "hub-setup-submit" }
+        ]),
+    );
+    let sent = api_requests(&mut app);
+    assert!(
+        sent.contains(&ApiCommand::from(HubCommand::Setup {
+            body: HubSetup {
+                name: "Mac Mini".into(),
+                project_work: false,
+            }
+        })),
+        "expected HubCommand::Setup in {sent:?}"
+    );
+
+    let hub_info = HubInfo {
+        hub: true,
+        name: "Mac Mini".into(),
+        role: MachineRole::Hub,
+        can_stop_hub: true,
+        ..Default::default()
+    };
+    app.state_mut().apply_response(
+        &ApiCommand::from(HubCommand::Setup {
+            body: HubSetup {
+                name: "Mac Mini".into(),
+                project_work: false,
+            },
+        }),
+        ApiResponse::Hub(HubReply::Setup(Box::new(hub_info))),
+    );
+    let refreshed: Vec<ApiCommand> = app
+        .state_mut()
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => Some(*command),
+            _ => None,
+        })
+        .collect();
+    assert!(refreshed.contains(&ApiCommand::from(WorkerCommand::List {})));
+    assert!(refreshed.contains(&ApiCommand::from(HubCommand::Workers {})));
+    assert!(refreshed.contains(&ApiCommand::from(HubCommand::Devices {})));
+
+    run(&mut app, json!([{ "op": "click", "test_id": "hub-toggle" }]));
+    for theme in ["Dark", "Light"] {
+        run(
+            &mut app,
+            json!([
+                { "op": "set_theme", "theme": theme },
+                { "op": "assert_node", "test_id": "hub-stop-setup", "label_contains": "Stop being a hub" },
+                { "op": "assert_node", "test_id": "workers-list", "label_contains": "Mac Mini (hub)" }
+            ]),
+        );
+    }
+    shots(&mut app, "workers-hub-can-stop");
+
+    run(&mut app, json!([{ "op": "click", "test_id": "hub-stop-setup" }]));
+    assert!(api_requests(&mut app).contains(&ApiCommand::from(HubCommand::StopSetup {})));
+}
+
+#[test]
+fn member_view_shows_hub_workers_held_moving_and_hub_away_in_dark_and_light() {
+    let mut state = live();
+    state.now_ms = 1_798_365_900_000;
+    state.this_machine = HubInfo {
+        hub: false,
+        name: "MacBook Air".into(),
+        role: MachineRole::Member,
+        ..Default::default()
+    };
+    state.features.settings.hub.connected = true;
+    state.features.settings.hub.hub_name = Some("Mac Mini".into());
+    state.apply_response(
+        &ApiCommand::from(HubCommand::Workers {}),
+        ApiResponse::Hub(HubReply::Workers(Box::new(HubWorkersResponse {
+            hub_name: "Mac Mini".into(),
+            reachable: true,
+            as_of: Some("2026-12-27T10:05:00Z".into()),
+            workers: vec![HubWorkerView {
+                id: "studio".into(),
+                name: "Studio Mac".into(),
+                status: WorkerNodeStatus::Online,
+                enabled: true,
+                active_slots: 1,
+                max_slots: 4,
+                providers: vec!["claude".into()],
+                ..Default::default()
+            }],
+            held: vec![HeldWorker {
+                id: "old-box".into(),
+                name: "Old Box".into(),
+                unfinished_threads: 2,
+                waiting_for: None,
+            }],
+        }))),
+    );
+    open_at(&mut state, SettingsSection::Workers);
+    let mut app = harness(state);
+
+    for theme in ["Dark", "Light"] {
+        run(
+            &mut app,
+            json!([
+                { "op": "set_theme", "theme": theme },
+                { "op": "assert_node", "test_id": "workers-hub-group-header", "label_contains": "Mac Mini (hub)" },
+                { "op": "assert_node", "test_id": "workers-hub-group-status", "label_contains": "Up to date" },
+                { "op": "assert_node", "test_id": "member-add-worker", "label_contains": "+ Add worker to Mac Mini", "disabled": false },
+                { "op": "assert_node", "test_id": "hub-worker-studio", "label_contains": "Studio Mac" },
+                { "op": "assert_absent", "test_id": "worker-open-terminal-studio" },
+                { "op": "assert_node", "test_id": "workers-held", "label_contains": "Moving to Mac Mini" },
+                { "op": "assert_node", "test_id": "worker-held-old-box", "label_contains": "2 threads to finish" }
+            ]),
+        );
+    }
+    shots(&mut app, "workers-member-online");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "member-add-worker" },
+            { "op": "assert_node", "test_id": "workers-pair" }
+        ]),
+    );
+
+    app.state_mut().apply_server_event(ServerEvent::HubWorkersUpdated(
+        HubWorkersResponse {
+            hub_name: "Mac Mini".into(),
+            reachable: false,
+            as_of: Some("2026-12-27T10:00:00Z".into()),
+            workers: vec![HubWorkerView {
+                id: "studio".into(),
+                name: "Studio Mac".into(),
+                status: WorkerNodeStatus::Online,
+                enabled: true,
+                active_slots: 1,
+                max_slots: 4,
+                ..Default::default()
+            }],
+            held: Vec::new(),
+        },
+    ));
+    for theme in ["Dark", "Light"] {
+        run(
+            &mut app,
+            json!([
+                { "op": "set_theme", "theme": theme },
+                { "op": "assert_node", "test_id": "workers-hub-group-status", "label_contains": "Hub away" },
+                { "op": "assert_node", "test_id": "member-add-worker", "disabled": true },
+                { "op": "assert_node", "test_id": "hub-worker-studio", "label_contains": "Studio Mac" },
+                { "op": "assert_absent", "test_id": "workers-pair" }
+            ]),
+        );
+    }
+    shots(&mut app, "workers-member-away");
+}
+
+#[test]
+fn worker_role_view_hides_pairing_list_and_transfer_in_dark_and_light() {
+    let mut state = live();
+    state.this_machine = HubInfo {
+        hub: false,
+        name: "Omarchy Box".into(),
+        role: MachineRole::Worker,
+        ..Default::default()
+    };
+    open_at(&mut state, SettingsSection::Workers);
+    let mut app = harness(state);
+
+    for theme in ["Dark", "Light"] {
+        run(
+            &mut app,
+            json!([
+                { "op": "set_theme", "theme": theme },
+                { "op": "assert_node", "test_id": "workers-role-worker", "label_contains": "This machine is a worker" },
+                { "op": "assert_node", "test_id": "workers-role-worker-note", "label_contains": "Add workers on the hub." },
+                { "op": "assert_absent", "test_id": "workers-pair" },
+                { "op": "assert_absent", "test_id": "workers-list" },
+                { "op": "assert_absent", "test_id": "hub-transfer" },
+                { "op": "assert_absent", "test_id": "workers-hub" }
+            ]),
+        );
+    }
+    shots(&mut app, "workers-role-worker");
+}
+
+#[test]
+fn hub_away_auto_prompts_before_starting_on_this_mac_while_explicit_local_works_immediately() {
+    let mut state = live();
+    state.chat = Some(Chat {
+        id: "chat-1".into(),
+        is_orchestrator: true,
+        ..Default::default()
+    });
+    state.this_machine = HubInfo {
+        hub: false,
+        name: "MacBook Pro".into(),
+        role: MachineRole::Member,
+        ..Default::default()
+    };
+    state.features.settings.hub.connected = true;
+    state.features.settings.hub.hub_name = Some("Mac Mini".into());
+    state.apply_server_event(ServerEvent::HubWorkersUpdated(HubWorkersResponse {
+        hub_name: "Mac Mini".into(),
+        reachable: false,
+        as_of: None,
+        workers: vec![HubWorkerView {
+            id: "studio".into(),
+            name: "Studio Mac".into(),
+            status: WorkerNodeStatus::Online,
+            enabled: true,
+            active_slots: 0,
+            max_slots: 4,
+            ..Default::default()
+        }],
+        held: Vec::new(),
+    }));
+    let mut app = harness(state);
+
+    app.state_mut().composer_text = "Fix the login redirect".into();
+    let effect = app.state_mut().apply_action(UiAction::SubmitComposer);
+    assert!(effect.is_none(), "Auto submit while hub is away must not dispatch silently");
+
+    for theme in ["Dark", "Light"] {
+        run(
+            &mut app,
+            json!([
+                { "op": "set_theme", "theme": theme },
+                { "op": "assert_node", "test_id": "launcher-hub-away", "label_contains": "Mac Mini is away" },
+                { "op": "assert_node", "test_id": "launcher-hub-away-start-local", "label_contains": "Start on this Mac" }
+            ]),
+        );
+    }
+    shots(&mut app, "launcher-hub-away");
+
+    app.take_effects();
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-hub-away-start-local" },
+            { "op": "assert_absent", "test_id": "launcher-hub-away" }
+        ]),
+    );
+    let started_local = app.take_effects().into_iter().any(|effect| match effect {
+        BackendEffect::Stream(stream) => matches!(
+            *stream,
+            StreamCommand::Orchestrator { body, .. } if body.requested_node_id.as_deref() == Some("local")
+        ),
+        _ => false,
+    });
+    assert!(started_local, "clicking Start on this Mac must submit with requested_node_id=local");
+
+    app.state_mut().apply_action(roger_core::ComposerAction::SetNode(Some("local".into())).into());
+    app.state_mut().composer_text = "Run locally right now".into();
+    let direct_local = app.state_mut().apply_action(UiAction::SubmitComposer);
+    assert!(
+        app.state().features.composer.hub_away_prompt.is_none(),
+        "explicit local must not show hub-away prompt"
+    );
+    assert!(
+        direct_local.is_some() || !app.state().features.composer.queue.is_empty(),
+        "explicit local must submit or queue immediately"
+    );
+}
+
+#[test]
 fn workers_collapsed_and_expanded_cards_with_hub_toggle() {
     use roger_state::{HubEvent, HubProbeOutcome};
 
     let mut state = seeded();
+    state.this_machine.hub = false;
+    state.this_machine.role = MachineRole::Member;
     state.apply_hub_event(HubEvent::ConnectFinished {
         address: "http://100.64.1.2:47821".into(),
         outcome: HubProbeOutcome::Connected(HubInfo {
@@ -1767,6 +2153,7 @@ fn workers_collapsed_and_expanded_cards_with_hub_toggle() {
             version: "0.1.0".into(),
             commit: Some("abcdef1".into()),
             no_project_work: false,
+            ..Default::default()
         }),
         saved_token: true,
         at_ms: 1_798_365_900_000,
@@ -1849,6 +2236,7 @@ fn workers_collapsed_and_expanded_cards_with_hub_toggle() {
             version: "0.1.0".into(),
             commit: Some("abcdef1".into()),
             no_project_work: true,
+            ..Default::default()
         }))),
     );
     shots(&mut app, "workers-hub-and-collapsed");
@@ -1891,6 +2279,7 @@ fn machines_tab_hub_collapsed_and_expanded_with_client_and_phone_view() {
         version: "0.2.0".into(),
         commit: Some("1234567".into()),
         no_project_work: false,
+        ..Default::default()
     };
     state.apply_hub_event(HubEvent::ConnectFinished {
         address: "http://100.64.1.2:47821".into(),
@@ -1901,6 +2290,7 @@ fn machines_tab_hub_collapsed_and_expanded_with_client_and_phone_view() {
             version: "0.2.0".into(),
             commit: Some("abcdef1".into()),
             no_project_work: false,
+            ..Default::default()
         }),
         saved_token: true,
         at_ms: 1_798_365_900_000,

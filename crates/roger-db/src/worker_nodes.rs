@@ -29,7 +29,9 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), String> {
             worker_commit TEXT,
             protocol_version INTEGER,
             can_self_update INTEGER,
-            no_project_work INTEGER NOT NULL DEFAULT 0
+            no_project_work INTEGER NOT NULL DEFAULT 0,
+            worker_id TEXT,
+            moved_to_hub TEXT
         );",
     )
     .map_err(|e| format!("init worker_nodes: {e}"))?;
@@ -45,6 +47,8 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), String> {
             ("protocol_version", "INTEGER"),
             ("can_self_update", "INTEGER"),
             ("no_project_work", "INTEGER NOT NULL DEFAULT 0"),
+            ("worker_id", "TEXT"),
+            ("moved_to_hub", "TEXT"),
         ],
     )
 }
@@ -74,6 +78,8 @@ impl Database {
         }
         Ok(WorkerNodeRecord {
             id: r.get(0)?,
+            worker_id: r.get(22)?,
+            moved_to_hub: r.get(23)?,
             name: r.get(1)?,
             tailscale_url: r.get(2)?,
             token_secret_key: r.get(3)?,
@@ -94,7 +100,7 @@ impl Database {
         })
     }
 
-    const WORKER_NODE_COLS: &'static str = "id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at, worker_build_id, worker_commit, protocol_version, can_self_update, no_project_work";
+    const WORKER_NODE_COLS: &'static str = "id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at, worker_build_id, worker_commit, protocol_version, can_self_update, no_project_work, worker_id, moved_to_hub";
 
     pub fn list_worker_nodes(&self) -> Result<Vec<WorkerNodeRecord>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -133,8 +139,8 @@ impl Database {
         let tel_json = serde_json::to_string(&rec.telemetry).map_err(|e| e.to_string())?;
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO worker_nodes (id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at, worker_build_id, worker_commit, protocol_version, can_self_update, no_project_work)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+            "INSERT INTO worker_nodes (id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at, worker_build_id, worker_commit, protocol_version, can_self_update, no_project_work, worker_id, moved_to_hub)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             params![
                 rec.id,
                 rec.name,
@@ -158,6 +164,8 @@ impl Database {
                 rec.capabilities.protocol_version.map(|v| v as i64),
                 rec.capabilities.can_self_update.map(|v| if v { 1i64 } else { 0i64 }),
                 if rec.no_project_work { 1i64 } else { 0i64 },
+                rec.worker_id,
+                rec.moved_to_hub,
             ],
         )
         .map_err(|e| {
@@ -275,6 +283,88 @@ impl Database {
         Ok(Some(rec))
     }
 
+    pub fn set_worker_node_worker_id(&self, id: &str, worker_id: &str) -> Result<(), String> {
+        let trimmed = worker_id.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE worker_nodes SET worker_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![trimmed, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn set_worker_node_moved_to_hub(
+        &self,
+        id: &str,
+        hub_machine_id: Option<&str>,
+    ) -> Result<Option<WorkerNodeRecord>, String> {
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            if let Some(hub_id) = hub_machine_id {
+                conn.execute(
+                    "UPDATE worker_nodes SET moved_to_hub = ?1, enabled = 0, updated_at = ?2 WHERE id = ?3",
+                    params![hub_id, now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                conn.execute(
+                    "UPDATE worker_nodes SET moved_to_hub = NULL, updated_at = ?1 WHERE id = ?2",
+                    params![now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        self.get_worker_node(id)
+    }
+
+    pub fn find_worker_node_by_worker_id(
+        &self,
+        worker_id: &str,
+    ) -> Result<Option<WorkerNodeRecord>, String> {
+        let trimmed = worker_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            &format!(
+                "SELECT {} FROM worker_nodes WHERE worker_id = ?1 LIMIT 1",
+                Self::WORKER_NODE_COLS
+            ),
+            params![trimmed],
+            Self::map_worker_node_row,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn find_worker_node_by_url(
+        &self,
+        tailscale_url: &str,
+    ) -> Result<Option<WorkerNodeRecord>, String> {
+        let normalized = tailscale_url.trim().trim_end_matches('/');
+        if normalized.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            &format!(
+                "SELECT {} FROM worker_nodes WHERE rtrim(tailscale_url, '/') = ?1 LIMIT 1",
+                Self::WORKER_NODE_COLS
+            ),
+            params![normalized],
+            Self::map_worker_node_row,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
     pub fn delete_worker_node(&self, id: &str) -> Result<Option<WorkerNodeRecord>, String> {
         let existing = self.get_worker_node(id)?;
         if existing.is_some() {
@@ -299,6 +389,8 @@ mod tests {
 
         let rec = WorkerNodeRecord {
             id: "node_persist".into(),
+            worker_id: Some("wrk_123".into()),
+            moved_to_hub: None,
             name: "Mac Mini".into(),
             tailscale_url: "http://100.64.0.2:47822".into(),
             token_secret_key: "worker/node_persist/token".into(),

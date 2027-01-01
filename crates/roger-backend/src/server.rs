@@ -169,6 +169,32 @@ fn spawn_startup_recovery(
     })
 }
 
+fn detect_worker_service_installed() -> bool {
+    if let Ok(raw) = std::env::var("ROGER_WORKER_SERVICE_INSTALLED") {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" => return true,
+            "0" | "false" => return false,
+            _ => {}
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::worker::launchd::plist_path()
+            .ok()
+            .is_some_and(|p| p.exists())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::worker::systemd::worker_unit_path()
+            .ok()
+            .is_some_and(|p| p.exists())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
 async fn wait_for_shutdown(shutdown_state: ServerState, exit_with_launcher: bool) {
     if sandbox_mode::enabled() {
         tokio::select! {
@@ -188,6 +214,8 @@ async fn wait_for_shutdown(shutdown_state: ServerState, exit_with_launcher: bool
             _ = shutdown_state.hub_updater.restart_requested() => hub::updater::force_restart_soon(),
         }
     }
+    hub::setup::stop_in_app_listener(&shutdown_state);
+    hub::setup::unregister_server(&shutdown_state.hub_identity.machine_id);
     http::chats::save_replies_before_quitting(&shutdown_state).await;
     shutdown_state.sync.close();
     shutdown_state
@@ -248,6 +276,7 @@ pub(crate) async fn serve(config: ServeConfig) {
 
     let mut state = ServerState::new_with_data_dir(db, agents, data_dir, port);
     state.hub_identity.hub = hub_mode;
+    state.set_worker_service_installed(detect_worker_service_installed());
     state.devices = crate::auth::devices::DeviceService::new(public_url);
     let site = hub_config.map(|config_path| hub::phone_app::HubSite {
         config_path,
@@ -262,7 +291,9 @@ pub(crate) async fn serve(config: ServeConfig) {
         eprintln!("[sync] could not start: {e}");
     }
     hub::transfer::run::recover(&state);
-    let _hub_backups = hub_mode.then(|| hub::backup::spawn_hub_backup_task(state.data_dir.clone()));
+    let _hub_backups = state
+        .is_hub()
+        .then(|| hub::backup::spawn_hub_backup_task(state.data_dir.clone()));
     state.orchestrator.use_real_engines();
     #[cfg(feature = "desktop")]
     {
@@ -305,7 +336,7 @@ pub(crate) async fn serve(config: ServeConfig) {
     let shutdown_state = state.clone();
     let hub_updater = state.hub_updater.clone();
     let views = state.views.clone();
-    let app = build_app(state, auth_token);
+    let app = build_app(state, auth_token.clone());
     sync::start(&startup_state);
 
     let addr = SocketAddr::from((bind_ip, port));
@@ -314,9 +345,20 @@ pub(crate) async fn serve(config: ServeConfig) {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("Failed to bind TCP listener");
-    views.set_address(listener.local_addr().expect("the listener has an address"));
+    let local_addr = listener.local_addr().expect("the listener has an address");
+    views.set_address(local_addr);
+    hub::setup::register_server(
+        &startup_state.hub_identity.machine_id,
+        bind_ip,
+        local_addr.port(),
+        auth_token,
+        app.clone(),
+    );
+    if startup_state.is_in_app_hub() {
+        hub::setup::start_in_app_listener(&startup_state).await;
+    }
     // why: agents kept warm on a small hub hold memory for threads that run on its workers.
-    let coordinates_only = hub_mode && initial_settings.local_no_project_work;
+    let coordinates_only = startup_state.is_hub() && initial_settings.local_no_project_work;
     if !sandbox_mode::enabled() && !coordinates_only {
         providers::spawn_acp_prewarm(initial_settings);
     }

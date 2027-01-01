@@ -663,6 +663,8 @@ pub(super) fn pair(state: &crate::state::AppState, url: &str) {
         .db
         .insert_worker_node(&WorkerNodeRecord {
             id: "mini".into(),
+            worker_id: None,
+            moved_to_hub: None,
             name: "Mini".into(),
             tailscale_url: url.into(),
             token_secret_key: "worker/mini".into(),
