@@ -1,16 +1,20 @@
 //! Keeps sandbox mode off real data, and keeps a sandbox from outliving the backend that started it.
 
+#[cfg(feature = "desktop")]
 use std::os::unix::fs::MetadataExt;
+#[cfg(feature = "desktop")]
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(2500);
 
 /// Refuses to run sandbox mode on anything but a sandbox's own data folder.
+#[cfg(feature = "desktop")]
 pub fn check_data_dir(data_dir: &Path) -> Result<(), String> {
     check_against(data_dir, &live_data_dirs())
 }
 
+#[cfg(feature = "desktop")]
 fn check_against(data_dir: &Path, live_dirs: &[PathBuf]) -> Result<(), String> {
     if live_dirs.iter().any(|live| same_folder(data_dir, live)) {
         return Err(format!(
@@ -36,6 +40,7 @@ fn check_against(data_dir: &Path, live_dirs: &[PathBuf]) -> Result<(), String> {
 }
 
 /// By device and inode, so symlinks and macOS's case-insensitive names cannot slip past.
+#[cfg(feature = "desktop")]
 fn same_folder(a: &Path, b: &Path) -> bool {
     match (std::fs::metadata(a), std::fs::metadata(b)) {
         (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
@@ -44,6 +49,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 /// HOME is redirected inside a sandbox, so the user's real home comes from the password database.
+#[cfg(feature = "desktop")]
 fn live_data_dirs() -> Vec<PathBuf> {
     dirs::data_dir()
         .into_iter()
@@ -52,6 +58,7 @@ fn live_data_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(feature = "desktop")]
 fn account_home() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
 
@@ -103,6 +110,7 @@ pub fn force_exit_after(grace: Duration) {
 }
 
 #[cfg(test)]
+#[cfg(feature = "desktop")]
 mod tests {
     use super::*;
 

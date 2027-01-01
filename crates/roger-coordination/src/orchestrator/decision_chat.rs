@@ -665,7 +665,7 @@ pub async fn api_stream_decision_chat(
 
         let mut cleaned = strip_thread_proposals(&raw_accumulated);
         if client_cancelled {
-            cleaned = super::standalone_chat::cut_off(&cleaned);
+            cleaned = super::side_chat_common::cut_off(&cleaned);
         }
         let should_save = !cleaned.is_empty() || !pending_proposals.is_empty();
         if should_save {

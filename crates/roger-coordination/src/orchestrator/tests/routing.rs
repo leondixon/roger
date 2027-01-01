@@ -1273,23 +1273,26 @@ async fn both_classifier_prompts_deduplicate_by_task_id_and_standalone_includes_
     assert!(bus_ctx.contains("SECOND_CORRECTION_IS_LATEST"));
     assert!(!bus_ctx.contains("FIRST_CORRECTION_SHOULD_BE_DEDUPED"));
 
-    let chat = store::create_standalone_chat(
-        &state.db,
-        store::CreateOrchStandaloneChatParams {
-            project_id: None,
-            title: "Classifier prompt test",
-            model_override: None,
-            context_items: &[],
-        },
-    )
-    .unwrap();
-    let standalone_ctx =
-        super::super::standalone_chat::build_standalone_context_block(&state, &chat, &[]).await;
-    assert!(standalone_ctx.contains("SECOND_CORRECTION_IS_LATEST"));
-    assert!(!standalone_ctx.contains("FIRST_CORRECTION_SHOULD_BE_DEDUPED"));
+    #[cfg(feature = "desktop")]
+    {
+        let chat = store::create_standalone_chat(
+            &state.db,
+            store::CreateOrchStandaloneChatParams {
+                project_id: None,
+                title: "Classifier prompt test",
+                model_override: None,
+                context_items: &[],
+            },
+        )
+        .unwrap();
+        let standalone_ctx =
+            super::super::standalone_chat::build_standalone_context_block(&state, &chat, &[]).await;
+        assert!(standalone_ctx.contains("SECOND_CORRECTION_IS_LATEST"));
+        assert!(!standalone_ctx.contains("FIRST_CORRECTION_SHOULD_BE_DEDUPED"));
 
-    let lookup_entry = lookup_work_type("lookup", &WorkTypeIndexOverrides::default()).unwrap();
-    assert!(standalone_ctx.contains(&lookup_entry.description));
+        let lookup_entry = lookup_work_type("lookup", &WorkTypeIndexOverrides::default()).unwrap();
+        assert!(standalone_ctx.contains(&lookup_entry.description));
+    }
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

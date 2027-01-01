@@ -54,7 +54,7 @@ roger-integrations = { path = "crates/roger-integrations" }
 roger-runtime = { path = "crates/roger-runtime" }
 roger-mcp = { path = "crates/roger-mcp" }
 roger-worker = { path = "crates/roger-worker" }
-roger-coordination = { path = "crates/roger-coordination" }
+roger-coordination = { path = "crates/roger-coordination", default-features = false }
 roger-phone = { path = "crates/roger-phone" }
 
 serde = { version = "1.0", features = ["derive"] }

@@ -319,6 +319,45 @@ async fn building_over_the_running_program_still_keeps_the_old_build() {
     assert_eq!(contents(&boot_guard::previous_build(&exe)), old);
 }
 
+#[tokio::test]
+async fn updates_build_the_lean_hub_incrementally_and_retry_cold_when_the_cache_is_bad() {
+    let sandbox = Sandbox::new();
+    let commit = sandbox.push("crates/roger-backend/a.rs", "a");
+    let log = sandbox.root.join("cargo-args.log");
+    write_script(
+        &sandbox.root.join("fake-bin").join("cargo"),
+        &format!(
+            r##"echo "$*" >> '{}'
+case "$*" in *incremental=true*) [ -e '{}' ] && exit 1;; esac
+out="${{CARGO_TARGET_DIR:-target}}/release"
+mkdir -p "$out"
+printf '#!/bin/sh\nexit 0\n' > "$out/roger-backend"
+chmod +x "$out/roger-backend""##,
+            log.display(),
+            sandbox.root.join("corrupt-cache").display(),
+        ),
+    );
+    let source = sandbox.source();
+
+    source.build(&commit).await.unwrap();
+    let logged = contents(&log);
+    let invocations: Vec<&str> = logged.lines().collect();
+    assert_eq!(invocations.len(), 1);
+    assert!(invocations[0].ends_with(
+        "build --release --config profile.release.codegen-units=16 \
+         --config profile.release.lto=\"off\" --config profile.release.incremental=true \
+         -p roger-backend --bin roger-backend --no-default-features --features hub"
+    ));
+
+    fs::write(sandbox.root.join("corrupt-cache"), "").unwrap();
+    source.build(&commit).await.unwrap();
+    let logged = contents(&log);
+    let retried: Vec<&str> = logged.lines().skip(1).collect();
+    assert_eq!(retried.len(), 2);
+    assert!(retried[0].contains("profile.release.incremental=true"));
+    assert!(retried[1].contains("profile.release.incremental=false"));
+}
+
 struct Swapped {
     sandbox: Sandbox,
     exe: PathBuf,

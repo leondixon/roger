@@ -146,20 +146,22 @@ async fn handle_socket(socket: WebSocket, state: ServerState, device: Option<Str
                             let _ = state.approval_gate.resolve(&id, decision).await;
                         }
                         ClientWsMessage::TerminalInput { id, data } => {
+                            #[cfg(feature = "desktop")]
                             if state.terminal_cards.has_remote_terminal(&id) {
                                 let _ = state
                                     .terminal_cards
                                     .write_remote_input(&id, data.as_bytes());
-                            } else {
-                                let _ = state.terminals.write_input(&id, data.as_bytes()).await;
+                                continue;
                             }
+                            let _ = state.terminals.write_input(&id, data.as_bytes()).await;
                         }
                         ClientWsMessage::TerminalResize { id, cols, rows } => {
+                            #[cfg(feature = "desktop")]
                             if state.terminal_cards.has_remote_terminal(&id) {
                                 let _ = state.terminal_cards.resize_remote(&id, cols, rows);
-                            } else {
-                                let _ = state.terminals.resize(&id, cols, rows).await;
+                                continue;
                             }
+                            let _ = state.terminals.resize(&id, cols, rows).await;
                         }
                     }
                 }

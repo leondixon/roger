@@ -672,6 +672,7 @@ impl VaultCardStore {
             Self::publish(state, &card.id, None);
         }
         state.vault.drops().shred_task_drops(task_id);
+        #[cfg(feature = "desktop")]
         state.terminal_cards.forget_task(task_id);
     }
 
@@ -844,7 +845,10 @@ pub async fn resolve_turn_secrets(
         .chain(&task.vault_secret_keys)
         .cloned()
         .collect();
+    #[cfg(feature = "desktop")]
     let passed = state.terminal_cards.passed_env(&task.id);
+    #[cfg(not(feature = "desktop"))]
+    let passed = BTreeMap::new();
     let mut resolved = state
         .vault
         .resolve_env_for_keys(&keys, project.and_then(|p| p.vault_project_id.as_deref()))

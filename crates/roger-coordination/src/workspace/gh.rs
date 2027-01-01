@@ -1,7 +1,10 @@
 use std::process::Output;
+#[cfg(feature = "desktop")]
 use std::time::Duration;
+#[cfg(feature = "desktop")]
 use tokio::process::Command;
 
+#[cfg(feature = "desktop")]
 const REPO_LOOKUP_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn gh_binary() -> String {
@@ -30,11 +33,13 @@ pub fn looks_signed_out(msg: &str) -> bool {
         || lower.contains("http 401")
 }
 
+#[cfg(feature = "desktop")]
 #[derive(serde::Deserialize)]
 struct RepoView {
     private: bool,
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn repo_is_private(repo: &str) -> Result<bool, String> {
     let mut command = Command::new(gh_binary());
     command

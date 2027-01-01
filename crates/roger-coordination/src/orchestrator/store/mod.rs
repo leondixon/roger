@@ -6,6 +6,7 @@ mod messages;
 mod plan_replies;
 mod remote_runs;
 mod routing_feedback;
+#[cfg(feature = "desktop")]
 mod side_chats;
 mod tasks;
 mod thread_proposals;
@@ -20,6 +21,7 @@ pub use remote_runs::*;
 pub use routing_feedback::*;
 #[cfg(test)]
 pub use roger_db::init_orchestrator_tables;
+#[cfg(feature = "desktop")]
 pub use side_chats::*;
 pub use tasks::*;
 pub use thread_proposals::*;
@@ -37,9 +39,11 @@ pub(crate) const PLAN_REPLY_ID_PREFIX: &str = "oprep_";
 pub(crate) const PLAN_SIDE_CHAT_ID_PREFIX: &str = "pschat_";
 
 
+#[cfg(feature = "desktop")]
 pub(crate) const ARTIFACT_SIDE_CHAT_ID_PREFIX: &str = "aschat_";
 
 
+#[cfg(feature = "desktop")]
 pub(crate) const STANDALONE_CHAT_ID_PREFIX: &str = "oschat_";
 
 

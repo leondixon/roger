@@ -1,3 +1,4 @@
+#[cfg(feature = "desktop")]
 pub mod artifact_side_chat;
 pub(crate) mod artifacts;
 pub mod autonomy;
@@ -23,11 +24,15 @@ pub mod node_routing;
 pub mod nodes;
 pub mod origin_sync;
 mod outcome_text;
+#[cfg(feature = "desktop")]
 pub mod pair_card;
+#[cfg(feature = "desktop")]
 pub mod repo_card;
 pub mod plan_change_summary;
+#[cfg(feature = "desktop")]
 pub mod plan_explainer;
 pub mod plan_replies;
+#[cfg(feature = "desktop")]
 pub mod plan_side_chat;
 pub mod presets;
 mod remote_exec;
@@ -36,10 +41,12 @@ pub mod review_jobs;
 pub mod routes;
 pub mod runner;
 pub mod settle;
+#[cfg_attr(not(feature = "desktop"), expect(dead_code, reason = "helpers for the desktop-only chat modules"))]
 mod side_chat_common;
 pub mod sleep;
 pub mod slack_threads;
 pub mod spawn;
+#[cfg(feature = "desktop")]
 pub mod standalone_chat;
 pub mod status_refs;
 pub mod steps;
@@ -47,15 +54,20 @@ pub mod stills;
 pub mod store;
 pub mod subthreads;
 pub mod task_lifecycle;
+#[cfg(feature = "desktop")]
 pub mod terminal_card;
+#[cfg(feature = "desktop")]
 pub(crate) mod terminal_handover;
+#[cfg(feature = "desktop")]
 pub mod terminal_link;
+#[cfg(feature = "desktop")]
 pub mod terminal_routes;
 pub mod test_runner;
 pub mod thread_catch_up;
 pub mod thread_proposals;
 pub mod ticket_graph;
 pub mod ticket_manager;
+#[cfg(feature = "desktop")]
 mod tool_install;
 pub mod turbo;
 pub mod types;
@@ -76,7 +88,10 @@ pub use crate::runtime::oneshot::run_fast_summarizer;
 pub use routes::orchestrator_router;
 pub use task_lifecycle::reconcile_interrupted_tasks;
 pub use task_lifecycle::reconcile_stale_runtime_tasks;
-pub use store::{reset_interrupted_plan_replies, reset_interrupted_plan_side_chats};
+pub use store::reset_interrupted_plan_replies;
+#[cfg(feature = "desktop")]
+pub use store::reset_interrupted_plan_side_chats;
+#[cfg(feature = "desktop")]
 pub use tool_install::router as tool_install_router;
 pub use types::OrchEvent;
 pub use update_hold::{UpdateHold, HUB_UPDATE_WAIT_REASON};
@@ -90,8 +105,10 @@ mod lifecycle_fixture;
 #[cfg(test)]
 mod merge_gate_tests;
 #[cfg(test)]
+#[cfg(feature = "desktop")]
 mod pair_card_tests;
 #[cfg(test)]
+#[cfg(feature = "desktop")]
 mod tool_install_tests;
 
 #[cfg(test)]

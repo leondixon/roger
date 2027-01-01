@@ -13,6 +13,7 @@ use super::super::workspace_files::{
     video_content_type, SafeFileError, MAX_ARTIFACT_DOWNLOAD_BYTES, MAX_FILE_READ_BYTES,
 };
 use crate::state::AppState;
+#[cfg(feature = "desktop")]
 use crate::sandbox;
 use crate::workspace::file_range::stream_file_range;
 use crate::workspace::terminal::{
@@ -245,6 +246,7 @@ pub(super) async fn api_artifact_preview(
     );
     let (html, csp) = match q.sandbox.as_deref() {
         None => (html, MOCKUP_PREVIEW_CSP.to_string()),
+        #[cfg(feature = "desktop")]
         Some(sandbox_id) => match state.sandboxes.connection(sandbox_id, &id).await {
             Some(connection) => (
                 sandbox::inject_client(&html, &connection),
@@ -257,6 +259,13 @@ pub(super) async fn api_artifact_preview(
                 )
             }
         },
+        #[cfg(not(feature = "desktop"))]
+        Some(_) => {
+            return err_resp(
+                StatusCode::CONFLICT,
+                "Sandboxes are not available on this build.",
+            )
+        }
     };
 
     (

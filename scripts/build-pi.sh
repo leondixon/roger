@@ -40,7 +40,7 @@ RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=cortex-a76 --remap-path-prefix
   --config 'profile.pi.lto=false' \
   --config 'profile.pi.codegen-units=16' \
   --config 'profile.pi.incremental=true' \
-  -p roger-backend --bin roger-backend
+  -p roger-backend --bin roger-backend --no-default-features --features hub
 
 built="$target_dir/pi/roger-backend"
 version="$("$built" --version)"

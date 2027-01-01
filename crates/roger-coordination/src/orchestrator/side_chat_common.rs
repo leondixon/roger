@@ -166,3 +166,12 @@ pub(super) fn strip_tagged_edits(content: &str, open: &str, close: &str) -> Stri
     }
     out.trim().to_string()
 }
+
+/// why: the app quit or pressed Stop, so what was written is kept and says it is partial. The note
+/// leads because a partial reply may end inside an open code block.
+pub(super) fn cut_off(reply: &str) -> String {
+    match reply.trim() {
+        "" => String::new(),
+        partial => format!("_This reply was interrupted before it finished._\n\n{partial}"),
+    }
+}

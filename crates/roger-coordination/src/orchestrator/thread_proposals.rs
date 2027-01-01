@@ -556,6 +556,7 @@ pub(super) fn build_thread_proposal_context_block(
 
 fn collect_source_task_ids_for_chat(db: &Database, chat_kind: &str, chat_id: &str) -> Vec<String> {
     let raw_ids: Vec<String> = match chat_kind {
+        #[cfg(feature = "desktop")]
         "standalone" => store::get_standalone_chat(db, chat_id)
             .ok()
             .flatten()
@@ -568,11 +569,13 @@ fn collect_source_task_ids_for_chat(db: &Database, chat_kind: &str, chat_id: &st
                     .collect()
             })
             .unwrap_or_default(),
+        #[cfg(feature = "desktop")]
         "plan_side" => store::get_plan_side_chat(db, chat_id)
             .ok()
             .flatten()
             .map(|chat| vec![chat.task_id])
             .unwrap_or_default(),
+        #[cfg(feature = "desktop")]
         "artifact_side" => store::get_artifact_side_chat(db, chat_id)
             .ok()
             .flatten()
@@ -969,17 +972,25 @@ pub(super) async fn api_dismiss_thread_proposal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "desktop")]
     use crate::orchestrator::artifact_side_chat::strip_artifact_edits;
+    #[cfg(feature = "desktop")]
     use crate::orchestrator::blockers;
     use crate::orchestrator::decision_chat::read_only_settings;
+    #[cfg(feature = "desktop")]
     use crate::orchestrator::plan_side_chat::strip_plan_edits;
+    #[cfg(feature = "desktop")]
     use crate::orchestrator::side_chat_common::{EditTagScanner, ScannerEvent};
-    use crate::orchestrator::store::{
-        CreateOrchStandaloneChatParams, CreateOrchTaskParams, UpdateOrchTaskParams,
-    };
+    #[cfg(feature = "desktop")]
+    use crate::orchestrator::store::CreateOrchStandaloneChatParams;
+    #[cfg(feature = "desktop")]
+    use crate::orchestrator::store::{CreateOrchTaskParams, UpdateOrchTaskParams};
+    #[cfg(feature = "desktop")]
     use crate::orchestrator::types::OrchTaskStatus;
     use crate::test_app::build_router;
-    use crate::models::{AttachedContextItem, CreateProjectReq, PatchSettingsReq};
+    #[cfg(feature = "desktop")]
+    use crate::models::{AttachedContextItem, PatchSettingsReq};
+    use crate::models::CreateProjectReq;
     use crate::runtime::agent_registry::AgentRegistry;
     use serde_json::Value;
     use std::path::PathBuf;
@@ -1132,6 +1143,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn thread_proposal_http_patch_start_conflict_and_dismiss_undo() {
         let (base, state, tmp) = spawn_test_server().await;
@@ -1356,6 +1368,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn thread_proposal_chained_scanning_with_plan_and_artifact_edits() {
         let raw = concat!(
@@ -1515,6 +1528,7 @@ mod tests {
         assert!(parse_send_message_proposal_block("{\"task_id\":\"otask_1\",\"message\":\"   \"}").is_none());
     }
 
+    #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn send_message_target_resolution_and_interleaved_positions() {
         let (_base, state, tmp) = spawn_test_server().await;
@@ -1662,6 +1676,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn proposal_node_is_left_auto_unless_chat_names_a_machine() {
         let (_base, state, tmp) = spawn_test_server().await;
@@ -1726,6 +1741,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn send_message_proposal_start_queued_blocked_missing_and_patched() {
         let (base, state, tmp) = spawn_test_server().await;

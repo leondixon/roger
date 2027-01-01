@@ -513,6 +513,7 @@ pub(crate) fn build_assignments_block(db: &Database, own_task_id: Option<&str>) 
     for task in &assigned {
         let key = task.work_key.as_deref().unwrap_or_default();
         // Nobody else can pick these up, and their titles carry captured error text.
+        #[cfg(feature = "desktop")]
         if key.starts_with(crate::auto_fix::WORK_KEY_PREFIX) {
             continue;
         }
@@ -1194,6 +1195,7 @@ async fn supersede_pending_decisions_for_new_turn(
         };
         super::decision_chat::evict_decision_chat_sessions(state, &current.id).await;
         super::plan_replies::close_open_replies(state, &current.id).await?;
+        #[cfg(feature = "desktop")]
         if current.kind == "plan" {
             super::plan_side_chat::close_open_side_chats(state, &current.id).await?;
         }

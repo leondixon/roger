@@ -1,29 +1,53 @@
 //! why: what a backend does differently when it runs *as* a disposable sandbox (`ROGER_SANDBOX=1`)
 //! is kept apart from the live backend's side in `coordination::sandbox`, which starts and stops them.
 
+#[cfg(feature = "desktop")]
 mod agent;
 mod guard;
+#[cfg(feature = "desktop")]
 mod seed;
+#[cfg(feature = "desktop")]
 mod stand_ins;
 
+#[cfg(feature = "desktop")]
 pub use crate::coordination::sandbox::inside::enabled;
+#[cfg(feature = "desktop")]
 pub use agent::{agents, pin_cheap_models};
-pub use guard::{check_data_dir, force_exit_after, force_exit_soon, launcher_gone};
+#[cfg(feature = "desktop")]
+pub use guard::check_data_dir;
+pub use guard::{force_exit_after, force_exit_soon, launcher_gone};
+#[cfg(feature = "desktop")]
 pub use seed::seed;
 
+#[cfg(not(feature = "desktop"))]
+pub fn enabled() -> bool {
+    false
+}
+
+#[cfg(feature = "desktop")]
 use crate::app::{AppState, ServerState};
+#[cfg(feature = "desktop")]
 use axum::extract::State;
+#[cfg(feature = "desktop")]
 use axum::http::StatusCode;
+#[cfg(feature = "desktop")]
 use axum::response::{IntoResponse, Response};
+#[cfg(feature = "desktop")]
 use axum::routing::post;
+#[cfg(feature = "desktop")]
 use axum::{Json, Router};
+#[cfg(feature = "desktop")]
 use chrono::Utc;
+#[cfg(feature = "desktop")]
 use serde_json::json;
+#[cfg(feature = "desktop")]
 use std::sync::Arc;
+#[cfg(feature = "desktop")]
 use tokio::sync::Mutex;
 
 /// Linear and Slack stand-ins under `/sandbox/linear` and `/sandbox/slack/{method}`. Empty
 /// outside sandbox mode.
+#[cfg(feature = "desktop")]
 pub fn stand_in_router() -> Router<ServerState> {
     if !enabled() {
         return Router::new();
@@ -40,6 +64,7 @@ pub fn stand_in_router() -> Router<ServerState> {
     )
 }
 
+#[cfg(feature = "desktop")]
 async fn api_reseed_sandbox(
     state: AppState,
     stand_ins: stand_ins::StandIns,
@@ -68,6 +93,7 @@ async fn api_reseed_sandbox(
 }
 
 #[cfg(test)]
+#[cfg(feature = "desktop")]
 mod tests {
     use super::*;
     use crate::db::Database;

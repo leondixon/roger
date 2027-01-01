@@ -780,6 +780,7 @@ async fn publishing_an_artifact_again_by_id_replaces_the_users_edit() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test]
 async fn ui_only_rejects_agent_session_on_terminal_card_and_terminal_routes() {
     let (base, state, tmp) = spawn_test_server().await;

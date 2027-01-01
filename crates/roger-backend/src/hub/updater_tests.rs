@@ -72,7 +72,7 @@ impl Hub {
         write_script(
             &hub.root.join("fake-bin/cargo"),
             &format!(
-                r##"echo "$(git rev-parse HEAD)" >> "{builds}"
+                r##"case "$*" in *incremental=true*) echo "$(git rev-parse HEAD)" >> "{builds}";; esac
 grep -q broken {BUILD_INPUT} && echo "error: does not compile" >&2 && exit 1
 out="${{CARGO_TARGET_DIR:-target}}/release"
 mkdir -p "$out"
