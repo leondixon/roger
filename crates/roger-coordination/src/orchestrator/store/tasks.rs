@@ -445,10 +445,10 @@ pub fn queued_start(db: &Database, task_id: &str) -> Result<Option<QueuedStart>,
 }
 
 
-pub fn list_queued_start_ids(db: &Database) -> Result<Vec<String>, String> {
+pub fn list_waiting_in_line_ids(db: &Database) -> Result<Vec<String>, String> {
     db.with_conn(|conn| {
         let mut stmt = conn
-            .prepare(&format!("SELECT id FROM orch_tasks WHERE status = 'queued' AND queued_start IS NOT NULL AND {HERE}"))
+            .prepare(&format!("SELECT id FROM orch_tasks WHERE status = 'queued' AND (queued_start IS NOT NULL OR (held_prompt IS NOT NULL AND queue_reason IS NOT NULL)) AND {HERE}"))
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| r.get(0))

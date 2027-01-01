@@ -158,7 +158,7 @@ async fn detached(work: impl Future<Output = Response> + Send + 'static) -> Resp
 
 
 /// Merges the thread's worktree now, or queues it behind another merge in the same repository.
-async fn merge_now(
+pub(in crate::orchestrator) async fn merge_now(
     state: AppState,
     task: OrchTask,
     repo_dir: PathBuf,
@@ -203,6 +203,22 @@ async fn merge_now(
     if !state.orchestrator.try_claim_active_merge(&id).await {
         drop(merge_guard);
         return merging_resp(task);
+    }
+    // why: cancel and delete take this claim too, so the thread can't be ended from here on.
+    let gone = match store::get_task(&state.db, &id) {
+        Ok(Some(fresh))
+            if fresh.status == OrchTaskStatus::Cancelled
+                && task.status != OrchTaskStatus::Cancelled =>
+        {
+            Some(err_resp(StatusCode::CONFLICT, "Thread was cancelled"))
+        }
+        Ok(Some(_)) => None,
+        Ok(None) => Some(err_resp(StatusCode::NOT_FOUND, "Task not found")),
+        Err(e) => Some(err_resp(StatusCode::INTERNAL_SERVER_ERROR, e)),
+    };
+    if let Some(refusal) = gone {
+        state.orchestrator.release_active_merge(&id).await;
+        return refusal;
     }
     // Pairs with the check in `spawn_task_turn`: a turn and a merge never start together.
     if state.orchestrator.is_task_active(&id).await {
@@ -307,7 +323,6 @@ async fn merge_now(
 
         match merge_res {
             Ok(res) => {
-                bg_state.orchestrator.release_active_merge(&bg_id).await;
                 drop(merge_guard);
                 let finished =
                     finalize_merged_task(&bg_state, &task_merging, res, &merge_wt_path, true, false)

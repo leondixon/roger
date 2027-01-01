@@ -491,6 +491,9 @@ pub(super) async fn finalize_merged_task(
         t.merge_push_error = push_error;
         t
     });
+    // why: Not before the row is written, or a message sent now starts a turn that is then killed.
+    // Not later either: removing the worktree takes this claim itself.
+    state.orchestrator.release_active_merge(&task.id).await;
     state
         .orchestrator
         .publish_event(state, OrchEvent::TaskUpdated { task: updated.clone() });
@@ -786,7 +789,6 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                 remote_name,
                 push_error,
             };
-            state.orchestrator.release_active_merge(&fresh.id).await;
             drop(merge_guard);
             let preserve_updated_at =
                 !fresh.merge_in_progress && fresh.status == OrchTaskStatus::Completed;
@@ -827,7 +829,6 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                     remote_name: None,
                     push_error: None,
                 };
-                state.orchestrator.release_active_merge(&fresh.id).await;
                 drop(merge_guard);
                 finalize_merged_task(&state, &fresh, res, FsPath::new(""), false, false).await;
                 reconciled += 1;
@@ -1074,9 +1075,9 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
     let merge_wt_path = match prepare_merge_worktree(state, &task, &repo_dir, &wt_path_str, &wt_branch).await {
         Ok(p) => p,
         Err(msg) => {
+            clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
             state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
-            clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
             return Attempt::Done(None);
         }
     };
@@ -1117,7 +1118,6 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
 
     match merge_res {
         Ok(res) => {
-            state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
             finalize_merged_task(state, &task, res, &merge_wt_path, true, false).await;
         }
@@ -1128,9 +1128,9 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
             return Attempt::Done(retry.map(Box::new));
         }
         Err(MergeWorktreeError::BadRequest(msg) | MergeWorktreeError::Internal(msg)) => {
+            clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
             state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
-            clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
         }
     }
     Attempt::Done(None)
