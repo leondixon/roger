@@ -1,6 +1,6 @@
 use super::{blocker_err_resp, err_resp};
 use super::super::blockers;
-use super::super::bus::has_remaining_pending_gates;
+use super::super::bus::{has_remaining_pending_gates, MergeClaimGuard};
 use super::super::machine_runs;
 use super::super::media_snapshot;
 use super::super::merge_gate;
@@ -158,6 +158,10 @@ async fn detached(work: impl Future<Output = Response> + Send + 'static) -> Resp
 
 
 /// Merges the thread's worktree now, or queues it behind another merge in the same repository.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "merge_now accepts an optional pre-claimed MergeClaimGuard from ship_testing_task"
+)]
 async fn merge_now(
     state: AppState,
     task: OrchTask,
@@ -166,12 +170,14 @@ async fn merge_now(
     wt_branch: String,
     strategy: MergeStrategy,
     wip_commit_message: Option<String>,
+    existing_claim: Option<MergeClaimGuard>,
 ) -> Response {
     let id = task.id.clone();
     if merge_gate::is_gated(&state, &task).await {
         let status = Some(OrchTaskStatus::Shipping);
         return match queue_merge(&state, &id, strategy, wip_commit_message, status).await {
             Ok(queued) => {
+                drop(existing_claim);
                 maybe_run_queued_merge(state, id).await;
                 queued_resp(queued)
             }
@@ -196,22 +202,45 @@ async fn merge_now(
             Ok(t) => t,
             Err(resp) => return resp,
         };
+        drop(existing_claim);
         maybe_run_queued_merge(state.clone(), id).await;
         return queued_resp(updated);
     };
 
-    if !state.orchestrator.try_claim_active_merge(&id).await {
+    let active_merge_guard = match existing_claim {
+        Some(guard) => guard,
+        None => match state.orchestrator.claim_active_merge(&id) {
+            Some(guard) => guard,
+            None => {
+                drop(merge_guard);
+                return merging_resp(task);
+            }
+        },
+    };
+    let Some(task) = store::get_task(&state.db, &id).ok().flatten() else {
+        drop(active_merge_guard);
         drop(merge_guard);
-        return merging_resp(task);
+        return err_resp(StatusCode::NOT_FOUND, "Task not found");
+    };
+    if task.status == OrchTaskStatus::Cancelled
+        || task.acknowledged_at.is_some()
+        || task.status == OrchTaskStatus::NeedsDecision
+        || task.merged_at.is_some()
+    {
+        drop(active_merge_guard);
+        drop(merge_guard);
+        return err_resp(
+            StatusCode::CONFLICT,
+            "Task state changed before merge could start",
+        );
     }
     // Pairs with the check in `spawn_task_turn`: a turn and a merge never start together.
     if state.orchestrator.is_task_active(&id).await {
-        state.orchestrator.release_active_merge(&id).await;
         return err_resp(StatusCode::CONFLICT, format!("Task '{id}' is already running"));
     }
     // why: asked after claiming, so a hold set meanwhile still sees this merge or stops it.
     if state.orchestrator.update_hold() == UpdateHold::Everything {
-        state.orchestrator.release_active_merge(&id).await;
+        drop(active_merge_guard);
         drop(merge_guard);
         let status = Some(OrchTaskStatus::Shipping);
         return match queue_merge(&state, &id, strategy, wip_commit_message, status).await {
@@ -239,7 +268,6 @@ async fn merge_now(
     ) {
         Ok(Some(t)) => t,
         other => {
-            state.orchestrator.release_active_merge(&id).await;
             return match other {
                 Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
                 _ => err_resp(StatusCode::NOT_FOUND, "Task not found"),
@@ -264,6 +292,7 @@ async fn merge_now(
     let bg_id = id;
     let auto_push_to_origin = resolve_task_auto_push_on_merge(&state, &task_merging);
     tokio::spawn(async move {
+        let _active_merge_guard = active_merge_guard;
         bg_state
             .test_runner
             .stop_task_run(&bg_state, &bg_id, None)
@@ -283,8 +312,8 @@ async fn merge_now(
             Err(msg) => {
                 clear_queued_merge_and_emit_blocked(&bg_state, &task_merging, msg.clone(), None)
                     .await;
-                bg_state.orchestrator.release_active_merge(&bg_id).await;
                 drop(merge_guard);
+                drop(_active_merge_guard);
                 let _ = done_tx.send(Err(MergeWorktreeError::Internal(msg)));
                 return;
             }
@@ -307,11 +336,17 @@ async fn merge_now(
 
         match merge_res {
             Ok(res) => {
-                bg_state.orchestrator.release_active_merge(&bg_id).await;
                 drop(merge_guard);
-                let finished =
-                    finalize_merged_task(&bg_state, &task_merging, res, &merge_wt_path, true, false)
-                        .await;
+                let finished = finalize_merged_task(
+                    &bg_state,
+                    &task_merging,
+                    res,
+                    &merge_wt_path,
+                    true,
+                    false,
+                    Some(_active_merge_guard),
+                )
+                .await;
                 let _ = done_tx.send(Ok(finished));
             }
             Err(err) => {
@@ -325,8 +360,8 @@ async fn merge_now(
                 };
                 clear_queued_merge_and_emit_blocked(&bg_state, &task_merging, message, blocker)
                     .await;
-                bg_state.orchestrator.release_active_merge(&bg_id).await;
                 drop(merge_guard);
+                drop(_active_merge_guard);
                 let _ = done_tx.send(Err(err));
             }
         }
@@ -366,11 +401,10 @@ async fn ship_testing_task(
     let handle = tokio::spawn(async move {
         let id = task.id.clone();
         // Held while the checks are stopped, so no other merge or turn can slip in.
-        if !state.orchestrator.try_claim_active_merge(&id).await {
+        let Some(active_merge_guard) = state.orchestrator.claim_active_merge(&id) else {
             return merging_resp(task);
-        }
+        };
         let ended = end_checks_for_ship(&state, &id, &wt_path).await;
-        state.orchestrator.release_active_merge(&id).await;
         let (queued_strategy, queued_wip) = match ended {
             Ok(queued) => queued,
             Err(resp) => return resp,
@@ -387,6 +421,7 @@ async fn ship_testing_task(
             wt_branch,
             strategy,
             wip_commit_message.or(queued_wip),
+            Some(active_merge_guard),
         )
         .await
     });
@@ -914,9 +949,9 @@ pub(in crate::orchestrator) async fn api_merge_task(
         if tokio::time::timeout(HELD_MERGE_WAIT, released).await.is_err() {
             return err_resp(StatusCode::SERVICE_UNAVAILABLE, HELD_MERGE_ERROR);
         }
-        if !state.orchestrator.try_claim_active_merge(&id).await {
+        let Some(active_merge_guard) = state.orchestrator.claim_active_merge(&id) else {
             return merging_resp(task);
-        }
+        };
 
         let task_pushing = store::update_task(
             &state.db,
@@ -945,6 +980,7 @@ pub(in crate::orchestrator) async fn api_merge_task(
         let bg_base_hint = base_hint.clone();
 
         tokio::spawn(async move {
+            let _active_merge_guard = active_merge_guard;
             let merge_guard = repo_lock.lock_owned().await;
             let push_res =
                 git_diff::push_base_branch_to_origin(&bg_repo_dir, bg_base_hint.as_deref()).await;
@@ -996,7 +1032,7 @@ pub(in crate::orchestrator) async fn api_merge_task(
                         remote_name: Some(res.remote_name),
                         push_error: None,
                     };
-                    bg_state.orchestrator.release_active_merge(&bg_id).await;
+                    drop(_active_merge_guard);
                     drop(merge_guard);
                     bg_state.orchestrator.publish_event(
                         &bg_state,
@@ -1076,7 +1112,7 @@ pub(in crate::orchestrator) async fn api_merge_task(
                         remote_name: Some("origin".to_string()),
                         push_error: Some(err_msg),
                     };
-                    bg_state.orchestrator.release_active_merge(&bg_id).await;
+                    drop(_active_merge_guard);
                     drop(merge_guard);
                     bg_state.orchestrator.publish_event(
                         &bg_state,
@@ -1417,6 +1453,7 @@ pub(in crate::orchestrator) async fn api_merge_task(
             wt_branch,
             git_strategy,
             merge_body.wip_commit_message,
+            None,
         )
         .await
     })
@@ -1459,11 +1496,11 @@ pub(super) async fn api_accept_task(
             Ok(false) => {}
             Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
         }
-        if !state.orchestrator.try_claim_active_merge(&id).await {
+        let Some(active_merge_guard) = state.orchestrator.claim_active_merge(&id) else {
             return err_resp(StatusCode::CONFLICT, "Thread is merging");
-        }
+        };
         let resp = accept_claimed_task(&state, &id, accept_body.close_unmerged).await;
-        state.orchestrator.release_active_merge(&id).await;
+        drop(active_merge_guard);
         // A refusal must not leave a thread whose turn has ended stuck in `testing`.
         if !resp.status().is_success() {
             if let Ok(Some(task)) = store::get_task(&state.db, &id) {

@@ -425,6 +425,7 @@ pub(super) async fn finalize_merged_task(
     worktree: &FsPath,
     emit_merge_completed: bool,
     preserve_updated_at: bool,
+    active_merge_guard: Option<super::bus::MergeClaimGuard>,
 ) -> (OrchTask, MergeWorktreeResult) {
     let recorded_worktree = worktree
         .is_dir()
@@ -532,6 +533,7 @@ pub(super) async fn finalize_merged_task(
     #[cfg(feature = "desktop")]
     crate::auto_fix::on_task_merged(state, &updated, &merged_base_branch).await;
     blockers::settle(state, &updated.id);
+    drop(active_merge_guard);
 
     let kept = remove_merged_worktrees(state, &updated, worktree).await;
     if let Some(reason) = &kept {
@@ -668,14 +670,13 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
         let repo_lock = state.orchestrator.repo_merge_lock_for(&repo_key).await;
         let merge_guard = repo_lock.lock_owned().await;
 
-        if !state.orchestrator.try_claim_active_merge(&task.id).await {
+        let Some(active_merge_guard) = state.orchestrator.claim_active_merge(&task.id) else {
             drop(merge_guard);
             continue;
-        }
+        };
 
         // Re-read task under lock in case it changed concurrently.
         let Some(fresh) = store::get_task(&state.db, &task.id).ok().flatten() else {
-            state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
             continue;
         };
@@ -692,7 +693,6 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                     },
                 );
             }
-            state.orchestrator.release_active_merge(&fresh.id).await;
             drop(merge_guard);
             continue;
         }
@@ -786,12 +786,20 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                 remote_name,
                 push_error,
             };
-            state.orchestrator.release_active_merge(&fresh.id).await;
             drop(merge_guard);
             let preserve_updated_at =
                 !fresh.merge_in_progress && fresh.status == OrchTaskStatus::Completed;
             let worktree = fresh_wt.unwrap_or_default();
-            finalize_merged_task(&state, &fresh, res, &worktree, false, preserve_updated_at).await;
+            finalize_merged_task(
+                &state,
+                &fresh,
+                res,
+                &worktree,
+                false,
+                preserve_updated_at,
+                Some(active_merge_guard),
+            )
+            .await;
             reconciled += 1;
         } else if fresh.merge_in_progress {
             // If `merge_in_progress` was set and the worktree directory was already removed
@@ -827,9 +835,17 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                     remote_name: None,
                     push_error: None,
                 };
-                state.orchestrator.release_active_merge(&fresh.id).await;
                 drop(merge_guard);
-                finalize_merged_task(&state, &fresh, res, FsPath::new(""), false, false).await;
+                finalize_merged_task(
+                    &state,
+                    &fresh,
+                    res,
+                    FsPath::new(""),
+                    false,
+                    false,
+                    Some(active_merge_guard),
+                )
+                .await;
                 reconciled += 1;
             } else {
                 // Backend stopped before git merge landed — reset flag so the user can safely retry.
@@ -845,7 +861,6 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                 )
                 .ok()
                 .flatten();
-                state.orchestrator.release_active_merge(&fresh.id).await;
                 drop(merge_guard);
                 if let Some(t) = updated {
                     state
@@ -855,7 +870,6 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                 reconciled += 1;
             }
         } else {
-            state.orchestrator.release_active_merge(&fresh.id).await;
             drop(merge_guard);
         }
     }
@@ -1032,10 +1046,10 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
         }
     };
 
-    if !state.orchestrator.try_claim_active_merge(&task.id).await {
+    let Some(active_merge_guard) = state.orchestrator.claim_active_merge(&task.id) else {
         drop(merge_guard);
         return Attempt::Done(None);
-    }
+    };
     // A turn may have registered, or the queue been cancelled, before the claim was taken.
     let turn_started = state.orchestrator.is_task_active(&task.id).await;
     let claimed = store::get_task(&state.db, &task.id)
@@ -1043,7 +1057,6 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
         .flatten()
         .filter(|t| t.merge_queued && !turn_started);
     let Some(task) = claimed else {
-        state.orchestrator.release_active_merge(&task.id).await;
         drop(merge_guard);
         return Attempt::Done(None);
     };
@@ -1074,14 +1087,12 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
     let merge_wt_path = match prepare_merge_worktree(state, &task, &repo_dir, &wt_path_str, &wt_branch).await {
         Ok(p) => p,
         Err(msg) => {
-            state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
             clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
             return Attempt::Done(None);
         }
     };
     if !merge_gate::still_clear(state, &task).await {
-        state.orchestrator.release_active_merge(&task.id).await;
         drop(merge_guard);
         let waiting = UpdateOrchTaskParams {
             merge_in_progress: Some(false),
@@ -1117,18 +1128,24 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
 
     match merge_res {
         Ok(res) => {
-            state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
-            finalize_merged_task(state, &task, res, &merge_wt_path, true, false).await;
+            finalize_merged_task(
+                state,
+                &task,
+                res,
+                &merge_wt_path,
+                true,
+                false,
+                Some(active_merge_guard),
+            )
+            .await;
         }
         Err(MergeWorktreeError::Conflict { message, blocker }) => {
-            state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
             let retry = retry_or_block(state, task, message, blocker).await;
             return Attempt::Done(retry.map(Box::new));
         }
         Err(MergeWorktreeError::BadRequest(msg) | MergeWorktreeError::Internal(msg)) => {
-            state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
             clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
         }
@@ -1391,22 +1408,15 @@ pub(crate) async fn maybe_run_queued_merge(state: AppState, task_id: String) {
     if !task.merge_queued {
         return;
     }
-    if !state
-        .orchestrator
-        .try_claim_queued_merge_runner(&task_id)
-        .await
-    {
+    let Some(runner_guard) = state.orchestrator.claim_queued_merge_runner(&task_id) else {
         return;
-    }
+    };
     tokio::spawn(async move {
         let retry = {
+            let _runner_guard = runner_guard;
             let _run = state.orchestrator.begin_merge_run(&task_id).await;
             run_queued_merge_inner(&state, &task_id).await
         };
-        state
-            .orchestrator
-            .release_queued_merge_runner(&task_id)
-            .await;
         // Only now: a quick turn queues its own merge, which needs the runner released.
         match retry {
             Some(MergeRetry::Conflict(retry)) => retry_conflict_resolution(&state, retry).await,

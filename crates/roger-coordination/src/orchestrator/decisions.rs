@@ -527,19 +527,17 @@ pub(super) async fn resolve_decision_locked(
                     continue_task_turn(state.clone(), t.id, prompt, attachments).await;
                 if let Err(e) = sent {
                     let lost = if agreed.is_some() {
-                        Some("the agreed plan changes")
+                        "the agreed plan changes"
                     } else {
-                        switch.is_some().then_some("your answer")
+                        "your answer"
                     };
-                    if let Some(lost) = lost {
-                        plan_replies::reopen_card(state, decision_id)
-                            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-                        return Err((
-                            StatusCode::CONFLICT,
-                            format!("Could not send {lost} to the thread: {e}"),
-                        )
-                            .into());
-                    }
+                    plan_replies::reopen_card(state, decision_id)
+                        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                    return Err((
+                        StatusCode::CONFLICT,
+                        format!("Could not send {lost} to the thread: {e}"),
+                    )
+                        .into());
                 }
             }
         }

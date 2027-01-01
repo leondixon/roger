@@ -587,22 +587,32 @@ impl Drop for TaskRunGuard {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let outcome = state.orchestrator.finish_active_task(&task_id, &run_id).await;
-                if outcome == FinishTaskOutcome::NotActive {
+                if matches!(
+                    outcome,
+                    FinishTaskOutcome::NotActive | FinishTaskOutcome::Superseded
+                ) {
                     return;
                 }
                 state.compute.notify_change();
+                if state.orchestrator.is_task_active(&task_id).await {
+                    return;
+                }
                 if let Ok(Some(current)) = store::get_task(&state.db, &task_id) {
                     if matches!(
                         current.status,
                         OrchTaskStatus::Running | OrchTaskStatus::NeedsApproval
                     ) {
                         state.orchestrator.clear_queued_merge_state(&task_id).await;
+                        if state.orchestrator.is_task_active(&task_id).await {
+                            return;
+                        }
                         let err = "Worker task terminated unexpectedly".to_string();
-                        if let Ok(Some(updated)) = store::update_task(
+                        if let Ok(updated) = store::transition_task(
                             &state.db,
                             &task_id,
+                            &[OrchTaskStatus::Running, OrchTaskStatus::NeedsApproval],
+                            OrchTaskStatus::Failed,
                             UpdateOrchTaskParams {
-                                status: Some(OrchTaskStatus::Failed),
                                 current_activity: Some(None),
                                 error: Some(Some(err.clone())),
                                 merge_queued: Some(false),
@@ -2056,13 +2066,16 @@ fn spawn_turn_pipeline(
                 .acp_manager
                 .terminate_chat_processes(&task.id, leftovers)
                 .await;
+            if state.orchestrator.is_task_active(&task.id).await
+                || state.orchestrator.is_merge_active(&task.id).await
+            {
+                state.compute.notify_change();
+                return;
+            }
             if let Ok(Some(current)) = store::get_task(&state.db, &task.id) {
-                if !matches!(
+                if matches!(
                     current.status,
-                    OrchTaskStatus::Cancelled
-                        | OrchTaskStatus::Completed
-                        | OrchTaskStatus::Failed
-                        | OrchTaskStatus::Paused
+                    OrchTaskStatus::Running | OrchTaskStatus::NeedsApproval
                 ) {
                     let reason = format!(
                         "Paused for compute: {}",
@@ -2070,11 +2083,12 @@ fn spawn_turn_pipeline(
                     );
                     let _ = store::hold_prompt(&state.db, &task.id, &pause_resume_prompt);
                     let _ = store::set_queue_reason(&state.db, &task.id, Some(&reason));
-                    if let Ok(Some(updated)) = store::update_task(
+                    if let Ok(updated) = store::transition_task(
                         &state.db,
                         &task.id,
+                        &[OrchTaskStatus::Running, OrchTaskStatus::NeedsApproval],
+                        OrchTaskStatus::Queued,
                         UpdateOrchTaskParams {
-                            status: Some(OrchTaskStatus::Queued),
                             current_activity: Some(None),
                             compute_paused_at: Some(Some(store::now_rfc3339())),
                             ..Default::default()
@@ -2124,22 +2138,29 @@ fn spawn_turn_pipeline(
                 return;
             }
             if let Some(pause_reason) = super::nodes::parse_worker_paused_for_load_error(&err) {
-                if !current.as_ref().is_some_and(|t| {
+                if state.orchestrator.is_task_active(&task.id).await {
+                    return;
+                }
+                if current.as_ref().is_some_and(|t| {
                     matches!(
                         t.status,
-                        OrchTaskStatus::Cancelled
-                            | OrchTaskStatus::Completed
-                            | OrchTaskStatus::Failed
-                            | OrchTaskStatus::Paused
+                        OrchTaskStatus::Running
+                            | OrchTaskStatus::NeedsApproval
+                            | OrchTaskStatus::Testing
                     )
                 }) {
                     let _ = store::hold_prompt(&state.db, &task.id, &pause_resume_prompt);
                     let _ = store::set_queue_reason(&state.db, &task.id, Some(pause_reason));
-                    if let Ok(Some(updated)) = store::update_task(
+                    if let Ok(updated) = store::transition_task(
                         &state.db,
                         &task.id,
+                        &[
+                            OrchTaskStatus::Running,
+                            OrchTaskStatus::NeedsApproval,
+                            OrchTaskStatus::Testing,
+                        ],
+                        OrchTaskStatus::Queued,
                         UpdateOrchTaskParams {
-                            status: Some(OrchTaskStatus::Queued),
                             current_activity: Some(None),
                             error: Some(None),
                             compute_paused_at: Some(Some(store::now_rfc3339())),
@@ -2187,6 +2208,9 @@ fn spawn_turn_pipeline(
                 return;
             }
             if super::nodes::is_worker_offline_error(&err) {
+                if state.orchestrator.is_task_active(&task.id).await {
+                    return;
+                }
                 // why: a cut off writer has no saved session, so it needs its whole job again.
                 let held = if build_teams::is_writer(&task) {
                     format!("{COMPUTE_PAUSE_RESUME_PROMPT}\n\nYour job:\n{}", task.goal)
@@ -2195,11 +2219,16 @@ fn spawn_turn_pipeline(
                 };
                 let _ = store::hold_prompt(&state.db, &task.id, &held);
                 let _ = store::set_queue_reason(&state.db, &task.id, Some("Worker offline"));
-                if let Ok(Some(updated)) = store::update_task(
+                if let Ok(updated) = store::transition_task(
                     &state.db,
                     &task.id,
+                    &[
+                        OrchTaskStatus::Running,
+                        OrchTaskStatus::NeedsApproval,
+                        OrchTaskStatus::Testing,
+                    ],
+                    OrchTaskStatus::Queued,
                     UpdateOrchTaskParams {
-                        status: Some(OrchTaskStatus::Queued),
                         current_activity: Some(None),
                         error: Some(None),
                         ..Default::default()
@@ -2218,6 +2247,9 @@ fn spawn_turn_pipeline(
                 Err(e) => eprintln!("[orchestrator] failed to rest {}: {e}", task.id),
             }
             state.orchestrator.clear_queued_merge_state(&task.id).await;
+            if state.orchestrator.is_task_active(&task.id).await {
+                return;
+            }
             let stopped_loop_state = current.as_ref().filter(|t| t.has_active_loop()).map(|t| {
                 let mut st = t
                     .loop_state
@@ -2228,11 +2260,16 @@ fn spawn_turn_pipeline(
                 st.stop_after_current = false;
                 Some(st)
             });
-            if let Ok(Some(updated)) = store::update_task(
+            if let Ok(updated) = store::transition_task(
                 &state.db,
                 &task.id,
+                &[
+                    OrchTaskStatus::Running,
+                    OrchTaskStatus::NeedsApproval,
+                    OrchTaskStatus::Testing,
+                ],
+                OrchTaskStatus::Failed,
                 UpdateOrchTaskParams {
-                    status: Some(OrchTaskStatus::Failed),
                     current_activity: Some(None),
                     error: Some(Some(err.clone())),
                     merge_queued: Some(false),

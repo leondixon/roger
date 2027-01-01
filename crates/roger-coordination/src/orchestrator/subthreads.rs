@@ -802,6 +802,25 @@ pub fn on_event(state: &AppState, event: &OrchEvent) {
     match event {
         OrchEvent::TaskUpdated { task } => {
             if let Some(parent_id) = task.parent_task_id.as_deref() {
+                if matches!(
+                    task.status,
+                    OrchTaskStatus::Completed
+                        | OrchTaskStatus::ReadyToShip
+                        | OrchTaskStatus::Failed
+                ) {
+                    match waits::clear_held_for(&state.db, parent_id, &task.id, Finished) {
+                        Ok(true) => {
+                            let _ = publish_current(state, parent_id);
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            eprintln!(
+                                "[orchestrator] could not clear held wait for {parent_id} on {}: {e}",
+                                task.id
+                            );
+                        }
+                    }
+                }
                 if is_finished(task.status)
                     || machine_runs::needs_reopening(&state.db, task).unwrap_or(false)
                 {
@@ -1573,6 +1592,15 @@ pub async fn cancel_with_subthreads(
     id: &str,
 ) -> Result<Option<OrchTask>, String> {
     waits::remove_waits(&state.db, id, None, Finished)?;
+    state.db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_clank_slices SET state = 'handed_back', updated_at = ?2
+             WHERE lead_task_id = ?1 AND state IN ('waiting', 'running', 'merging')",
+            rusqlite::params![id, store::now_rfc3339()],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })?;
     let subs = open_subthreads(&state.db, id)?;
     let card = store::pending_results(&state.db, id)?;
     let cancelled = cancel_task_impl(state, id).await?;

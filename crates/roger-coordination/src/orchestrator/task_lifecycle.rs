@@ -239,6 +239,9 @@ pub(crate) async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Optio
     let Some(task) = store::get_task(&state.db, id)? else {
         return Ok(None);
     };
+    if state.orchestrator.is_merge_active(id).await || task.merge_in_progress {
+        return Err("Cannot cancel thread while a git merge is in progress".to_string());
+    }
     let stopped_loop_state = stopped_loop_state_for(&task, LoopStopReason::Cancelled);
     let leftovers = state.acp_manager.snapshot_chat_processes(id).await;
     state.test_runner.stop_task_run(state, id, None).await;
@@ -493,6 +496,27 @@ pub async fn discard_unstarted_task(state: &AppState, task_id: &str) {
 }
 
 
+async fn settle_interrupted_testing(state: &AppState, task: &OrchTask) -> Result<bool, String> {
+    let settled = settle_interrupted_checks(state, task).await?;
+    if settled && task.loop_state.as_ref().is_some_and(|ls| ls.phase != LoopPhase::Stopped) {
+        if let Some(loop_state) = stopped_loop_state_for(task, LoopStopReason::TurnError) {
+            if let Ok(Some(updated)) = store::update_task(
+                &state.db,
+                &task.id,
+                UpdateOrchTaskParams {
+                    loop_state: Some(loop_state),
+                    ..Default::default()
+                },
+            ) {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+            }
+        }
+    }
+    Ok(settled)
+}
+
 /// Reconcile orphaned `running`, `needs_approval`, `needs_decision`, and stale `queued` tasks
 /// on backend startup (skipping tasks handed off by a planned dev reload).
 pub async fn reconcile_interrupted_tasks(state: &AppState, skip_task_ids: &HashSet<String>) -> usize {
@@ -521,7 +545,7 @@ pub async fn reconcile_interrupted_tasks(state: &AppState, skip_task_ids: &HashS
 
         // These have no turn to resume, so a dev reload handoff does not cover them.
         let finished = match task.status {
-            OrchTaskStatus::Testing => Some(settle_interrupted_checks(state, &task).await),
+            OrchTaskStatus::Testing => Some(settle_interrupted_testing(state, &task).await),
             OrchTaskStatus::Shipping => Some(resume_shipping(state, &task).await),
             OrchTaskStatus::Completed => Some(settle_legacy_completed(state, &task).await),
             _ => None,
@@ -688,9 +712,19 @@ pub async fn reconcile_stale_runtime_tasks(state: &AppState, min_stale_age: Dura
             task.status,
             OrchTaskStatus::Running
                 | OrchTaskStatus::NeedsApproval
+                | OrchTaskStatus::NeedsDecision
                 | OrchTaskStatus::Testing
                 | OrchTaskStatus::Shipping
+                | OrchTaskStatus::Completed
+                | OrchTaskStatus::ReadyToShip
         ) {
+            continue;
+        }
+        if matches!(
+            task.status,
+            OrchTaskStatus::Completed | OrchTaskStatus::ReadyToShip
+        ) && !task.merge_in_progress
+        {
             continue;
         }
         if state.orchestrator.is_task_active(&task.id).await
@@ -706,8 +740,57 @@ pub async fn reconcile_stale_runtime_tasks(state: &AppState, min_stale_age: Dura
             continue;
         }
 
+        if matches!(
+            task.status,
+            OrchTaskStatus::Completed | OrchTaskStatus::ReadyToShip
+        ) {
+            if task.merge_in_progress && !state.orchestrator.is_merge_active(&task.id).await {
+                if let Ok(Some(updated)) = store::update_task(
+                    &state.db,
+                    &task.id,
+                    UpdateOrchTaskParams {
+                        merge_in_progress: Some(false),
+                        ..Default::default()
+                    },
+                ) {
+                    state
+                        .orchestrator
+                        .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                    reconciled += 1;
+                }
+            }
+            continue;
+        }
+
+        if task.status == OrchTaskStatus::NeedsDecision {
+            if store::count_pending_decisions_for_task(&state.db, &task.id).unwrap_or(0) == 0 {
+                if let Ok(updated) = store::transition_task(
+                    &state.db,
+                    &task.id,
+                    &[OrchTaskStatus::NeedsDecision],
+                    OrchTaskStatus::Paused,
+                    UpdateOrchTaskParams {
+                        current_activity: Some(None),
+                        ..Default::default()
+                    },
+                ) {
+                    state
+                        .orchestrator
+                        .publish_event(state, OrchEvent::TaskUpdated { task: updated.clone() });
+                    if let Err(e) = subthreads::hold_parent_of(state, &updated) {
+                        eprintln!(
+                            "[orchestrator] failed to hold the parent of {}: {e}",
+                            updated.id
+                        );
+                    }
+                    reconciled += 1;
+                }
+            }
+            continue;
+        }
+
         let finished = match task.status {
-            OrchTaskStatus::Testing => Some(settle_interrupted_checks(state, &task).await),
+            OrchTaskStatus::Testing => Some(settle_interrupted_testing(state, &task).await),
             OrchTaskStatus::Shipping => Some(
                 if state.orchestrator.has_queued_merge_runner(&task.id).await {
                     Ok(false)
@@ -739,11 +822,12 @@ pub async fn reconcile_stale_runtime_tasks(state: &AppState, min_stale_age: Dura
 
         state.orchestrator.clear_queued_merge_state(&task.id).await;
         state.orchestrator.clear_live_transcript(&task.id).await;
-        if let Ok(Some(updated)) = store::update_task(
+        if let Ok(updated) = store::transition_task(
             &state.db,
             &task.id,
+            &[task.status],
+            OrchTaskStatus::Paused,
             UpdateOrchTaskParams {
-                status: Some(OrchTaskStatus::Paused),
                 current_activity: Some(Some(reason.to_string())),
                 merge_queued: Some(false),
                 merge_queued_strategy: Some(None),
@@ -752,7 +836,13 @@ pub async fn reconcile_stale_runtime_tasks(state: &AppState, min_stale_age: Dura
         ) {
             state
                 .orchestrator
-                .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                .publish_event(state, OrchEvent::TaskUpdated { task: updated.clone() });
+            if let Err(e) = subthreads::hold_parent_of(state, &updated) {
+                eprintln!(
+                    "[orchestrator] failed to hold the parent of {}: {e}",
+                    updated.id
+                );
+            }
             reconciled += 1;
         }
     }
@@ -775,6 +865,9 @@ pub(super) fn publish_task_deleted(state: &AppState, task: super::types::OrchTas
 
 pub(super) async fn delete_thread(state: &AppState, task: &OrchTask) -> Result<bool, String> {
     let id = task.id.as_str();
+    if state.orchestrator.is_merge_active(id).await || task.merge_in_progress {
+        return Err("Cannot delete thread while a git merge is in progress".to_string());
+    }
     let leftovers = state.acp_manager.snapshot_chat_processes(id).await;
     state.test_runner.stop_task_run(state, id, None).await;
     state.orchestrator.stop_active_task(id).await;
