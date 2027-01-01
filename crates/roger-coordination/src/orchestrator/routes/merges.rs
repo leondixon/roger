@@ -323,7 +323,6 @@ pub(in crate::orchestrator) async fn merge_now(
 
         match merge_res {
             Ok(res) => {
-                bg_state.orchestrator.release_active_merge(&bg_id).await;
                 drop(merge_guard);
                 let finished =
                     finalize_merged_task(&bg_state, &task_merging, res, &merge_wt_path, true, false)
