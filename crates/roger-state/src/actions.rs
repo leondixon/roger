@@ -920,9 +920,10 @@ impl AppState {
                     } else {
                         self.active_standalone_chat_id.clone()
                     };
+                let now = self.now_iso();
                 if let Some(chat) = self.standalone_chats.iter_mut().find(|c| c.id == chat_id) {
                     chat.status = OrchStandaloneChatStatus::Archived;
-                    chat.updated_at = "just now".to_string();
+                    chat.updated_at = now;
                 }
                 self.active_standalone_chat_id = next_after;
                 self.close_chat_card_if_empty();
@@ -944,9 +945,10 @@ impl AppState {
                         ..PatchStandaloneChatBody::default()
                     },
                 };
+                let now = self.now_iso();
                 if let Some(chat) = self.standalone_chats.iter_mut().find(|c| c.id == chat_id) {
                     chat.status = OrchStandaloneChatStatus::Open;
-                    chat.updated_at = "just now".to_string();
+                    chat.updated_at = now;
                 }
                 self.active_standalone_chat_id = Some(chat_id);
                 self.archived_chats_popover_open = false;

@@ -11,7 +11,7 @@ use roger_protocol::{
     OrchDecisionOption, OrchDecisionQuestion, OrchEvent, OrchPlanSideChat, OrchStandaloneChat,
     OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchTask, OrchTaskBlocker,
     OrchTaskMessage, OrchTaskStatus, PlanCommand, PlanReply, PlanSideChatResponse, Project,
-    SettingsCommand, StandaloneChatResponse, StreamCommand, StreamEvent, StreamTarget, TaskCommand,
+    ServerEvent, SettingsCommand, StandaloneChatResponse, StreamCommand, StreamEvent, StreamTarget, TaskCommand,
     TaskReply, ThreadCatchUp,
 };
 use roger_state::features::cards::catch_up::CardCatchUpEntry;
@@ -1903,16 +1903,13 @@ fn a_chat_row_shows_the_state_of_the_thread_it_is_about() {
 }
 
 #[test]
-fn a_chat_waiting_on_a_decision_is_listed_first_and_links_to_the_thread() {
+fn a_chat_waiting_on_a_decision_links_to_the_thread() {
     let mut state = live();
     state.tasks = vec![task("task-7", "Fix the export", OrchTaskStatus::NeedsDecision)];
     state.active_standalone_chat_id = Some("a".into());
     let mut harness = harness(state);
     dispatch(&mut harness, ChatsAction::SetStandaloneOpen(true));
     assert!(shown(&mut harness, "standalone-decision-strip"));
-    let shown_frame = frame(&mut harness);
-    let y = |id: &str| shown_frame.ui_tree.find_by_test_id(id).expect(id).bounds.y;
-    assert!(y("standalone-tab-a") < y("standalone-tab-b"));
 
     click(&mut harness, "standalone-decision-open");
     assert_eq!(harness.state().inspector_task_id, None);
@@ -1924,6 +1921,84 @@ fn a_chat_waiting_on_a_decision_is_listed_first_and_links_to_the_thread() {
     let mut harness = self::harness(quiet);
     dispatch(&mut harness, ChatsAction::SetStandaloneOpen(true));
     assert!(!shown(&mut harness, "standalone-decision-strip"));
+}
+
+fn listed_chats(harness: &mut Harness) -> Vec<&'static str> {
+    let shown = frame(harness);
+    let mut rows: Vec<(f32, &'static str)> = ["a", "b", "c", "z"]
+        .into_iter()
+        .filter_map(|id| {
+            let row = shown
+                .ui_tree
+                .find_by_test_id(&format!("standalone-tab-{id}"))?;
+            Some((row.bounds.y, id))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, id)| id).collect()
+}
+
+fn selected_chat(harness: &mut Harness) -> Vec<&'static str> {
+    let shown = frame(harness);
+    ["a", "b", "c"]
+        .into_iter()
+        .filter(|id| {
+            shown
+                .ui_tree
+                .find_by_test_id(&format!("standalone-tab-{id}"))
+                .is_some_and(|row| row.selected)
+        })
+        .collect()
+}
+
+#[test]
+fn chats_are_listed_by_last_activity_and_a_new_message_moves_its_chat_to_the_top() {
+    let mut state = live();
+    state.tasks = vec![task("task-7", "Fix the export", OrchTaskStatus::NeedsDecision)];
+    state.standalone_chats.push(chat("c", "Plan the release", 3));
+    for (id, updated_at) in [
+        ("a", "2026-12-25T10:00:00.000000Z"),
+        ("b", "2026-12-25T12:00:00.000000Z"),
+        ("c", "2026-12-25T11:00:00.000000Z"),
+        ("z", "2026-12-25T13:00:00.000000Z"),
+    ] {
+        let chat = state.standalone_chats.iter_mut().find(|c| c.id == id);
+        chat.expect(id).updated_at = updated_at.into();
+    }
+    let mut harness = harness(state);
+    dispatch(&mut harness, ChatsAction::SetStandaloneOpen(true));
+    assert_eq!(listed_chats(&mut harness), ["b", "c", "a"]);
+    assert_eq!(selected_chat(&mut harness), ["a"]);
+    shoot(&mut harness, "chat-order-before");
+
+    let mut saved = message("m3", "user", "And the header row?");
+    saved.created_at = "2026-12-25T14:00:00.000000Z".into();
+    let target = StreamTarget::StandaloneChat {
+        chat_id: "a".into(),
+    };
+    harness.state_mut().apply_stream_event(
+        &target,
+        StreamEvent::UserMessage(serde_json::to_value(saved).expect("a message")),
+    );
+    assert_eq!(listed_chats(&mut harness), ["a", "b", "c"]);
+    assert_eq!(selected_chat(&mut harness), ["a"]);
+    shoot(&mut harness, "chat-order-after");
+
+    let mut elsewhere = chat("c", "Plan the release", 3);
+    elsewhere.updated_at = "2026-12-25T15:00:00.000000Z".into();
+    harness
+        .state_mut()
+        .apply_server_event(ServerEvent::OrchestratorEvent(
+            OrchEvent::StandaloneChatUpdated {
+                side_chat: Box::new(elsewhere),
+            },
+        ));
+    assert_eq!(listed_chats(&mut harness), ["c", "a", "b"]);
+    assert_eq!(selected_chat(&mut harness), ["a"]);
+
+    click(&mut harness, "standalone-archived");
+    assert!(shown(&mut harness, "standalone-restore-z"));
+    assert!(!shown(&mut harness, "standalone-restore-a"));
 }
 
 #[test]
