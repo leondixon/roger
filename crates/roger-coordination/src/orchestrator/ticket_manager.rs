@@ -713,7 +713,11 @@ fn queued_placement(
     local_err: Option<&str>,
 ) -> NodePlacement {
     let placed_here = task.node_id.as_deref().is_none_or(|n| n.trim().is_empty());
-    if was_held && placed_here && !hub_keeps_off(state, task) {
+    let blocked_here = state.db.get_settings().is_ok_and(|s| s.local_no_project_work)
+        && (state.server.is_hub()
+            || task.project_id.as_deref().is_some_and(|p| !p.trim().is_empty()))
+        && !super::machine_runs::is_fixed_to_machine(&state.db, &task.id).unwrap_or(false);
+    if was_held && placed_here && !hub_keeps_off(state, task) && !blocked_here {
         return NodePlacement::Local;
     }
     WorkerNodeManager::select_node_for_task(state, task, project, local_err)
@@ -1317,8 +1321,15 @@ pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<
         Some(node_id) => NodePlacement::Remote(node_id.to_string()),
         None => WorkerNodeManager::select_node_for_task(state, &task, project.as_ref(), None),
     };
+    let has_project = task
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let local_blocked = has_project
+        && state.db.get_settings().is_ok_and(|s| s.local_no_project_work);
     // why: Start now skips waiting for capacity, but must not turn a hub wait into a run here.
-    if state.server.is_hub() {
+    if state.server.is_hub() || local_blocked {
         match &placement {
             NodePlacement::WaitForNode { reason, .. } => {
                 return wait_in_line(state, &task.id, reason);

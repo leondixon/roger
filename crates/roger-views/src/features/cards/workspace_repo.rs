@@ -1,4 +1,6 @@
-use super::shell::{body, footer, head_with_controls, prose, row, CardButton};
+use super::head::{source_badge};
+use super::card_header::{card_header, CardHeader};
+use super::shell::{body, footer, prose, row, CardButton};
 use super::{tool_buttons, tool_note};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
@@ -41,15 +43,6 @@ pub fn build_workspace_repo_card(
         RepoCardAction::Create => "New workspace",
         RepoCardAction::Remove => "Remove repo from workspace",
     };
-    let details = card
-        .source_title
-        .as_deref()
-        .map(str::trim)
-        .filter(|source| !source.is_empty())
-        .map(|source| badge(format!("From: {source}"), Tone::Neutral, tokens))
-        .into_iter()
-        .collect();
-
     let mut content = body(ctx, &format!("workspace-repo-body-{}", card.id));
     if done {
         let target = ctx.state.workspace_repo_target(card);
@@ -144,14 +137,13 @@ pub fn build_workspace_repo_card(
         )
     };
 
-    base.child(head_with_controls(
-        ctx,
-        title,
-        tokens.accent_text,
-        details,
-        None,
-        (index, total),
-    ))
+    base.child({
+        let mut header =
+            CardHeader::new(ctx, deck, title, tokens.accent_text, (index, total));
+        header.title = &card.repo;
+        header.extras.extend(source_badge(card.source_title.as_deref(), tokens));
+        card_header(ctx, header)
+    })
     .child(divider(tokens))
     .child(content)
     .child(divider(tokens))

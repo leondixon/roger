@@ -593,6 +593,7 @@ pub struct PlanReading {
     changes_only: Option<bool>,
     pub comparing: bool,
     pub summary_open: bool,
+    pub overview_open: bool,
     expanded: HashMap<String, bool>,
     focus: Option<String>,
 }
@@ -648,6 +649,20 @@ impl AppState {
             .chain(&view.outline.details)
             .filter(|section| !changes_only || section.status != PlanSectionStatus::Unchanged)
             .filter(|section| reading.comparing || section.status != PlanSectionStatus::Removed)
+            .collect()
+    }
+
+    pub fn plan_overview_sections<'a>(
+        &'a self,
+        decision_id: &str,
+        view: &'a PlanDocumentView,
+    ) -> Vec<&'a PlanDisplaySection> {
+        let shown = self.plan_detail_sections(decision_id, view);
+        view.outline
+            .overview
+            .iter()
+            .filter(|section| !shown.iter().any(|other| other.id == section.id))
+            .filter(|section| section.status != PlanSectionStatus::Removed)
             .collect()
     }
 

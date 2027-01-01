@@ -196,7 +196,7 @@ fn is_non_selectable_control(el: &Element) -> bool {
                 | Role::Menu
                 | Role::Tooltip
         )
-        || matches!(el.test_id.as_deref(), Some("card-head" | "request-head"))
+        || matches!(el.test_id.as_deref(), Some("card-head"))
 }
 
 fn is_decorative_glyph(text: &str) -> bool {
