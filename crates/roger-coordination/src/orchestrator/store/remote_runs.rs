@@ -131,24 +131,6 @@ pub fn abandon_remote_runs(db: &Database, task_id: &str) -> Result<(), String> {
     })
 }
 
-pub fn add_remote_run_partial(
-    db: &Database,
-    task_id: &str,
-    run_id: &str,
-    message_id: &str,
-) -> Result<(), String> {
-    db.with_conn(|conn| {
-        conn.execute(
-            "UPDATE orch_remote_runs
-             SET partial_message_ids_json = json_insert(partial_message_ids_json, '$[#]', ?3)
-             WHERE task_id = ?1 AND run_id = ?2",
-            params![task_id, run_id, message_id],
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-    })
-}
-
 /// why: a stopped, cancelled, merged or moved thread no longer wants its old run's result.
 pub fn is_run_awaited(db: &Database, run: &RemoteRun) -> Result<bool, String> {
     if run.state != RemoteRunState::Waiting {

@@ -282,13 +282,16 @@ async fn catch_up_stops_turns_and_removes_task_worktrees_after_a_restart() {
         matches!(f, WorkerToHubFrame::TaskTurnFinished { .. })
     })
     .await;
-    let waiting = tokio::spawn(async move {
-        loop {
-            socket.next().await;
-        }
-    });
-    eventually("the delivered result is dropped", || kept_results(&data_dir) == 0).await;
-    waiting.abort();
+    assert_eq!(kept_results(&data_dir), 1, "kept until the hub has saved it");
+    send(
+        &mut socket,
+        HubToWorkerFrame::CatchUp(CatchUp {
+            accepted: vec!["run_repo".to_string()],
+            ..Default::default()
+        }),
+    )
+    .await;
+    eventually("the accepted result is dropped", || kept_results(&data_dir) == 0).await;
     worker.handle.abort();
 
     let worker = Worker::start(&data_dir).await;

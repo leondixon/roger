@@ -307,6 +307,13 @@ struct ActiveRemoteRun {
     progress_tx: mpsc::Sender<RemoteTurnEvent>,
 }
 
+#[derive(PartialEq, Eq)]
+enum TurnReceipt {
+    Applying,
+    BeingSaved,
+    NotNeeded,
+}
+
 type LoopCounts = Arc<std::sync::Mutex<HashMap<String, usize>>>;
 
 /// why: a connection leaves the map as soon as it is told to stop, while its loop may still send.
@@ -436,6 +443,8 @@ pub struct WorkerNodeManager {
     connections: Arc<Mutex<HashMap<String, LiveConnection>>>,
     pending_rpcs: Arc<Mutex<HashMap<String, PendingRpc>>>,
     active_runs: Arc<Mutex<HashMap<String, ActiveRemoteRun>>>,
+    /// why: the worker drops its copy once told, so a run stays here until its reply is stored.
+    saving_runs: std::sync::Mutex<HashSet<String>>,
     remote_permissions: Arc<Mutex<HashMap<String, RemotePermissionEntry>>>,
     pending_launcher_node: Arc<std::sync::Mutex<Option<String>>>,
     pending_launcher_repo: Arc<std::sync::Mutex<Option<String>>>,
@@ -482,6 +491,7 @@ impl WorkerNodeManager {
             connections: Arc::new(Mutex::new(HashMap::new())),
             pending_rpcs: Arc::new(Mutex::new(HashMap::new())),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
+            saving_runs: std::sync::Mutex::default(),
             remote_permissions: Arc::new(Mutex::new(HashMap::new())),
             pending_launcher_node: Arc::new(std::sync::Mutex::new(None)),
             pending_launcher_repo: Arc::new(std::sync::Mutex::new(None)),
@@ -1079,7 +1089,49 @@ impl WorkerNodeManager {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
+        while self.results_being_saved() > 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         released.len()
+    }
+
+    pub fn results_being_saved(&self) -> usize {
+        lock(&self.saving_runs).len()
+    }
+
+    /// why: an unsaved result stays with its worker, which sends it again on the next connection.
+    pub(super) fn leave_result_with_worker(&self, run_id: &str) {
+        lock(&self.saving_runs).remove(run_id);
+    }
+
+    pub(super) async fn accept_saved_result(&self, state: &AppState, task_id: &str, run_id: &str) {
+        if !lock(&self.saving_runs).contains(run_id) {
+            return;
+        }
+        let settled = store::get_remote_run(&state.db, task_id, run_id).and_then(|row| {
+            store::set_remote_run_state(
+                &state.db,
+                task_id,
+                run_id,
+                store::RemoteRunState::Settled,
+            )?;
+            Ok(row)
+        });
+        lock(&self.saving_runs).remove(run_id);
+        match settled {
+            Ok(Some(row)) => self.accept_result(&row.node_id, run_id).await,
+            Ok(None) => {}
+            Err(e) => eprintln!("[orchestrator] cannot settle the run of {task_id}: {e}"),
+        }
+    }
+
+    async fn accept_result(&self, node_id: &str, run_id: &str) {
+        let catch_up = CatchUp {
+            accepted: vec![run_id.to_string()],
+            ..Default::default()
+        };
+        // why: a worker that is away offers the result again, and is told then.
+        let _ = self.send_frame(node_id, HubToWorkerFrame::CatchUp(catch_up)).await;
     }
 
     /// why: a restart that was called off has to get its workers back.
@@ -1576,12 +1628,9 @@ impl WorkerNodeManager {
             }
             WorkerToHubFrame::TurnRecovered(turn) => {
                 let run_id = turn.run_id.clone();
-                self.apply_finished_turn(state, node_id, *turn).await;
-                let catch_up = CatchUp {
-                    accepted: vec![run_id],
-                    ..Default::default()
-                };
-                let _ = self.send_frame(node_id, HubToWorkerFrame::CatchUp(catch_up)).await;
+                if self.apply_finished_turn(state, node_id, *turn).await == TurnReceipt::NotNeeded {
+                    self.accept_result(node_id, &run_id).await;
+                }
             }
             WorkerToHubFrame::WorkerHeartbeat(hb) => {
                 self.forget_runs_of_legacy_worker(state, node_id).await;
@@ -1690,11 +1739,15 @@ impl WorkerNodeManager {
                 let tx = {
                     let mut guard = self.active_runs.lock().await;
                     if guard.get(&task_id).is_some_and(|r| r.run_id == run_id) {
+                        lock(&self.saving_runs).insert(run_id.clone());
                         guard.remove(&task_id).map(|r| r.progress_tx)
                     } else {
                         None
                     }
                 };
+                if tx.is_none() && !self.still_wants_result(state, &task_id, &run_id) {
+                    self.accept_result(node_id, &run_id).await;
+                }
                 if let Some(tx) = tx {
                     let _ = tx
                         .send(RemoteTurnEvent::Finished {
@@ -1966,10 +2019,12 @@ impl WorkerNodeManager {
         let mut turns_received = 0u32;
         let mut reported: HashSet<String> = HashSet::new();
         for turn in report.finished {
-            reported.insert(turn.run_id.clone());
-            catch_up.accepted.push(turn.run_id.clone());
-            if self.apply_finished_turn(state, node_id, turn).await {
-                turns_received += 1;
+            let run_id = turn.run_id.clone();
+            reported.insert(run_id.clone());
+            match self.apply_finished_turn(state, node_id, turn).await {
+                TurnReceipt::Applying => turns_received += 1,
+                TurnReceipt::BeingSaved => {}
+                TurnReceipt::NotNeeded => catch_up.accepted.push(run_id),
             }
         }
         for turn in report.running {
@@ -1991,15 +2046,9 @@ impl WorkerNodeManager {
             }
         }
 
-        let dispatched_here: HashSet<String> = self
-            .active_runs
-            .lock()
-            .await
-            .values()
-            .map(|run| run.run_id.clone())
-            .collect();
+        let in_hand = self.runs_in_hand().await;
         for row in store::unsettled_remote_runs_on(&state.db, node_id).unwrap_or_default() {
-            if !reported.contains(&row.run_id) && !dispatched_here.contains(&row.run_id) {
+            if !reported.contains(&row.run_id) && !in_hand.contains(&row.run_id) {
                 self.requeue_lost_run(state, &row);
             }
         }
@@ -2044,6 +2093,26 @@ impl WorkerNodeManager {
                 );
             });
         }
+    }
+
+    /// why: active runs are read first, as a finished one joins the saving ones before it leaves.
+    async fn runs_in_hand(&self) -> HashSet<String> {
+        let mut runs: HashSet<String> = self
+            .active_runs
+            .lock()
+            .await
+            .values()
+            .map(|run| run.run_id.clone())
+            .collect();
+        runs.extend(lock(&self.saving_runs).iter().cloned());
+        runs
+    }
+
+    fn still_wants_result(&self, state: &AppState, task_id: &str, run_id: &str) -> bool {
+        lock(&self.saving_runs).contains(run_id)
+            || store::get_remote_run(&state.db, task_id, run_id)
+                .and_then(|row| row.map_or(Ok(false), |row| store::is_run_awaited(&state.db, &row)))
+                .unwrap_or(true)
     }
 
     fn catch_up_for(&self, node_id: &str) -> Option<WorkerCatchUp> {
@@ -2137,19 +2206,43 @@ impl WorkerNodeManager {
         state: &AppState,
         node_id: &str,
         turn: FinishedTurn,
-    ) -> bool {
+    ) -> TurnReceipt {
+        if lock(&self.saving_runs).contains(&turn.run_id) {
+            return TurnReceipt::BeingSaved;
+        }
         let Some(row) = store::get_remote_run(&state.db, &turn.task_id, &turn.run_id)
             .ok()
             .flatten()
             .filter(|row| row.node_id == node_id)
         else {
-            return false;
+            return TurnReceipt::NotNeeded;
         };
         if row.state == store::RemoteRunState::Settled {
-            return false;
+            return TurnReceipt::NotNeeded;
         }
         let applied = store::is_run_awaited(&state.db, &row).unwrap_or(false)
             && self.reattach_run(state, &row).await;
+        let run = if applied {
+            let mut runs = self.active_runs.lock().await;
+            let run = runs
+                .get(&row.task_id)
+                .is_some_and(|run| run.run_id == row.run_id)
+                .then(|| runs.remove(&row.task_id))
+                .flatten();
+            if run.is_some() {
+                lock(&self.saving_runs).insert(row.run_id.clone());
+            }
+            run
+        } else {
+            None
+        };
+        if let Some(run) = run {
+            let _ = run
+                .progress_tx
+                .send(RemoteTurnEvent::Recovered(Box::new(turn)))
+                .await;
+            return TurnReceipt::Applying;
+        }
         if let Err(e) = store::set_remote_run_state(
             &state.db,
             &row.task_id,
@@ -2160,21 +2253,8 @@ impl WorkerNodeManager {
         }
         if !applied {
             self.note_unapplied_turn(state, node_id, &turn);
-            return false;
         }
-        let tx = self
-            .active_runs
-            .lock()
-            .await
-            .remove(&row.task_id)
-            .map(|r| r.progress_tx);
-        match tx {
-            Some(tx) => tx
-                .send(RemoteTurnEvent::Recovered(Box::new(turn)))
-                .await
-                .is_ok(),
-            None => false,
-        }
+        TurnReceipt::NotNeeded
     }
 
     fn note_unapplied_turn(&self, state: &AppState, node_id: &str, turn: &FinishedTurn) {
@@ -2241,15 +2321,9 @@ impl WorkerNodeManager {
         }
         lock(&self.reporters).remove(node_id);
         lock(&self.returning).remove(node_id);
-        let live: HashSet<String> = self
-            .active_runs
-            .lock()
-            .await
-            .values()
-            .map(|run| run.run_id.clone())
-            .collect();
+        let in_hand = self.runs_in_hand().await;
         for row in store::unsettled_remote_runs_on(&state.db, node_id).unwrap_or_default() {
-            if !live.contains(&row.run_id) {
+            if !in_hand.contains(&row.run_id) {
                 self.requeue_lost_run(state, &row);
             }
         }
@@ -5697,9 +5771,6 @@ impl WorkerNodeManager {
                             for event in held_back.drain(..) {
                                 let _ = acp_tx.send(event).await;
                             }
-                            if let Err(e) = store::set_remote_run_state(&state.db, &task.id, &run_id, store::RemoteRunState::Settled) {
-                                eprintln!("[orchestrator] cannot settle the run of {}: {e}", task.id);
-                            }
                             if let Some(sid) = acp_session_id.filter(|s| !s.trim().is_empty()) {
                                 let _ = state.db.upsert_acp_session(&crate::db::PersistedAcpSession {
                                     chat_id: task.id.clone(),
@@ -5783,6 +5854,8 @@ impl WorkerNodeManager {
             }
         }
 
+        // why: the runner stores the reply once this closes, and the branch work below can be slow.
+        drop(acp_tx);
         self.clear_dispatch(&node_id, &task.id);
         self.active_runs.lock().await.remove(&task.id);
         // why: an awaited turn is still running over there and keeps calling tools with this token.
@@ -12753,6 +12826,14 @@ mod returning_worker_tests {
             .await
         }
 
+        async fn accepted(&mut self) -> Vec<String> {
+            self.next_matching(|frame| match frame {
+                HubToWorkerFrame::CatchUp(c) if !c.accepted.is_empty() => Some(c.accepted),
+                _ => None,
+            })
+            .await
+        }
+
         async fn report(&mut self, report: ReturnReport) {
             self.send(WorkerToHubFrame::ReturnReport(Box::new(report))).await;
             self.heartbeat().await;
@@ -13005,7 +13086,8 @@ mod returning_worker_tests {
             ..Default::default()
         })
         .await;
-        assert_eq!(conn.catch_up().await.accepted, vec![dispatch.run_id.clone()]);
+        assert_eq!(conn.accepted().await, vec![dispatch.run_id.clone()]);
+        assert_eq!(hub.replies(&id).last().map(String::as_str), Some(FULL));
         hub.until_idle(&id, UNSETTLED).await;
         assert_eq!(hub.replies(&id), vec![FULL.to_string()]);
         hub.until("the catch-up to finish", || async {
@@ -13035,7 +13117,8 @@ mod returning_worker_tests {
         assert_eq!(hub.task(&id).status, OrchTaskStatus::Running);
         conn.send(WorkerToHubFrame::TurnRecovered(Box::new(finished(&dispatch))))
             .await;
-        assert_eq!(conn.catch_up().await.accepted, vec![dispatch.run_id.clone()]);
+        assert_eq!(conn.accepted().await, vec![dispatch.run_id.clone()]);
+        assert_eq!(hub.replies(&id).last().map(String::as_str), Some(FULL));
         hub.until_idle(&id, UNSETTLED).await;
         assert_eq!(hub.replies(&id), vec![FULL.to_string()]);
     }
@@ -13061,7 +13144,8 @@ mod returning_worker_tests {
             ..Default::default()
         })
         .await;
-        assert_eq!(conn.catch_up().await.accepted, vec![dispatch.run_id.clone()]);
+        assert_eq!(conn.accepted().await, vec![dispatch.run_id.clone()]);
+        assert_eq!(hub.replies(&id).last().map(String::as_str), Some(FULL));
         hub.until_idle(&id, UNSETTLED).await;
         assert_eq!(hub.replies(&id).last().map(String::as_str), Some(FULL));
     }

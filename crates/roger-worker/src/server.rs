@@ -69,7 +69,6 @@ const HEARTBEAT_INTERVAL_SECS: u64 = 3;
 const LOAD_SAMPLE_INTERVAL_SECS: u64 = 3;
 const DELTA_FLUSH_MS: u64 = 200;
 const AGENT_CAPS_CACHE_TTL_SECS: u64 = 60;
-const MAX_PING_PAYLOAD_BYTES: usize = 125;
 const WORKER_SAFETY_CAP_TURNS: u32 = 32;
 const TURN_PAUSE_COOLDOWN: Duration = Duration::from_secs(30);
 
@@ -2308,14 +2307,6 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
                             if sender.send(Message::Text(text.into())).await.is_err() {
                                 return;
                             }
-                            // why: the pong proves the hub's socket read past the result.
-                            if let WorkerToHubFrame::TaskTurnFinished { run_id, .. } = frame {
-                                if run_id.len() <= MAX_PING_PAYLOAD_BYTES
-                                    && sender.send(Message::Ping(run_id.into())).await.is_err()
-                                {
-                                    return;
-                                }
-                            }
                         }
                     }
                     None => break None,
@@ -2380,13 +2371,6 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(frame) = serde_json::from_str::<HubToWorkerFrame>(&text) {
                             handle_hub_frame(state.clone(), tx.clone(), frame).await;
-                        }
-                    }
-                    Some(Ok(Message::Pong(payload))) => {
-                        if let Ok(run_id) = std::str::from_utf8(&payload) {
-                            if !run_id.is_empty() {
-                                state.outbox.remove(run_id);
-                            }
                         }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,

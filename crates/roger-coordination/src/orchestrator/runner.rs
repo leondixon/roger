@@ -1684,6 +1684,15 @@ pub(super) fn wait_for_worker(state: &AppState, task: &OrchTask, node_id: &str) 
     }
 }
 
+async fn show_saved_reply(state: &AppState, task_id: &str) {
+    state.orchestrator.clear_live_transcript(task_id).await;
+    if let Ok(Some(task)) = store::get_task(&state.db, task_id) {
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskUpdated { task });
+    }
+}
+
 fn spawn_turn_pipeline(
     state: AppState,
     task: OrchTask,
@@ -1692,15 +1701,18 @@ fn spawn_turn_pipeline(
     cancel_rx: oneshot::Receiver<()>,
     source: TurnSource,
 ) {
-    tokio::spawn(async move {
+    let remote_run_id = match &source {
+        TurnSource::Reattached(run) => Some(run.run_id.clone()),
+        TurnSource::Prompt(_) => task.node_id.is_some().then(|| run_id.clone()),
+    };
+    let (workers, hub, task_id) = (state.workers.clone(), state.clone(), task.id.clone());
+    let accepted_run_id = remote_run_id.clone();
+    let pipeline = tokio::spawn(async move {
         let mut run_guard = run_guard;
         let (effective_prompt, reattached) = match source {
             TurnSource::Prompt(prompt) => (prompt, None),
             TurnSource::Reattached(run) => (String::new(), Some(run)),
         };
-        let remote_run_id = reattached
-            .as_ref()
-            .map_or_else(|| run_id.clone(), |run| run.run_id.clone());
         let messages = store::list_task_messages(&state.db, &task.id).unwrap_or_default();
         let step_anchor_id = messages.last().map(|m| m.id.clone());
         let sent_message = messages.last().filter(|m| m.role == "user").cloned();
@@ -1971,6 +1983,34 @@ fn spawn_turn_pipeline(
             }
         }
 
+        let has_assistant_payload = !accumulated.trim_end().is_empty()
+            || !thoughts.is_empty()
+            || !tool_calls.is_empty();
+        let pause_resume_prompt = build_pause_resume_prompt(&tool_calls);
+        let mut unsaved = Some((thoughts, tool_calls));
+        // why: bringing the branch home can take minutes, and the reply must survive a crash in it.
+        if let Some(remote_run_id) = remote_run_id.as_deref() {
+            if let Some((thoughts, tool_calls)) = unsaved.take().filter(|_| has_assistant_payload) {
+                if state.orchestrator.is_current_run(&task.id, &run_id).await {
+                    let saved = store::add_remote_reply(
+                        &state.db,
+                        &task.id,
+                        remote_run_id,
+                        accumulated.trim_end(),
+                        thoughts,
+                        tool_calls,
+                    );
+                    match saved {
+                        Ok(_) => show_saved_reply(&state, &task.id).await,
+                        Err(e) => {
+                            eprintln!("[orchestrator] cannot save the reply of {}: {e}", task.id);
+                            state.workers.leave_result_with_worker(remote_run_id);
+                        }
+                    }
+                }
+            }
+        }
+
         let outcome = turn_handle.await;
         stream_err = resolve_turn_join_error(outcome, stream_err);
 
@@ -1985,32 +2025,19 @@ fn spawn_turn_pipeline(
             accumulated.push_str(note);
         }
 
-        let pause_resume_prompt = build_pause_resume_prompt(&tool_calls);
         let final_content = accumulated.trim_end().to_string();
-        let has_assistant_payload =
-            !final_content.is_empty() || !thoughts.is_empty() || !tool_calls.is_empty();
+        let has_assistant_payload = has_assistant_payload || !final_content.is_empty();
         // Saved before the task is released so a waiting follow-up lands after it in the thread.
-        if has_assistant_payload && state.orchestrator.is_current_run(&task.id, &run_id).await {
-            let saved = store::add_task_message(
-                &state.db,
-                &task.id,
-                "assistant",
-                &final_content,
-                thoughts,
-                tool_calls,
-            );
-            let awaited = stream_err
-                .as_deref()
-                .is_some_and(super::nodes::is_worker_awaited_error);
-            if let (true, Ok(message)) = (awaited, saved) {
-                if let Err(e) = store::add_remote_run_partial(
+        if let Some((thoughts, tool_calls)) = unsaved.filter(|_| has_assistant_payload) {
+            if state.orchestrator.is_current_run(&task.id, &run_id).await {
+                let _ = store::add_task_message(
                     &state.db,
                     &task.id,
-                    &remote_run_id,
-                    &message.id,
-                ) {
-                    eprintln!("[orchestrator] cannot mark the partial reply of {}: {e}", task.id);
-                }
+                    "assistant",
+                    &final_content,
+                    thoughts,
+                    tool_calls,
+                );
             }
         }
         if let Some(ref note) = dirty_readonly_note {
@@ -2437,4 +2464,15 @@ fn spawn_turn_pipeline(
             }
         }
     });
+    if let Some(run_id) = accepted_run_id {
+        tokio::spawn(async move {
+            match pipeline.await {
+                Ok(()) => workers.accept_saved_result(&hub, &task_id, &run_id).await,
+                Err(e) => {
+                    eprintln!("[orchestrator] the turn of {task_id} broke off: {e}");
+                    workers.leave_result_with_worker(&run_id);
+                }
+            }
+        });
+    }
 }
