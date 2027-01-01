@@ -100,6 +100,7 @@ impl AppState {
             self.clear_socket_streams();
         }
         if status.is_connected() {
+            self.features.shell.backend_stopped = None;
             self.features.chats.forget_lost_errors();
         } else {
             self.discard_resync();
@@ -125,6 +126,7 @@ impl AppState {
         lost_long_enough
             && self.features.shell.load.done
             && self.connection_error().is_none()
+            && self.backend_stopped().is_none()
             && !self.connection.is_connected()
     }
 

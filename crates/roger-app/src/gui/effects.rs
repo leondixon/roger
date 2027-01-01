@@ -179,6 +179,7 @@ impl BackendLink {
             | BackendEffect::ReloadTokens
             | BackendEffect::ReloadViews
             | BackendEffect::ReloadDevBackend
+            | BackendEffect::RestartBackend
             | BackendEffect::SetDevAutoSync(_)
             | BackendEffect::ToggleQuickEntry
             | BackendEffect::Native(_)
