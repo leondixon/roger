@@ -3259,6 +3259,122 @@ async fn test_mockup_picture_shows_the_mockup_when_the_backend_needs_a_token() {
     std::fs::remove_dir_all(&data_dir).unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn test_mockup_picture_coalesces_concurrent_requests_and_survives_client_disconnect() {
+    use crate::coordination::orchestrator::store;
+    use crate::integrations::external::ExternalIntegrations;
+    use std::os::unix::fs::PermissionsExt;
+
+    let data_dir = std::env::temp_dir().join(format!("still-race-{}", uuid::Uuid::new_v4()));
+    let bin = data_dir.join("playwright/node_modules/.bin/playwright");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(data_dir.join("playwright/.chromium-ready"), "").unwrap();
+    let installs_log = bin.with_file_name("installs.log");
+    let shots_log = bin.with_file_name("shots.log");
+    std::fs::write(
+        &bin,
+        r#"#!/bin/sh
+here=$(dirname "$0")
+if [ "$1" = install ]; then
+  echo install >> "$here/installs.log"
+  sleep 0.25
+  touch "$here/chromium"
+  exit 0
+fi
+if [ ! -f "$here/chromium" ]; then
+  echo "Error: browserType.launch: Executable doesn't exist at /cache/chrome-headless-shell" >&2
+  echo '╔═════════════════════════════╗' >&2
+  echo '║ npx playwright install      ║' >&2
+  echo '╚═════════════════════════════╝' >&2
+  echo '    at /playwright/cli.js:1:1' >&2
+  echo 'Node.js v22.12.0' >&2
+  exit 1
+fi
+echo shot >> "$here/shots.log"
+sleep 0.15
+while [ $# -gt 2 ]; do shift; done
+exec curl -s "$1" -o "$2"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let mut state = ServerState::new(db, AgentRegistry::open_in_temp().unwrap(), addr.port());
+    state.external = ExternalIntegrations::with_data_dir(data_dir.clone());
+    let app = build_app(state.clone(), Arc::new("master-secret".to_string()));
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let task = store::create_task(
+        &state.db,
+        store::CreateOrchTaskParams {
+            title: "Race mock".into(),
+            goal: "Goal".into(),
+            agent_id: "mock".into(),
+            model: "mock-default".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let artifact = store::create_artifact(
+        &state.db,
+        store::CreateOrchArtifactParams {
+            task_id: task.id,
+            decision_id: None,
+            kind: "mockup".into(),
+            title: "Orbit".into(),
+            path: None,
+            content: Some("<h1>Resilient still</h1>".into()),
+            metadata: None,
+        },
+    )
+    .unwrap();
+
+    let url = format!(
+        "http://{addr}/api/orchestrator/artifacts/{}/still",
+        artifact.id
+    );
+    let short_client = reqwest::Client::builder()
+        .read_timeout(std::time::Duration::from_millis(80))
+        .build()
+        .unwrap();
+    let timed_out = short_client
+        .get(&url)
+        .bearer_auth("master-secret")
+        .send()
+        .await;
+    assert!(timed_out.is_err());
+
+    let client = reqwest::Client::new();
+    let (resp_a, resp_b) = tokio::join!(
+        client.get(&url).bearer_auth("master-secret").send(),
+        client.get(&url).bearer_auth("master-secret").send(),
+    );
+    let resp_a = resp_a.unwrap();
+    let resp_b = resp_b.unwrap();
+    assert_eq!(resp_a.status(), 200);
+    assert_eq!(resp_b.status(), 200);
+    assert!(resp_a.text().await.unwrap().contains("Resilient still"));
+    assert!(resp_b.text().await.unwrap().contains("Resilient still"));
+
+    assert_eq!(
+        std::fs::read_to_string(&installs_log).unwrap().lines().count(),
+        1
+    );
+    assert_eq!(
+        std::fs::read_to_string(&shots_log).unwrap().lines().count(),
+        1
+    );
+
+    server_handle.abort();
+    std::fs::remove_dir_all(&data_dir).unwrap();
+}
+
 #[tokio::test]
 async fn workers_http_contract_returns_expected_envelopes() {
     let (addr, _state, server_handle) = spawn_test_server("master-secret").await;

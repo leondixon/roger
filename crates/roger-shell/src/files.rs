@@ -7,6 +7,9 @@ pub const MAX_PICKED_FILE_BYTES: u64 = 25 * 1024 * 1024;
 // why: screen recordings outgrow the limit for attachments.
 const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ATTACHMENT_NAME: usize = 200;
+const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+// why: the first mockup still may wait on Playwright restoring Chromium (300s) plus capture (30s).
+const STILL_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(370);
 
 /// why: the Electron app and the backend share this settings folder.
 pub fn user_data_dir() -> Result<PathBuf> {
@@ -126,6 +129,7 @@ fn mime_for_path(path: &Path) -> &'static str {
 pub struct BackendFile {
     pub url: Url,
     pub max_bytes: u64,
+    pub read_timeout: std::time::Duration,
 }
 
 impl BackendFile {
@@ -152,6 +156,7 @@ impl BackendFile {
         url.set_fragment(None);
         url.set_path(parsed.path());
         let mut max_bytes = MAX_PICKED_FILE_BYTES;
+        let mut read_timeout = DEFAULT_READ_TIMEOUT;
         let query = |name: &str| {
             parsed
                 .query_pairs()
@@ -168,15 +173,23 @@ impl BackendFile {
             ["api", "orchestrator", "tasks", id, "image"] if is_plain_id(id) => {
                 url.query_pairs_mut().append_pair("path", &query("path")?);
             }
-            ["api", "orchestrator", "artifacts", id, "download" | "media" | "still"]
+            ["api", "orchestrator", "artifacts", id, "download" | "media"]
                 if is_plain_id(id) =>
             {
                 max_bytes = MAX_ARTIFACT_BYTES;
             }
+            ["api", "orchestrator", "artifacts", id, "still"] if is_plain_id(id) => {
+                max_bytes = MAX_ARTIFACT_BYTES;
+                read_timeout = STILL_READ_TIMEOUT;
+            }
             ["api", "attachments", name] if is_plain_name(&decode(name)) => {}
             _ => return None,
         }
-        Some(Self { url, max_bytes })
+        Some(Self {
+            url,
+            max_bytes,
+            read_timeout,
+        })
     }
 
     fn fallback_name(&self) -> String {
@@ -205,7 +218,7 @@ impl BackendFile {
 
     pub async fn fetch(&self, token: Option<&str>) -> Result<Vec<u8>> {
         let client = reqwest::Client::builder()
-            .read_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(self.read_timeout)
             .build()?;
         let mut request = client.get(self.url.clone());
         if let Some(token) = token {
@@ -254,4 +267,20 @@ fn is_plain_name(name: &str) -> bool {
         && !name.starts_with('.')
         && !name.contains("..")
         && !name.contains(['/', '\\'])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn still_route_waits_long_enough_for_browser_restore_and_capture() {
+        let base = Url::parse("http://127.0.0.1:48000").unwrap();
+        let still =
+            BackendFile::resolve("/api/orchestrator/artifacts/oart_1/still?v=1", &base).unwrap();
+        let media =
+            BackendFile::resolve("/api/orchestrator/artifacts/oart_1/media", &base).unwrap();
+        assert!(still.read_timeout >= std::time::Duration::from_secs(360));
+        assert_eq!(media.read_timeout, DEFAULT_READ_TIMEOUT);
+    }
 }
