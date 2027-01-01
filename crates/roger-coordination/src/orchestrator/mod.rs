@@ -2,6 +2,7 @@
 pub mod artifact_side_chat;
 pub(crate) mod artifacts;
 pub mod autonomy;
+pub mod base_health;
 pub mod blockers;
 pub mod build_teams;
 pub mod bus;
@@ -20,6 +21,7 @@ pub mod machine_runs;
 pub mod media_snapshot;
 pub mod model_changes;
 mod merge_gate;
+pub(crate) mod merge_queue;
 pub(crate) mod merging;
 pub mod node_routing;
 pub mod nodes;

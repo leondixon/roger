@@ -15,6 +15,7 @@ pub enum WaitRule {
     /// The other thread's agent is no longer working, whatever the outcome.
     Finished,
     AutofixMerged,
+    BaseFixed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +54,7 @@ impl WaitRule {
             Self::LinearSettled => "linear_settled",
             Self::Finished => "finished",
             Self::AutofixMerged => "autofix_merged",
+            Self::BaseFixed => "base_fixed",
         }
     }
 
@@ -62,6 +64,7 @@ impl WaitRule {
             "linear_settled" => Ok(Self::LinearSettled),
             "finished" => Ok(Self::Finished),
             "autofix_merged" => Ok(Self::AutofixMerged),
+            "base_fixed" => Ok(Self::BaseFixed),
             other => Err(format!("Unknown wait rule '{other}'")),
         }
     }
@@ -70,7 +73,7 @@ impl WaitRule {
     /// while it still has to be waited for.
     pub fn outcome_sql(self) -> &'static str {
         match self {
-            Self::Settled | Self::AutofixMerged => settled_outcome_sql!(),
+            Self::Settled | Self::AutofixMerged | Self::BaseFixed => settled_outcome_sql!(),
             Self::LinearSettled => "NULL",
             Self::Finished => finished_outcome_sql!(),
         }

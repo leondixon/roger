@@ -350,6 +350,49 @@ fn try_settle(state: &AppState, task_id: &str) -> Result<(), String> {
             }
         }
     }
+    let base_fixed_waiting = waits::waits_on(&state.db, task_id, WaitRule::BaseFixed)?;
+    if !base_fixed_waiting.is_empty() {
+        let released_base = waits::mark_done(&state.db, task_id, WaitRule::BaseFixed)?;
+        if settled_outcome == Some("merged") {
+            for tid in released_base {
+                let Ok(Some(waiting_task)) = store::get_task(&state.db, &tid) else {
+                    continue;
+                };
+                let held_for_broken_base = waiting_task
+                    .merge_blocker
+                    .as_ref()
+                    .is_some_and(|b| b.code == git_diff::MergeBlockerCode::BaseBranchBroken);
+                if held_for_broken_base && waiting_task.merged_at.is_none() {
+                    let now = store::now_rfc3339();
+                    if let Ok(Some(requeued)) = store::update_task(
+                        &state.db,
+                        &tid,
+                        UpdateOrchTaskParams {
+                            status: Some(OrchTaskStatus::Shipping),
+                            merge_queued: Some(true),
+                            merge_queued_at: Some(Some(now)),
+                            merge_blocker: Some(None),
+                            current_activity: Some(Some(
+                                "Base branch fixed; re-queued for merge".to_string(),
+                            )),
+                            ..Default::default()
+                        },
+                    ) {
+                        publish(state, requeued);
+                        let st = state.clone();
+                        let id_clone = tid.clone();
+                        tokio::spawn(async move {
+                            super::merging::maybe_run_queued_merge(st, id_clone).await;
+                        });
+                    }
+                }
+            }
+        } else {
+            for wait in &base_fixed_waiting {
+                publish_current(state, &wait.task_id);
+            }
+        }
+    }
     let linear_key = task
         .as_ref()
         .and_then(|t| super::linear_blockers::linear_work_key(t.work_key.as_deref()));
@@ -441,6 +484,15 @@ pub async fn sweep(state: &AppState, after_restart: bool) {
             }
         }
         Err(e) => eprintln!("[orchestrator] cannot look for autofix waits: {e}"),
+    }
+    match waits::open_waits(&state.db, WaitRule::BaseFixed) {
+        Ok(open) => {
+            let targets: HashSet<String> = open.into_iter().map(|w| w.waits_for_id).collect();
+            for id in targets {
+                settle(state, &id);
+            }
+        }
+        Err(e) => eprintln!("[orchestrator] cannot look for base-fixed waits: {e}"),
     }
     for id in unstarted {
         release(state, &id);

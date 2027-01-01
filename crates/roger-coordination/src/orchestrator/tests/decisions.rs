@@ -439,6 +439,8 @@ fn decision_chat_session_id_and_context_block() {
         run_targets: vec![],
         merge_queued: false,
         merge_queued_strategy: None,
+        merge_priority: 0,
+        merge_queued_at: None,
         merge_in_progress: false,
         merged_at: None,
         acknowledged_at: None,

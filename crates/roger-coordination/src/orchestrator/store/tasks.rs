@@ -75,6 +75,8 @@ pub struct UpdateOrchTaskParams {
     pub merge_queued: Option<bool>,
     /// Outer Option = whether to update; inner Option = Some(strategy) or None to clear.
     pub merge_queued_strategy: Option<Option<String>>,
+    pub merge_priority: Option<i32>,
+    pub merge_queued_at: Option<Option<String>>,
     pub merge_in_progress: Option<bool>,
     /// Outer Option = whether to update; inner Option = Some(rfc3339) or None to clear.
     pub merged_at: Option<Option<String>>,
@@ -195,7 +197,9 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
                 'retrying', SUM(c.state IN ('running', 'merging') AND c.attempt > 0),
                 'merged', SUM(c.state = 'merged'),
                 'handed_back', SUM(c.state = 'handed_back'))
-     FROM orch_clank_slices c WHERE c.lead_task_id = orch_tasks.id HAVING COUNT(*) > 0)");
+     FROM orch_clank_slices c WHERE c.lead_task_id = orch_tasks.id HAVING COUNT(*) > 0),
+    merge_priority,
+    merge_queued_at");
 
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
@@ -253,6 +257,8 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         run_targets: serde_json::from_str(&run_targets_json).unwrap_or_default(),
         merge_queued: merge_queued_int != 0,
         merge_queued_strategy: r.get(17)?,
+        merge_priority: r.get::<_, Option<i64>>(63)?.unwrap_or(0) as i32,
+        merge_queued_at: r.get(64)?,
         merge_in_progress: merge_in_progress_int != 0,
         merged_at: r.get(19)?,
         acknowledged_at: r.get(20)?,
@@ -1024,12 +1030,27 @@ fn update_task_on(
     }
     if let Some(mq) = patch.merge_queued {
         task.merge_queued = mq;
-        if !mq && patch.merge_queued_strategy.is_none() {
-            task.merge_queued_strategy = None;
+        if mq {
+            if patch.merge_queued_at.is_none() && task.merge_queued_at.is_none() {
+                task.merge_queued_at = Some(now_rfc3339());
+            }
+        } else {
+            if patch.merge_queued_strategy.is_none() {
+                task.merge_queued_strategy = None;
+            }
+            if patch.merge_queued_at.is_none() {
+                task.merge_queued_at = None;
+            }
         }
     }
     if let Some(strat) = patch.merge_queued_strategy {
         task.merge_queued_strategy = opt_trimmed(strat.as_deref());
+    }
+    if let Some(prio) = patch.merge_priority {
+        task.merge_priority = prio;
+    }
+    if let Some(queued_at) = patch.merge_queued_at {
+        task.merge_queued_at = opt_trimmed(queued_at.as_deref());
     }
     if let Some(in_prog) = patch.merge_in_progress {
         task.merge_in_progress = in_prog;
@@ -1124,7 +1145,7 @@ fn update_task_on(
 
     conn.execute(
         "UPDATE orch_tasks
-         SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39, vault_secret_keys_json = ?40, merge_check_json = ?41, machine_run_json = ?42, steps_json = ?43, clank_mode = ?44
+         SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39, vault_secret_keys_json = ?40, merge_check_json = ?41, machine_run_json = ?42, steps_json = ?43, clank_mode = ?44, merge_priority = ?45, merge_queued_at = ?46
          WHERE id = ?20",
         params![
             task.status.as_str(),
@@ -1170,7 +1191,9 @@ fn update_task_on(
             merge_check_json,
             machine_run_json,
             steps_json,
-            task.clank_mode.as_str()
+            task.clank_mode.as_str(),
+            task.merge_priority as i64,
+            task.merge_queued_at
         ],
     )
     .map_err(|e| e.to_string())?;

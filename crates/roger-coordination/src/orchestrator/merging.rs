@@ -1,3 +1,4 @@
+use super::base_health;
 use super::blockers;
 use super::bus::has_remaining_pending_gates;
 use super::checkout_queue::{
@@ -5,6 +6,7 @@ use super::checkout_queue::{
 };
 use super::media_snapshot;
 use super::merge_gate::{self, Gate};
+use super::merge_queue;
 use super::runner::{resolve_task_workspace, spawn_resolution_turn};
 use super::settle::status_without_merge;
 use super::sleep::stop_thread_processes;
@@ -530,6 +532,18 @@ pub(super) async fn finalize_merged_task(
                     }
                 }
             });
+        }
+    }
+    if let Some(repo_dir) = resolve_task_primary_repo_dir(state, task) {
+        let repo_key = canonical_repo_lock_key(&repo_dir);
+        let new_base_sha = match merge_res.merge_commit.clone() {
+            Some(sha) if !sha.trim().is_empty() => Some(sha),
+            _ => git_diff::resolve_commit(&repo_dir, &merged_base_branch)
+                .await
+                .ok(),
+        };
+        if let Some(new_sha) = new_base_sha {
+            base_health::on_base_advanced(state, &repo_key, &merged_base_branch, &new_sha).await;
         }
     }
     #[cfg(feature = "desktop")]
@@ -1384,38 +1398,30 @@ pub(super) async fn find_current_merge_blocker(
 }
 
 
-pub(crate) async fn maybe_run_queued_merge(state: AppState, task_id: String) {
-    let Some(task) = store::get_task(&state.db, &task_id).ok().flatten() else {
-        return;
+pub(super) async fn run_one_queued_merge(state: AppState, task_id: String) {
+    let retry = {
+        let _run = state.orchestrator.begin_merge_run(&task_id).await;
+        run_queued_merge_inner(&state, &task_id).await
     };
-    if !task.merge_queued {
-        return;
-    }
-    if !state
+    state
         .orchestrator
-        .try_claim_queued_merge_runner(&task_id)
-        .await
-    {
-        return;
-    }
-    tokio::spawn(async move {
-        let retry = {
-            let _run = state.orchestrator.begin_merge_run(&task_id).await;
-            run_queued_merge_inner(&state, &task_id).await
-        };
-        state
-            .orchestrator
-            .release_queued_merge_runner(&task_id)
-            .await;
-        // Only now: a quick turn queues its own merge, which needs the runner released.
-        match retry {
-            Some(MergeRetry::Conflict(retry)) => retry_conflict_resolution(&state, retry).await,
-            Some(MergeRetry::FixTests { task, attempt, blocker }) => {
-                retry_test_fix(&state, task, attempt, blocker).await;
-            }
-            None => {}
+        .release_queued_merge_runner(&task_id)
+        .await;
+    match retry {
+        Some(MergeRetry::Conflict(retry)) => retry_conflict_resolution(&state, retry).await,
+        Some(MergeRetry::FixTests {
+            task,
+            attempt,
+            blocker,
+        }) => {
+            retry_test_fix(&state, task, attempt, blocker).await;
         }
-    });
+        None => {}
+    }
+}
+
+pub(crate) async fn maybe_run_queued_merge(state: AppState, task_id: String) {
+    merge_queue::wake_repo_scheduler(state, task_id).await;
 }
 
 

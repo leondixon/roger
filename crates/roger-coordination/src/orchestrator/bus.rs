@@ -10,6 +10,7 @@ use crate::models::{
     ApprovalRequestRecord, AttachedContextItem, Chat, PermissionRequestEvent, ToolCallRecord,
 };
 use crate::runtime::build_team::{agent_for_model, lead_model};
+use crate::workspace::affected_tests::CrateGraph;
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
 #[cfg(feature = "desktop")]
@@ -147,6 +148,8 @@ struct PlanReplyTurn {
     counted: bool,
 }
 
+type BaseProbeLocks = Arc<Mutex<HashMap<(String, String), Arc<Mutex<()>>>>>;
+
 #[derive(Clone)]
 pub struct OrchestratorCoordinator {
     bus_tx: broadcast::Sender<OrchEvent>,
@@ -160,6 +163,9 @@ pub struct OrchestratorCoordinator {
     active_task_counter: Arc<AtomicUsize>,
     live_transcripts: Arc<Mutex<HashMap<String, LiveTaskTranscript>>>,
     repo_merge_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    base_probe_locks: BaseProbeLocks,
+    crate_graph_cache: Arc<std::sync::Mutex<HashMap<(String, String), CrateGraph>>>,
+    repo_merge_schedulers: Arc<Mutex<HashSet<String>>>,
     queued_merge_wip_messages: Arc<Mutex<HashMap<String, Option<String>>>>,
     queued_merge_runners: Arc<Mutex<HashSet<String>>>,
     active_merges: Arc<Mutex<HashSet<String>>>,
@@ -218,6 +224,9 @@ impl OrchestratorCoordinator {
             active_task_counter: Arc::new(AtomicUsize::new(0)),
             live_transcripts: Arc::new(Mutex::new(HashMap::new())),
             repo_merge_locks: Arc::new(Mutex::new(HashMap::new())),
+            base_probe_locks: Arc::new(Mutex::new(HashMap::new())),
+            crate_graph_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            repo_merge_schedulers: Arc::new(Mutex::new(HashSet::new())),
             queued_merge_wip_messages: Arc::new(Mutex::new(HashMap::new())),
             queued_merge_runners: Arc::new(Mutex::new(HashSet::new())),
             active_merges: Arc::new(Mutex::new(HashSet::new())),
@@ -874,6 +883,47 @@ impl OrchestratorCoordinator {
             .entry(repo_key.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
+    }
+
+    pub async fn base_probe_lock_for(&self, repo_key: &str, base_sha: &str) -> Arc<Mutex<()>> {
+        let mut guard = self.base_probe_locks.lock().await;
+        guard
+            .entry((repo_key.to_string(), base_sha.to_string()))
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    pub fn get_cached_crate_graph(&self, repo_key: &str, base_sha: &str) -> Option<CrateGraph> {
+        self.crate_graph_cache
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard
+                    .get(&(repo_key.to_string(), base_sha.to_string()))
+                    .cloned()
+            })
+    }
+
+    pub fn cache_crate_graph(&self, repo_key: &str, base_sha: &str, graph: CrateGraph) {
+        const MAX_CACHED_GRAPHS: usize = 64;
+        let Ok(mut guard) = self.crate_graph_cache.lock() else {
+            return;
+        };
+        if guard.len() >= MAX_CACHED_GRAPHS {
+            guard.clear();
+        }
+        guard.insert((repo_key.to_string(), base_sha.to_string()), graph);
+    }
+
+    pub async fn try_claim_repo_merge_scheduler(&self, repo_key: &str) -> bool {
+        self.repo_merge_schedulers
+            .lock()
+            .await
+            .insert(repo_key.to_string())
+    }
+
+    pub async fn release_repo_merge_scheduler(&self, repo_key: &str) {
+        self.repo_merge_schedulers.lock().await.remove(repo_key);
     }
 
     pub async fn set_queued_merge_wip_message(&self, task_id: &str, msg: Option<String>) {

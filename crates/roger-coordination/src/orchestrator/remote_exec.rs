@@ -2,7 +2,7 @@ use super::checkout_queue::{resolve_task_repo, resolve_task_repo_name};
 use super::nodes::{slugify_branch_hint, RemoteExecGuard};
 use super::types::OrchTask;
 use crate::state::AppState;
-use crate::worker::protocol::{WorkerExecReq, WorkerExecState, WorkerExecStatus};
+use crate::worker::protocol::{WorkerExecLane, WorkerExecReq, WorkerExecState, WorkerExecStatus};
 use base64::Engine;
 use roger_backend_models::worker_types::{WorkerNodeRecord, WorkerNodeStatus};
 use reqwest::StatusCode;
@@ -28,6 +28,7 @@ pub(super) struct Job {
     pub base_sha: Option<String>,
     pub script: String,
     pub timeout: Duration,
+    pub lane: WorkerExecLane,
     pub collect: Vec<String>,
 }
 
@@ -61,6 +62,7 @@ impl Job {
             base_sha: None,
             script,
             timeout,
+            lane: WorkerExecLane::Heavy,
             collect: Vec::new(),
         }
     }
@@ -314,6 +316,7 @@ async fn start(
             bundle_b64: bundle(job, base).await?,
             script: job.script.clone(),
             timeout_secs: job.timeout.as_secs(),
+            lane: job.lane,
             inputs: BTreeMap::new(),
             collect: job.collect.clone(),
         };

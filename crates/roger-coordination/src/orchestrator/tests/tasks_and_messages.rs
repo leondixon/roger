@@ -429,6 +429,8 @@ fn worker_context_and_task_complete_guide_plain_english_outcome_notes() {
         run_targets: vec![],
         merge_queued: false,
         merge_queued_strategy: None,
+        merge_priority: 0,
+        merge_queued_at: None,
         merge_in_progress: false,
         merged_at: None,
         acknowledged_at: None,

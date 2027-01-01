@@ -317,8 +317,11 @@ async fn a_branch_behind_main_is_tested_with_main_and_main_can_break_it() {
 
         f.merge(&task.id, None).await;
         let held = settled(&f, &task.id).await;
-        assert_eq!(code(&held), Some(MergeBlockerCode::ChecksFailed));
-        assert_eq!(held.merge_check.unwrap().base_sha, main);
+        assert_eq!(code(&held), Some(MergeBlockerCode::BaseBranchBroken));
+        let check = held.merge_check.unwrap();
+        assert_eq!(check.base_sha, main);
+        assert!(check.fix_task_id.is_some());
+        assert_eq!(check.fix_attempts, 0);
         assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), main);
     })
     .await;
@@ -892,4 +895,142 @@ async fn task_with_no_repo_id_uses_main_repo_checkout_on_real_worker() {
         );
     })
     .await;
+}
+
+#[tokio::test]
+async fn triage_separates_regressions_from_preexisting_and_holds_clean_branch_until_main_fix_merges() {
+    within_deadline(async {
+        let f = gated(RULES).await;
+        let (clean1, dir1) = ready(&f, "clean branch one").await;
+        commit(&dir1, "user/src/extra1.rs", "");
+        let (clean2, dir2) = ready(&f, "clean branch two").await;
+        commit(&dir2, "user/src/extra2.rs", "");
+        let (regressed, dir3) = ready(&f, "branch with regression").await;
+        commit(
+            &dir3,
+            "user/src/lib.rs",
+            "#[test]\nfn agrees() {\n    assert_eq!(base::answer(), 42);\n}\n\n#[test]\nfn branch_only_regression() {\n    assert_eq!(1, 2);\n}\n",
+        );
+
+        commit(&f.repo, "base/src/lib.rs", "pub fn answer() -> u32 {\n    7\n}\n");
+        let broken_main = git(&f.repo, &["rev-parse", "HEAD"]);
+
+        f.merge(&clean1.id, None).await;
+        let held1 = settled(&f, &clean1.id).await;
+        assert_eq!(code(&held1), Some(MergeBlockerCode::BaseBranchBroken));
+        let check1 = held1.merge_check.clone().unwrap();
+        assert_eq!(check1.fix_attempts, 0);
+        assert_eq!(check1.failed_tests, ["user agrees"]);
+        let fix_id = check1
+            .fix_task_id
+            .clone()
+            .expect("main-fix task should be spawned");
+
+        let fix_task = f.get(&fix_id);
+        assert_eq!(
+            fix_task.merge_priority,
+            roger_protocol::MERGE_PRIORITY_MAIN_FIX
+        );
+        assert!(fix_task
+            .work_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with(super::base_health::MAIN_FIX_WORK_KEY_PREFIX)));
+        let waits1 = super::waits::waits_of(&f.state.db, &clean1.id, super::waits::WaitRule::BaseFixed).unwrap();
+        assert_eq!(waits1.len(), 1);
+        assert_eq!(waits1[0].waits_for_id, fix_id);
+
+        f.merge(&clean2.id, None).await;
+        let held2 = settled(&f, &clean2.id).await;
+        assert_eq!(code(&held2), Some(MergeBlockerCode::BaseBranchBroken));
+        assert_eq!(held2.merge_check.as_ref().unwrap().fix_task_id.as_deref(), Some(fix_id.as_str()));
+        assert_eq!(held2.merge_check.as_ref().unwrap().fix_attempts, 0);
+
+        f.merge(&regressed.id, None).await;
+        let held3 = settled(&f, &regressed.id).await;
+        assert_eq!(code(&held3), Some(MergeBlockerCode::ChecksFailed));
+        assert_eq!(
+            held3.merge_check.as_ref().unwrap().failed_tests,
+            ["user branch_only_regression"]
+        );
+
+        let fix_waited = f
+            .wait_for(&fix_id, "main-fix turn finishes", |t| {
+                !matches!(t.status, OrchTaskStatus::Running | OrchTaskStatus::Queued)
+            })
+            .await;
+        let fix_wt = PathBuf::from(fix_waited.worktree_path.as_deref().unwrap());
+        commit(&fix_wt, "base/src/lib.rs", "pub fn answer() -> u32 {\n    42\n}\n");
+        f.set_status(&fix_id, OrchTaskStatus::ReadyToShip);
+        f.merge(&fix_id, None).await;
+        let merged_fix = settled(&f, &fix_id).await;
+        assert!(merged_fix.merged_at.is_some(), "{merged_fix:?}");
+        assert_ne!(git(&f.repo, &["rev-parse", "HEAD"]), broken_main);
+
+        let merged1 = f
+            .wait_for(&clean1.id, "clean1 auto-merges after main-fix", |t| {
+                t.merged_at.is_some()
+            })
+            .await;
+        assert_eq!(state_of(&merged1), Some(MergeCheckState::Passed));
+        let merged2 = f
+            .wait_for(&clean2.id, "clean2 auto-merges after main-fix", |t| {
+                t.merged_at.is_some()
+            })
+            .await;
+        assert_eq!(state_of(&merged2), Some(MergeCheckState::Passed));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn merge_queue_orders_main_fix_first_then_smallest_crates_with_fifo_aging() {
+    let f = fixture().await;
+    let now = chrono::Utc::now();
+    let now_ts = now.timestamp();
+    let make = |title: &str, priority: i32, crate_count: usize, age_mins: i64| -> OrchTask {
+        let task = store::create_task(
+            &f.state.db,
+            store::CreateOrchTaskParams {
+                title: title.into(),
+                goal: title.into(),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let queued_at = (now - chrono::Duration::minutes(age_mins)).to_rfc3339();
+        let crates: Vec<String> = (0..crate_count).map(|i| format!("c{i}")).collect();
+        store::update_task(
+            &f.state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                merge_queued: Some(true),
+                merge_priority: Some(priority),
+                merge_queued_at: Some(Some(queued_at)),
+                merge_check: Some(Some(super::types::MergeCheck {
+                    crates,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap()
+    };
+
+    let mut tasks = vec![
+        make("big_new", roger_protocol::MERGE_PRIORITY_NORMAL, 12, 0),
+        make("small_new", roger_protocol::MERGE_PRIORITY_NORMAL, 1, 0),
+        make("big_old", roger_protocol::MERGE_PRIORITY_NORMAL, 12, 15),
+        make("med_aged", roger_protocol::MERGE_PRIORITY_NORMAL, 4, 3),
+        make("main_fix", roger_protocol::MERGE_PRIORITY_MAIN_FIX, 20, 0),
+    ];
+
+    super::merge_queue::sort_queued_merges(&mut tasks, now_ts);
+    let order: Vec<&str> = tasks.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(
+        order,
+        vec!["main_fix", "med_aged", "small_new", "big_old", "big_new"]
+    );
 }
