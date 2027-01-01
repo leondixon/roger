@@ -106,15 +106,41 @@ pub struct SideChatEditGroups<'a> {
     pub unlinked: Vec<&'a OrchPlanSideChatEdit>,
 }
 
+fn anchor_plan_edit_message_id<'a>(
+    chat: &'a OrchPlanSideChat,
+    assistant_messages: &HashSet<&'a str>,
+    edit: &'a OrchPlanSideChatEdit,
+) -> Option<&'a str> {
+    if let Some(id) = edit
+        .message_id
+        .as_deref()
+        .filter(|id| assistant_messages.contains(id))
+    {
+        return Some(id);
+    }
+    if edit.created_at.is_empty() {
+        return None;
+    }
+    chat.messages
+        .iter()
+        .find(|m| {
+            m.role != "user"
+                && !m.created_at.is_empty()
+                && m.created_at.as_str() >= edit.created_at.as_str()
+        })
+        .map(|m| m.id.as_str())
+}
+
 pub fn group_edits_by_message(chat: &OrchPlanSideChat) -> SideChatEditGroups<'_> {
-    let messages: HashSet<&str> = chat.messages.iter().map(|m| m.id.as_str()).collect();
+    let assistant_messages: HashSet<&str> = chat
+        .messages
+        .iter()
+        .filter(|m| m.role != "user")
+        .map(|m| m.id.as_str())
+        .collect();
     let mut groups = SideChatEditGroups::default();
     for edit in &chat.edits {
-        match edit
-            .message_id
-            .as_deref()
-            .filter(|id| messages.contains(id))
-        {
+        match anchor_plan_edit_message_id(chat, &assistant_messages, edit) {
             Some(id) => groups.by_message_id.entry(id).or_default().push(edit),
             None => groups.unlinked.push(edit),
         }
