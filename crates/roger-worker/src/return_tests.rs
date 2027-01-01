@@ -757,3 +757,91 @@ async fn exec_fetches_bundled_commits_and_rejects_bad_requests() {
     worker.handle.abort();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn running_exec_reports_in_telemetry_and_blocks_update_with_409() {
+    let root = temp_root("worker-exec-telemetry");
+    let (checkout, sha) = checkout_with_commit(&root);
+    let exe = root.join("fake-worker");
+    std::fs::write(&exe, b"current").unwrap();
+    let (addr, handle) = crate::server::spawn_updatable_worker_for_test(
+        root.join("data"),
+        TOKEN.to_string(),
+        false,
+        Some(crate::self_update::UpdateTarget {
+            exe,
+            restart: std::sync::Arc::new(|| {}),
+        }),
+    )
+    .await
+    .unwrap();
+    let url = |path: &str| format!("http://{addr}/worker{path}");
+    let client = reqwest::Client::new();
+
+    let linked = client
+        .put(url("/repos/proj1/path"))
+        .bearer_auth(TOKEN)
+        .json(&WorkerSetRepoPathReq {
+            path: checkout.to_string_lossy().to_string(),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert!(linked.status().is_success());
+
+    let started = root.join("started");
+    let script = format!("touch '{}'; sleep 30", started.display());
+    let resp = client
+        .post(url("/exec"))
+        .bearer_auth(TOKEN)
+        .json(&exec_req("exec_busy", &sha, &script))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 202);
+    eventually("exec started", || started.exists()).await;
+
+    let probe: crate::protocol::WorkerProbeResponse = client
+        .get(url("/probe"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(probe.telemetry.running_execs, 1);
+
+    let update_resp = client
+        .post(url("/update"))
+        .bearer_auth(TOKEN)
+        .body("unused")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(update_resp.status(), 409);
+    let body: serde_json::Value = update_resp.json().await.unwrap();
+    assert_eq!(body["error"], "A check is running on this worker.");
+
+    let deleted = client
+        .delete(url("/exec/exec_busy"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), 204);
+
+    let probe_after: crate::protocol::WorkerProbeResponse = client
+        .get(url("/probe"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(probe_after.telemetry.running_execs, 0);
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}

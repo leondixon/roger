@@ -1,5 +1,5 @@
 use super::checkout_queue::{resolve_task_repo, resolve_task_repo_name};
-use super::nodes::slugify_branch_hint;
+use super::nodes::{slugify_branch_hint, RemoteExecGuard};
 use super::types::OrchTask;
 use crate::state::AppState;
 use crate::worker::protocol::{WorkerExecReq, WorkerExecState, WorkerExecStatus};
@@ -135,6 +135,7 @@ struct Started {
     worker: Worker,
     exec_id: String,
     is_over: bool,
+    _guard: RemoteExecGuard,
 }
 
 impl Drop for Started {
@@ -291,7 +292,12 @@ async fn bundle(job: &Job, base: Option<&str>) -> Result<Option<String>, String>
 }
 
 /// why: a thin bundle goes first, and everything only when the worker lacks what it builds on.
-async fn start(job: &Job, worker: Worker) -> Result<Result<Started, String>, String> {
+async fn start(
+    state: &AppState,
+    job: &Job,
+    node_id: &str,
+    worker: Worker,
+) -> Result<Result<Started, String>, String> {
     let bundles = match job.base_sha.as_deref() {
         Some(base) => vec![Some(base), None],
         None => vec![None],
@@ -316,6 +322,7 @@ async fn start(job: &Job, worker: Worker) -> Result<Result<Started, String>, Str
             worker: worker.clone(),
             exec_id,
             is_over: false,
+            _guard: state.workers.track_remote_exec(state, node_id),
         };
         match worker.start(&request).await {
             Ok(()) => return Ok(Ok(started)),
@@ -370,7 +377,7 @@ pub(super) async fn run_somewhere(
                     continue;
                 }
             };
-            match start(job, worker).await? {
+            match start(state, job, &node.id, worker).await? {
                 Ok(started) => {
                     note(None);
                     match started.finish().await {

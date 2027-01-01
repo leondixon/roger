@@ -61,8 +61,15 @@ impl ExecStore {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn running_count(&self) -> u32 {
+        self.entries()
+            .values()
+            .filter(|e| e.finished_at.is_none())
+            .count() as u32
+    }
+
     pub fn has_running(&self) -> bool {
-        self.entries().values().any(|e| e.finished_at.is_none())
+        self.running_count() > 0
     }
 
     fn repo_turn(&self, slug: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -276,9 +283,11 @@ async fn start(state: WorkerServerState, req: WorkerExecReq) -> Response {
         dir: store.root.join("runs").join(&req.exec_id),
         checkout,
     };
+    state.push_heartbeat_if_connected().await;
     if let Err((status, message)) = run.prepare(&state, &req).await {
         run.remove(&state).await;
         store.entries().remove(&req.exec_id);
+        state.push_heartbeat_if_connected().await;
         return error(status, message);
     }
     let exec_id = req.exec_id.clone();
@@ -316,6 +325,7 @@ pub async fn delete_handler(
     if let Some(task) = entry.task {
         let _ = task.await;
     }
+    state.push_heartbeat_if_connected().await;
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -354,6 +364,7 @@ async fn execute(
             entry.finished_at = Some(Instant::now());
         }
     }
+    state.push_heartbeat_if_connected().await;
 }
 
 fn login_shell() -> (String, &'static [&'static str]) {
