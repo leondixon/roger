@@ -690,6 +690,29 @@ async fn exec_runs_a_script_at_a_commit_and_collects_files() {
 }
 
 #[tokio::test]
+async fn a_queued_exec_has_newer_files_than_the_build_it_waited_for() {
+    let root = temp_root("worker-exec-queue");
+    let (checkout, sha) = checkout_with_commit(&root);
+    let worker = Worker::start(&root.join("data")).await;
+    worker.link_checkout("proj1", &checkout).await;
+
+    let started = root.join("started");
+    let build = format!(
+        "touch '{}'; sleep 2; touch \"$CARGO_TARGET_DIR/built\"",
+        started.display()
+    );
+    assert_eq!(post_exec(&worker, &exec_req("exec_first", &sha, &build)).await, 202);
+    eventually("the first exec builds", || started.exists()).await;
+    let newer = "find README.md -newer \"$CARGO_TARGET_DIR/built\"";
+    assert_eq!(post_exec(&worker, &exec_req("exec_queued", &sha, newer)).await, 202);
+    let status = finished_exec(&worker, "exec_queued").await;
+    assert_eq!(status.stdout.trim(), "README.md", "{}", status.output);
+
+    worker.handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn exec_fetches_bundled_commits_and_rejects_bad_requests() {
     let root = temp_root("worker-exec-bad");
     let (checkout, sha) = checkout_with_commit(&root);
