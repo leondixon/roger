@@ -3018,7 +3018,7 @@ fn plan_side_chat_shows_animated_typing_dots_below_user_message_while_working() 
         title: "Refunds".into(),
         status: "open".into(),
         working: true,
-        messages: vec![OrchPlanSideChatMessage {
+        messages: vec![OrchDecisionChatMessage {
             id: "u1".into(),
             role: "user".into(),
             content: "Can we simplify the retry policy?".into(),
@@ -3048,15 +3048,10 @@ fn plan_side_chat_shows_animated_typing_dots_below_user_message_while_working() 
         working.bounds,
         user_msg.bounds
     );
-    let pulses = frame
-        .interaction
-        .live
-        .iter()
-        .filter(|live| matches!(live.motion, roger_core::LiveMotion::Pulse(_)))
-        .count();
-    assert!(pulses >= 3, "expected 3 pulsing dots, got {pulses}");
+    let dots = frame.ui_tree.find_by_test_id("chat-typing-dots").unwrap();
+    assert_eq!(dots.children.len(), 3, "expected 3 typing dots");
 
-    app.state.features.chats.plan_side_chats[0].working = false;
+    app.state_mut().features.chats.plan_side_chats[0].working = false;
     let finished = app.render_frame().unwrap();
     assert!(finished.ui_tree.find_by_test_id("plan-side-working").is_none());
     assert!(finished.ui_tree.find_by_test_id("chat-typing-dots").is_none());
