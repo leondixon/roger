@@ -991,14 +991,107 @@ pub fn update_task(
 }
 
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransitionError {
+    NotFound,
+    Conflict {
+        current: OrchTaskStatus,
+        attempted: OrchTaskStatus,
+    },
+    Db(String),
+}
+
+impl std::fmt::Display for TransitionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => write!(f, "task not found"),
+            Self::Conflict { current, attempted } => write!(
+                f,
+                "cannot transition task from {} to {}",
+                current.as_str(),
+                attempted.as_str()
+            ),
+            Self::Db(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for TransitionError {}
+
+pub fn transition_task(
+    db: &Database,
+    id: &str,
+    expected_from: &[OrchTaskStatus],
+    next_status: OrchTaskStatus,
+    mut patch: UpdateOrchTaskParams,
+) -> Result<OrchTask, TransitionError> {
+    db.with_conn(|conn| {
+        let Some(current) = task_row(conn, id)? else {
+            return Ok(Err(TransitionError::NotFound));
+        };
+        if !expected_from.is_empty() && !expected_from.contains(&current.status) {
+            return Ok(Err(TransitionError::Conflict {
+                current: current.status,
+                attempted: next_status,
+            }));
+        }
+        patch.status = Some(next_status);
+        match update_task_on_checked(conn, id, Some(current.status), patch) {
+            Ok(Some(updated)) => Ok(Ok(updated)),
+            Ok(None) => match task_row(conn, id)? {
+                Some(fresh) => Ok(Err(TransitionError::Conflict {
+                    current: fresh.status,
+                    attempted: next_status,
+                })),
+                None => Ok(Err(TransitionError::NotFound)),
+            },
+            Err(err) => Ok(Err(err)),
+        }
+    })
+    .map_err(TransitionError::Db)?
+}
+
 fn update_task_on(
     conn: &Connection,
     id: &str,
     patch: UpdateOrchTaskParams,
 ) -> Result<Option<OrchTask>, String> {
-    let Some(mut task) = task_row(conn, id)? else {
+    update_task_on_checked(conn, id, None, patch).map_err(|err| err.to_string())
+}
+
+fn update_task_on_checked(
+    conn: &Connection,
+    id: &str,
+    expected_status: Option<OrchTaskStatus>,
+    patch: UpdateOrchTaskParams,
+) -> Result<Option<OrchTask>, TransitionError> {
+    let Some(mut task) = task_row(conn, id).map_err(TransitionError::Db)? else {
         return Ok(None);
     };
+    if let Some(expected) = expected_status {
+        if task.status != expected {
+            return Err(TransitionError::Conflict {
+                current: task.status,
+                attempted: patch.status.unwrap_or(task.status),
+            });
+        }
+    } else if let Some(next) = patch.status {
+        if task.status == OrchTaskStatus::Cancelled
+            && matches!(
+                next,
+                OrchTaskStatus::Failed
+                    | OrchTaskStatus::NeedsApproval
+                    | OrchTaskStatus::Testing
+                    | OrchTaskStatus::Shipping
+            )
+        {
+            eprintln!(
+                "[orchestrator] unexpected soft transition on {id}: {} -> {}",
+                task.status.as_str(),
+                next.as_str()
+            );
+        }
+    }
     let pre_merge_status = (patch.status == Some(OrchTaskStatus::Shipping)
         && task.status != OrchTaskStatus::Shipping)
         .then(|| task.status.as_str());
@@ -1167,73 +1260,86 @@ fn update_task_on(
         task.updated_at = now_rfc3339();
     }
     let suggested_actions_json =
-        serde_json::to_string(&task.suggested_actions).map_err(|e| e.to_string())?;
+        serde_json::to_string(&task.suggested_actions).map_err(|e| TransitionError::Db(e.to_string()))?;
     let run_targets_json =
-        serde_json::to_string(&task.run_targets).map_err(|e| e.to_string())?;
-    let merge_blocker_json = to_optional_json(task.merge_blocker.as_ref())?;
-    let merge_check_json = to_optional_json(task.merge_check.as_ref())?;
-    let machine_run_json = to_optional_json(task.machine_run.as_ref())?;
-    let conflict_resolution_json = to_optional_json(task.conflict_resolution.as_ref())?;
-    let loop_config_json = to_optional_json(task.loop_config.as_ref())?;
-    let loop_state_json = to_optional_json(task.loop_state.as_ref())?;
-    let steps_json = serde_json::to_string(&task.steps).map_err(|e| e.to_string())?;
-    let vault_secret_keys_json =
-        serde_json::to_string(&task.vault_secret_keys).map_err(|e| e.to_string())?;
+        serde_json::to_string(&task.run_targets).map_err(|e| TransitionError::Db(e.to_string()))?;
+    let merge_blocker_json =
+        to_optional_json(task.merge_blocker.as_ref()).map_err(TransitionError::Db)?;
+    let merge_check_json =
+        to_optional_json(task.merge_check.as_ref()).map_err(TransitionError::Db)?;
+    let machine_run_json =
+        to_optional_json(task.machine_run.as_ref()).map_err(TransitionError::Db)?;
+    let conflict_resolution_json =
+        to_optional_json(task.conflict_resolution.as_ref()).map_err(TransitionError::Db)?;
+    let loop_config_json =
+        to_optional_json(task.loop_config.as_ref()).map_err(TransitionError::Db)?;
+    let loop_state_json =
+        to_optional_json(task.loop_state.as_ref()).map_err(TransitionError::Db)?;
+    let steps_json =
+        serde_json::to_string(&task.steps).map_err(|e| TransitionError::Db(e.to_string()))?;
+    let vault_secret_keys_json = serde_json::to_string(&task.vault_secret_keys)
+        .map_err(|e| TransitionError::Db(e.to_string()))?;
 
-    conn.execute(
-        "UPDATE orch_tasks
-         SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39, vault_secret_keys_json = ?40, merge_check_json = ?41, machine_run_json = ?42, steps_json = ?43, clank_mode = ?44
-         WHERE id = ?20",
-        params![
-            task.status.as_str(),
-            task.agent_id,
-            task.model,
-            task.work_type,
-            task.routing_slot.map(|s| s.as_str()),
-            task.latest_summary,
-            task.current_activity,
-            task.error,
-            task.branch,
-            task.base_branch,
-            task.worktree_path,
-            suggested_actions_json,
-            if task.merge_queued { 1i64 } else { 0i64 },
-            task.merge_queued_strategy,
-            if task.merge_in_progress { 1i64 } else { 0i64 },
-            task.merged_at,
-            task.acknowledged_at,
-            task.merge_push_error,
-            task.updated_at,
-            task.id,
-            pre_merge_status,
-            task.auto_resumed_at,
-            task.auto_resume_count,
-            merge_blocker_json,
-            conflict_resolution_json,
-            task.preferred_agent_id,
-            task.preferred_model,
-            task.compute_paused_at,
-            task.autonomy_mode.as_str(),
-            run_targets_json,
-            loop_config_json,
-            loop_state_json,
-            task.node_id,
-            task.requested_node_id,
-            task.remote_branch_sha,
-            task.base_routing_slot.map(|s| s.as_str()),
-            task.slot_escalation_reason,
-            task.verification_failures_on_slot as i64,
-            if task.is_writer { 1i64 } else { 0i64 },
-            vault_secret_keys_json,
-            merge_check_json,
-            machine_run_json,
-            steps_json,
-            task.clank_mode.as_str()
-        ],
-    )
-    .map_err(|e| e.to_string())?;
+    let expected_str = expected_status.map(|s| s.as_str());
+    let affected = conn
+        .execute(
+            "UPDATE orch_tasks
+             SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39, vault_secret_keys_json = ?40, merge_check_json = ?41, machine_run_json = ?42, steps_json = ?43, clank_mode = ?44
+             WHERE id = ?20 AND (?45 IS NULL OR status = ?45)",
+            params![
+                task.status.as_str(),
+                task.agent_id,
+                task.model,
+                task.work_type,
+                task.routing_slot.map(|s| s.as_str()),
+                task.latest_summary,
+                task.current_activity,
+                task.error,
+                task.branch,
+                task.base_branch,
+                task.worktree_path,
+                suggested_actions_json,
+                if task.merge_queued { 1i64 } else { 0i64 },
+                task.merge_queued_strategy,
+                if task.merge_in_progress { 1i64 } else { 0i64 },
+                task.merged_at,
+                task.acknowledged_at,
+                task.merge_push_error,
+                task.updated_at,
+                task.id,
+                pre_merge_status,
+                task.auto_resumed_at,
+                task.auto_resume_count,
+                merge_blocker_json,
+                conflict_resolution_json,
+                task.preferred_agent_id,
+                task.preferred_model,
+                task.compute_paused_at,
+                task.autonomy_mode.as_str(),
+                run_targets_json,
+                loop_config_json,
+                loop_state_json,
+                task.node_id,
+                task.requested_node_id,
+                task.remote_branch_sha,
+                task.base_routing_slot.map(|s| s.as_str()),
+                task.slot_escalation_reason,
+                task.verification_failures_on_slot as i64,
+                if task.is_writer { 1i64 } else { 0i64 },
+                vault_secret_keys_json,
+                merge_check_json,
+                machine_run_json,
+                steps_json,
+                task.clank_mode.as_str(),
+                expected_str
+            ],
+        )
+        .map_err(|e| TransitionError::Db(e.to_string()))?;
+    if affected == 0 {
+        return Ok(None);
+    }
     // why: re-read so computed columns reflect the patch.
-    task_row(conn, id)
+    task_row(conn, id).map_err(TransitionError::Db)
 }
 
 
@@ -1436,6 +1542,11 @@ pub fn delete_task(db: &Database, id: &str) -> Result<bool, String> {
         .map_err(|e| format!("unlink slack threads: {e}"))?;
         conn.execute("DELETE FROM orch_task_waits WHERE task_id = ?1", params![id])
             .map_err(|e| format!("delete waits: {e}"))?;
+        conn.execute(
+            "DELETE FROM orch_clank_slices WHERE lead_task_id = ?1",
+            params![id],
+        )
+        .map_err(|e| format!("delete clank slices: {e}"))?;
         let affected = conn
             .execute("DELETE FROM orch_tasks WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;

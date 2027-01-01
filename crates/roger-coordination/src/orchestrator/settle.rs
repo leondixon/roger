@@ -152,9 +152,6 @@ pub async fn settle_finished_task(
     let Some(task) = store::get_task(&state.db, task_id)? else {
         return Ok(None);
     };
-    if task.has_active_loop() {
-        return Ok(None);
-    }
     let can_settle = match task.status {
         OrchTaskStatus::Testing | OrchTaskStatus::Running | OrchTaskStatus::NeedsApproval => true,
         OrchTaskStatus::Completed | OrchTaskStatus::ReadyToShip => {
@@ -167,6 +164,9 @@ pub async fn settle_finished_task(
     }
     if let Some(resting) = subthreads::rest_parent(state, task_id, None).await? {
         return Ok(Some(resting));
+    }
+    if task.has_active_loop() {
+        return Ok(None);
     }
     let changed = has_unmerged_changes(state, &task).await;
     let problem = match &task.conflict_resolution {

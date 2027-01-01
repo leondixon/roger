@@ -88,9 +88,25 @@ pub async fn claim_interrupted_threads(
         Ok(ids) => claimed.waiting = ids,
         Err(e) => eprintln!("[orchestrator] cannot look for waiting threads: {e}"),
     }
+    match store::list_compute_queued_tasks(&state.db) {
+        Ok(compute_queued) => {
+            for task in compute_queued {
+                if !claimed.waiting.contains(&task.id) {
+                    claimed.waiting.push(task.id);
+                }
+            }
+        }
+        Err(e) => eprintln!("[orchestrator] cannot look for compute-queued threads: {e}"),
+    }
 
     let mut interrupted = Vec::new();
     for task in tasks {
+        if task.status == OrchTaskStatus::Queued && task.compute_paused_at.is_some() {
+            if !claimed.waiting.contains(&task.id) {
+                claimed.waiting.push(task.id);
+            }
+            continue;
+        }
         match store::awaited_run_for_task(&state.db, &task.id) {
             Ok(Some(run)) => {
                 if matches!(
@@ -162,7 +178,14 @@ pub async fn claim_interrupted_threads(
         }
         match store::update_task(&state.db, &task.id, patch) {
             Ok(Some(updated)) => {
-                if !over_limit {
+                if over_limit {
+                    if let Err(e) = super::subthreads::hold_parent_of(state, &updated) {
+                        eprintln!(
+                            "[orchestrator] failed to hold the parent of {}: {e}",
+                            updated.id
+                        );
+                    }
+                } else {
                     claimed.ids.push(updated.id.clone());
                 }
                 publish(state, updated);
@@ -589,6 +612,49 @@ mod tests {
         assert!(super::super::ticket_manager::release_next_cap_queued(&f.state).await);
         assert_eq!(f.resume_prompts(&queued), 1);
         f.state.orchestrator.stop_active_task(&queued).await;
+    }
+
+    #[tokio::test]
+    async fn compute_paused_and_compute_queued_tasks_survive_restart_reconciliation() {
+        let f = Fixture::new();
+        let compute_paused = f.thread(OrchTaskStatus::Queued);
+        store::hold_prompt(&f.state.db, &compute_paused, "resume paused work").unwrap();
+        store::set_queue_reason(
+            &f.state.db,
+            &compute_paused,
+            Some("Paused for compute: CPU 95% >= 80% cap"),
+        )
+        .unwrap();
+        f.patch(
+            &compute_paused,
+            UpdateOrchTaskParams {
+                compute_paused_at: Some(Some(store::now_rfc3339())),
+                ..Default::default()
+            },
+        );
+
+        let compute_queued = f.thread(OrchTaskStatus::Queued);
+        store::hold_prompt(&f.state.db, &compute_queued, "queued work").unwrap();
+        store::set_queue_reason(&f.state.db, &compute_queued, Some("Worker offline")).unwrap();
+
+        let orphaned_queued = f.thread(OrchTaskStatus::Queued);
+
+        let claimed = claim_interrupted_threads(&f.state, &[], &[]).await;
+        assert!(claimed.ids.is_empty());
+        assert!(claimed.id_set().contains(&compute_paused));
+        assert!(claimed.id_set().contains(&compute_queued));
+        assert!(!claimed.id_set().contains(&orphaned_queued));
+
+        reconcile_interrupted_tasks(&f.state, &claimed.id_set()).await;
+
+        assert_eq!(f.get(&compute_paused).status, OrchTaskStatus::Queued);
+        assert!(f.get(&compute_paused).compute_paused_at.is_some());
+        assert_eq!(f.get(&compute_queued).status, OrchTaskStatus::Queued);
+        assert_eq!(
+            f.get(&compute_queued).queue_reason.as_deref(),
+            Some("Worker offline")
+        );
+        assert_eq!(f.get(&orphaned_queued).status, OrchTaskStatus::Paused);
     }
 
     #[tokio::test]

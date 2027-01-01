@@ -157,12 +157,16 @@ pub async fn sweep(state: &AppState) {
 }
 
 pub async fn advance(state: &AppState, lead_id: &str) -> Result<(), String> {
-    if !state.orchestrator.try_claim_active_merge(lead_id).await {
+    let Some(advance_guard) = state.orchestrator.try_claim_clank_advance(lead_id) else {
         return Ok(());
+    };
+    loop {
+        advance_claimed(state, lead_id).await?;
+        if !advance_guard.take_dirty_or_release() {
+            break;
+        }
     }
-    let result = advance_claimed(state, lead_id).await;
-    state.orchestrator.release_active_merge(lead_id).await;
-    result?;
+    drop(advance_guard);
     finish(state, lead_id).await
 }
 
