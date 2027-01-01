@@ -437,6 +437,25 @@ pub struct OrchTask {
 }
 
 impl OrchTask {
+    /// why: a thread waiting for a worker has only asked for it, and its home is not where it runs.
+    pub fn worker_id(&self) -> Option<&str> {
+        fn set(id: &Option<String>) -> Option<&str> {
+            id.as_deref().map(str::trim).filter(|id| !id.is_empty())
+        }
+        let elsewhere = |id: &&str| {
+            !["auto", "every", "local", "hub"]
+                .iter()
+                .any(|other| id.eq_ignore_ascii_case(other))
+        };
+        match set(&self.node_id) {
+            Some(id) => Some(id).filter(elsewhere),
+            None if self.status != OrchTaskStatus::Running => {
+                set(&self.requested_node_id).filter(elsewhere)
+            }
+            None => None,
+        }
+    }
+
     /// True when the task has at least one unresolved blocker.
     pub fn is_blocked(&self) -> bool {
         self.blocked_by.iter().any(|b| b.resolved_at.is_none())
@@ -597,6 +616,8 @@ pub struct OrchRoutingFeedback {
 pub struct OrchLiveTaskTelemetry {
     #[serde(default)]
     pub activity: Option<String>,
+    #[serde(default)]
+    pub quiet_ms: Option<i64>,
     #[serde(default)]
     pub tool_calls: Vec<ToolCallRecord>,
     #[serde(default)]

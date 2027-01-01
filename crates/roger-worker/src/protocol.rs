@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 
-pub const WORKER_PROTOCOL_VERSION: u32 = 2;
+pub const WORKER_PROTOCOL_VERSION: u32 = 3;
+/// why: the library default of 16 MiB dropped the connection on one large file or report.
+pub const MAX_SESSION_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_WORKER_PORT: u16 = 47822;
 pub const TURN_OUTCOME_PAUSED_FOR_LOAD: &str = "paused_for_load";
 
@@ -116,32 +118,53 @@ fn merge_worker_identity(
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkerNodeView {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub tailscale_url: String,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub no_project_work: bool,
+    #[serde(default)]
     pub auto_sync_configs: bool,
+    #[serde(default)]
     pub routing_priority: i32,
+    #[serde(default)]
     pub max_slots_override: Option<u32>,
+    #[serde(default)]
     pub status: WorkerNodeStatus,
+    #[serde(default)]
     pub capabilities: WorkerCapabilities,
+    #[serde(default)]
     pub telemetry: WorkerTelemetry,
+    #[serde(default)]
     pub synced_config_hash: Option<String>,
+    #[serde(default)]
     pub synced_config_at: Option<String>,
+    #[serde(default)]
     pub hub_config_hash: Option<String>,
+    #[serde(default)]
     pub config_in_sync: bool,
+    #[serde(default)]
     pub update_available: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mismatch: Option<WorkerMismatchKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_build: Option<WorkerHubBuildInfo>,
+    #[serde(default)]
     pub update_status: WorkerUpdateStatus,
+    #[serde(default)]
     pub last_seen_at: Option<String>,
+    #[serde(default)]
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catch_up: Option<roger_protocol::WorkerCatchUp>,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -179,6 +202,7 @@ impl WorkerNodeView {
         }
         Self {
             id: rec.id,
+            worker_id: rec.worker_id,
             name: rec.name,
             tailscale_url: rec.tailscale_url,
             enabled: rec.enabled,
@@ -367,6 +391,8 @@ pub struct RemoteTurnDispatch {
     pub skip_permission_prompts: bool,
     #[serde(default)]
     pub may_pause: bool,
+    #[serde(default)]
+    pub auto_merge_base: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recap: Option<String>,
 }
@@ -399,6 +425,7 @@ impl std::fmt::Debug for RemoteTurnDispatch {
             .field("env_override_keys", &env_override_keys)
             .field("skip_permission_prompts", &self.skip_permission_prompts)
             .field("may_pause", &self.may_pause)
+            .field("auto_merge_base", &self.auto_merge_base)
             .field("recap", &self.recap)
             .finish()
     }
@@ -432,7 +459,7 @@ pub struct FinishedTurn {
     pub tool_calls: Vec<ToolCallRecord>,
 }
 
-/// why: sent first on every connection; a worker that never sends it cannot keep a turn's result.
+/// why: sent on every connection, after the kept results; a worker that never sends it cannot keep a turn's result.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReturnReport {
     #[serde(default)]
@@ -708,6 +735,8 @@ pub enum WorkerToHubFrame {
         #[serde(default)]
         staged_files: Vec<StagedMediaFile>,
     },
+    #[serde(rename = "mcp:http_cancel")]
+    McpHttpCancel { req_id: String },
     #[serde(rename = "repo:checkout_updated")]
     CheckoutUpdated {
         repo_id: String,
@@ -886,6 +915,10 @@ impl std::fmt::Debug for WorkerToHubFrame {
                 .field("bearer_token", &"[REDACTED]")
                 .field("body", body)
                 .field("staged_files", staged_files)
+                .finish(),
+            Self::McpHttpCancel { req_id } => f
+                .debug_struct("McpHttpCancel")
+                .field("req_id", req_id)
                 .finish(),
             Self::CheckoutUpdated { repo_id, state } => f
                 .debug_struct("CheckoutUpdated")
@@ -1340,6 +1373,7 @@ mod tests {
             env_overrides,
             skip_permission_prompts: false,
             may_pause: false,
+            auto_merge_base: false,
             recap: None,
         };
         let dispatch_dbg = format!("{dispatch:?}");

@@ -2,6 +2,7 @@
 pub mod artifact_side_chat;
 pub(crate) mod artifacts;
 pub mod autonomy;
+pub mod base_sync;
 pub mod blockers;
 pub mod build_teams;
 pub mod bus;
@@ -17,6 +18,7 @@ pub mod home;
 pub mod linear_blockers;
 pub mod loop_runner;
 pub mod machine_runs;
+pub(crate) mod main_health;
 pub mod media_snapshot;
 pub mod model_changes;
 mod merge_gate;
@@ -87,6 +89,7 @@ pub use bus::{
 pub use merging::reconcile_interrupted_merges;
 pub use crate::runtime::oneshot::run_fast_summarizer;
 pub use routes::orchestrator_router;
+pub use side_chat_common::{cut_off, CUT_OFF_NOTE};
 pub use task_lifecycle::reconcile_interrupted_tasks;
 pub use task_lifecycle::reconcile_stale_runtime_tasks;
 pub use store::reset_interrupted_plan_replies;

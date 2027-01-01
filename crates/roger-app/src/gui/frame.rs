@@ -545,6 +545,7 @@ fn is_non_error_alert(node: &roger_core::SemanticNode) -> bool {
             id,
             "project-remove-question"
                 | "launcher-secret-notice"
+                | "launcher-hub-away"
                 | "appr-unconfirmed"
                 | "review-warning"
                 | "linear-notice"
@@ -685,6 +686,8 @@ mod tests {
     fn markdown_callouts_are_not_reported_as_inline_errors() {
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.projects = vec![roger_protocol::Project {
             id: "p1".into(),
             name: "Orchard".into(),
@@ -769,6 +772,8 @@ mod tests {
     fn merge_recovery_bars_are_not_reported_as_inline_errors() {
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.projects = vec![roger_protocol::Project {
             id: "p1".into(),
             name: "Orchard".into(),
@@ -844,6 +849,8 @@ mod tests {
     fn non_danger_inspector_banners_are_not_reported_as_inline_errors() {
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.projects = vec![roger_protocol::Project {
             id: "p1".into(),
             name: "Orchard".into(),
@@ -933,6 +940,8 @@ mod tests {
 
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.apply_action(roger_core::UiAction::OpenSetup(
             roger_core::SetupStep::Engines,
         ));
@@ -1048,6 +1057,8 @@ mod tests {
         };
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
 
         for (section, action, id, message) in [
             (
@@ -1139,6 +1150,8 @@ mod tests {
 
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.dev_backend_status.enabled = true;
         state.now_ms = 1_000_000;
         state.projects = vec![roger_protocol::Project {
@@ -1245,6 +1258,8 @@ mod tests {
 
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.now_ms = 1_000_000;
         state.projects = vec![roger_protocol::Project {
             id: "p1".into(),
@@ -1346,6 +1361,8 @@ mod tests {
 
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.dev_backend_status.enabled = true;
         state.now_ms = 1_000_000;
         state.workers = vec![
@@ -1418,6 +1435,12 @@ mod tests {
         state.apply_action(roger_core::UiAction::OpenSettings(
             roger_core::SettingsSection::Workers,
         ));
+        state
+            .features
+            .settings
+            .draft
+            .expanded_workers
+            .extend(["mini".into(), "omarchy".into()]);
         let workers_frame = render(&state);
         let worker_err = workers_frame
             .ui_tree
@@ -1455,6 +1478,65 @@ mod tests {
                 .iter()
                 .any(|alert| alert.message.contains("Backend unreachable")),
             "expected connection error banner to remain reportable, got {offline_alerts:?}"
+        );
+    }
+
+    #[test]
+    fn hub_away_prompt_is_not_reported_as_inline_error() {
+        let tokens = roger_tokens::TokenStore::embedded()
+            .resolve(roger_core::ThemeMode::Dark, roger_core::AccentName::Indigo);
+        let fonts = roger_text::FontEngine::new();
+        let ui = roger_kit::Interaction::default();
+
+        let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
+        state.connection = roger_state::ConnectionStatus::Connected;
+        state.dev_backend_status.enabled = true;
+        state.now_ms = 1_000_000;
+        state.chat = Some(roger_protocol::Chat {
+            id: "chat-1".into(),
+            is_orchestrator: true,
+            ..Default::default()
+        });
+        state.this_machine = roger_protocol::HubInfo {
+            hub: false,
+            name: "MacBook Pro".into(),
+            role: roger_protocol::MachineRole::Member,
+            ..Default::default()
+        };
+        state.features.settings.hub.connected = true;
+        state.features.settings.hub.hub_name = Some("Raspberry Pi 5".into());
+        state.apply_server_event(roger_protocol::ServerEvent::HubWorkersUpdated(
+            roger_protocol::HubWorkersResponse {
+                hub_name: "Raspberry Pi 5".into(),
+                reachable: false,
+                as_of: None,
+                workers: Vec::new(),
+                held: Vec::new(),
+            },
+        ));
+        state.composer_text = "Check the deploy status".into();
+        assert!(state.apply_action(roger_core::UiAction::SubmitComposer).is_none());
+
+        let frame = roger_views::render_view_with(
+            &state,
+            &tokens,
+            Size::new(1280.0, 820.0),
+            ViewMode::Main,
+            0.0,
+            &ui,
+            1,
+            &fonts,
+        );
+        let notice = frame
+            .ui_tree
+            .find_by_test_id("launcher-hub-away")
+            .expect("launcher hub-away notice");
+        assert_eq!(notice.role, Role::Alert);
+        assert!(notice.label.contains("Raspberry Pi 5 is away"));
+        let alerts = inline_errors(&frame.ui_tree, None);
+        assert!(
+            alerts.is_empty(),
+            "expected launcher-hub-away prompt not to be reported as an error, got {alerts:?}"
         );
     }
 }

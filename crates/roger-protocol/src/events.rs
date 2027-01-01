@@ -7,6 +7,15 @@ fn default_explainer_scope() -> String {
     "plan".to_string()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaseSyncStatus {
+    FastForwarded,
+    Merged,
+    ConflictPrompted,
+    DirtyDeferred,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OrchEvent {
@@ -233,6 +242,14 @@ pub enum OrchEvent {
         #[serde(default)]
         steps: Vec<OrchTaskStep>,
     },
+    TaskBaseSynced {
+        task_id: String,
+        base_branch: String,
+        base_sha: String,
+        status: BaseSyncStatus,
+        #[serde(default)]
+        conflict_files: Vec<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -333,6 +350,8 @@ pub enum ServerEvent {
     WorkersUpdated(Vec<WorkerNodeView>),
     #[serde(rename = "hub:transfer_updated")]
     HubTransferUpdated(TransferStatus),
+    #[serde(rename = "hub:info_updated")]
+    HubInfoUpdated(HubInfo),
     #[serde(rename = "hub:workers_updated")]
     HubWorkersUpdated(HubWorkersResponse),
     #[serde(rename = "hub:update_changed")]
@@ -531,6 +550,7 @@ impl<'de> Deserialize<'de> for ServerEvent {
                 Self::WorkersUpdated(decode::<WorkersPayload, D::Error>(payload)?.into_workers())
             }
             "hub:transfer_updated" => Self::HubTransferUpdated(decode(payload)?),
+            "hub:info_updated" => Self::HubInfoUpdated(decode(payload)?),
             "hub:workers_updated" => Self::HubWorkersUpdated(decode(payload)?),
             "hub:update_changed" => Self::HubUpdateChanged(decode(payload)?),
             "devices:updated" => {

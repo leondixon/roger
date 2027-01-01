@@ -1,26 +1,28 @@
-use super::deck::deck_card_inner_width;
+use super::card_header::{card_header, CardHeader};
+use roger_kit::badge;
+use roger_state::DeckCard;
 use super::shell::key_hint;
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind,
-    InspectorTab, ResolvedTokens, Role, ScrollAxis, SettingsAction, TextAlign, TextMeasurer, TextStyle,
+    InspectorTab, ResolvedTokens, Role, SettingsAction, TextAlign, TextMeasurer, TextStyle,
     ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    button, hstack, menu, scroll_area, scroll_axis, status_dot, ButtonVariant, MenuItem, Tone,
+    button, menu, ButtonVariant, MenuItem, Tone,
 };
-use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
-use roger_protocol::{is_every_machine, HubWorkerView, NodeRoutingMode, OrchTask, WorkerNodeStatus};
+use roger_layout::{Align, Element, Justify, LayoutStyle, Placement};
+use roger_protocol::{
+    is_every_machine, HubWorkerView, MachineRole, NodeRoutingMode, OrchTask, WorkerNodeStatus,
+};
 use roger_state::features::settings::hub::{HubStatusTone, HUB_NODE};
 use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::provider_limits::with_standing_in_note;
 use crate::features::routing_badge::{
-    badge_extra_width, task_classification_badge, BadgeSize,
+    task_classification_badge, BadgeSize,
 };
 use roger_state::logic::threads::routing_feedback::task_routing_escalation_note;
 use roger_state::logic::integrations::request_origin::request_origin_label;
-use roger_state::logic::plan::card_deck::should_show_card_header_title;
-use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
 use roger_text::FontEngine;
 use std::sync::OnceLock;
 
@@ -173,101 +175,6 @@ pub(crate) fn wrap_head_items(
         .children(rows.into_iter().map(make_row))
 }
 
-pub(super) fn compact_head(
-    ctx: &RenderCtx<'_>,
-    test_id: &str,
-    scroll_key: &str,
-    lead: Vec<Element>,
-    actions: Vec<Element>,
-    title: Option<Element>,
-    chips: Vec<Element>,
-) -> Element {
-    let tokens = ctx.tokens;
-    let top = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .grow(1.0)
-                        .shrink(1.0)
-                        .min_w(0.0)
-                        .gap(7.0)
-                        .align(Align::Center)
-                        .clip(),
-                )
-                .children(lead),
-        )
-        .children(actions);
-    let mut head = Element::column(Role::Region)
-        .with_test_id(test_id)
-        .with_normal_tracking()
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(22.0, 10.0))
-                .gap(6.0)
-                .shrink(0.0),
-        )
-        .child(top)
-        .children(title.map(|mut title| {
-            title.style.max_width = Dim::Percent(100.0);
-            title.style.min_width = Dim::Px(0.0);
-            title.style.flex_shrink = 0.0;
-            title
-        }));
-    if chips.is_empty() {
-        return head;
-    }
-    let id = format!("card-head-chips:{scroll_key}");
-    let mut line = scroll_axis(scroll_area(ctx.ui, &id, tokens), ScrollAxis::Horizontal)
-        .with_test_id("card-head-chips")
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .min_w(0.0)
-                .gap(7.0)
-                .align(Align::Center)
-                .shrink(0.0)
-                .clip(),
-        );
-    if let Some(scroll) = line.interact_mut().scroll.as_mut() {
-        scroll.thumb = Color::TRANSPARENT;
-    }
-    for (i, mut chip) in chips.into_iter().enumerate() {
-        if i > 0 {
-            line = line.child(meta_sep(tokens));
-        }
-        chip.style.flex_shrink = 0.0;
-        line = line.child(chip);
-    }
-    head = head.child(line);
-    head
-}
-
-fn meta(ctx: &RenderCtx<'_>, text: impl Into<String>) -> Element {
-    Element::text(
-        text,
-        head_text_style(FontKind::Sans, FontWeight::Regular, ctx.tokens.text_muted),
-    )
-}
-
-fn internal_id(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<String> {
-    let prefixes = ctx
-        .state
-        .projects
-        .iter()
-        .map(|project| (project.id.clone(), project.ticket_prefix.clone()))
-        .collect();
-    internal_ticket_id(task, &prefixes)
-}
-
 pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
     const ID: &str = "card-model-flag";
     let tokens = ctx.tokens;
@@ -374,7 +281,7 @@ pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> O
     let id = node_id
         .map(str::trim)
         .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"))?;
-    if ctx.state.this_machine.hub && ctx.state.is_hub_node(id) {
+    if ctx.state.machine_role() == MachineRole::Hub && ctx.state.is_hub_node(id) {
         return Some(ctx.tokens.success);
     }
     if id.eq_ignore_ascii_case(LOCAL_NODE) {
@@ -400,7 +307,7 @@ pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> O
 }
 
 fn is_node_excluded(ctx: &RenderCtx<'_>, node_id: &str) -> bool {
-    if ctx.state.this_machine.hub && ctx.state.is_hub_node(node_id) {
+    if ctx.state.machine_role() == MachineRole::Hub && ctx.state.is_hub_node(node_id) {
         return false;
     }
     ctx.state.settings.as_ref().is_some_and(|s| {
@@ -486,7 +393,7 @@ pub(crate) fn node_menu_items(
     };
     let local_id = format!("{id_prefix}-local");
     let local_action = make_action(Some(LOCAL_NODE.to_string()));
-    let local_item = if ctx.state.this_machine.hub {
+    let local_item = if ctx.state.machine_role() == MachineRole::Hub {
         ctx.state.offers_hub().then(|| {
             let name = ctx.state.this_machine_label();
             hub_menu_item(ctx, local_id, name, LOCAL_NODE, local_action)
@@ -504,7 +411,9 @@ pub(crate) fn node_menu_items(
     )
     .checked(chosen.is_none())];
     items.extend(local_item);
+    let mut added_worker = false;
     items.extend(ctx.state.workers.iter().enumerate().map(|(index, worker)| {
+        added_worker = true;
         let slots = format!(
             "{}/{}",
             worker.telemetry.active_slots,
@@ -526,9 +435,16 @@ pub(crate) fn node_menu_items(
         entry.separator_before = index == 0;
         entry
     }));
-    if ctx.state.workers.is_empty() {
-        items.extend(ctx.state.features.settings.hub.workers.iter().enumerate().map(
-            |(index, worker)| {
+    items.extend(
+        ctx.state
+            .features
+            .settings
+            .hub
+            .workers
+            .iter()
+            .filter(|worker| !ctx.state.workers.iter().any(|local| local.id == worker.id))
+            .enumerate()
+            .map(|(index, worker)| {
                 let mut entry = MenuItem::new(
                     format!("{id_prefix}-{}", worker.id),
                     worker.name.clone(),
@@ -538,11 +454,10 @@ pub(crate) fn node_menu_items(
                 .hint(format!("{}/{}", worker.active_slots, worker.max_slots));
                 entry.icon = Some(IconKind::Server);
                 entry.icon_color = Some(worker_status_color(worker.status, ctx.tokens));
-                entry.separator_before = index == 0;
+                entry.separator_before = !added_worker && index == 0;
                 entry
-            },
-        ));
-    }
+            }),
+    );
     items
 }
 
@@ -588,14 +503,25 @@ pub(crate) fn with_turbo_click(ctx: &RenderCtx<'_>, toggle: Element, task_id: &s
         .on_shift_click(UiAction::ToggleCardTurbo(task_id.to_string()))
 }
 
-pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element, f32)> {
+pub(crate) fn node_chip(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    prefix: &str,
+) -> Option<(Element, f32)> {
+    let chip_id = format!("{prefix}{CARD_NODE_CHIP}");
+    let menu_id = format!("{prefix}{CARD_NODE_MENU}");
     let explicit_req = task
         .requested_node_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
-    let current_name = task.node_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    if explicit_req.is_none() && current_name.is_none() && ctx.state.workers.is_empty() {
+    let current_name = ctx.state.node_name_of(task);
+    let current_name = current_name.as_deref();
+    if explicit_req.is_none()
+        && current_name.is_none()
+        && ctx.state.workers.is_empty()
+        && ctx.state.features.settings.hub.workers.is_empty()
+    {
         return None;
     }
     let display = match explicit_req {
@@ -612,9 +538,9 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element
         None => current_name.unwrap_or("Auto").to_string(),
     };
     let tokens = ctx.tokens;
-    let open = ctx.ui.popovers.is_open(CARD_NODE_MENU);
-    let focused = ctx.is_focused(CARD_NODE_CHIP);
-    let lit = open || ctx.is_hovered(CARD_NODE_CHIP) || focused;
+    let open = ctx.ui.popovers.is_open(&menu_id);
+    let focused = ctx.is_focused(&chip_id);
+    let lit = open || ctx.is_hovered(&chip_id) || focused;
     let fg = if lit {
         tokens.text_primary
     } else {
@@ -642,12 +568,12 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element
         })
         .min(220.0);
     let mut chip = Element::row(Role::Button)
-        .with_test_id(CARD_NODE_CHIP)
+        .with_test_id(chip_id.as_str())
         .with_label(format!("Execution machine: {display}"))
         .with_tooltip(format!("Runs on {display} — Click to change execution machine"))
         .with_action(UiAction::Ui(UiCommand::TogglePopover {
-            id: CARD_NODE_MENU.to_string(),
-            anchor: AnchorTo::Node(CARD_NODE_CHIP.to_string()),
+            id: menu_id,
+            anchor: AnchorTo::Node(chip_id),
         }))
         .with_focusable(true)
         .with_focused(focused)
@@ -726,7 +652,11 @@ pub(crate) fn clank_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Elemen
     Some((chip, width))
 }
 
-pub(crate) fn node_menu(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+pub(crate) fn node_menu(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    prefix: &str,
+) -> Option<Element> {
     let task_id = task.id.clone();
     let items = node_menu_items(
         ctx,
@@ -737,193 +667,44 @@ pub(crate) fn node_menu(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element>
             node_id,
         },
     );
-    menu(ctx.ui, CARD_NODE_MENU, Placement::default(), items, ctx.tokens)
+    let menu_id = format!("{prefix}{CARD_NODE_MENU}");
+    menu(ctx.ui, &menu_id, Placement::default(), items, ctx.tokens)
 }
 
-pub(super) fn request_head(
+pub(super) fn badge_item(text: &str, tone: Tone, tokens: &ResolvedTokens) -> HeadItem {
+    let width = measure_head_text(text, FontKind::Sans, 10.5, FontWeight::Medium) + 14.0;
+    HeadItem::new(badge(text, tone, tokens), width)
+}
+
+pub(super) fn source_badge(source: Option<&str>, tokens: &ResolvedTokens) -> Option<HeadItem> {
+    source
+        .map(str::trim)
+        .filter(|source| !source.is_empty())
+        .map(|source| badge_item(&format!("From: {source}"), Tone::Neutral, tokens))
+}
+
+pub(super) fn request_header(
     ctx: &RenderCtx<'_>,
-    kind: &str,
-    task: Option<&OrchTask>,
+    card: &DeckCard,
+    (kind, ink): (&str, Color),
     chat_id: Option<&str>,
-    heading: &str,
-    (index, total): (usize, usize),
+    position: (usize, usize),
 ) -> Element {
-    let tokens = ctx.tokens;
-    let (tone, kind_color) = if kind == "Approval" {
-        (Tone::Warning, tokens.warning)
-    } else {
-        (Tone::Danger, tokens.danger)
-    };
-    let kind_font = FontKind::Sans.tracked(11.0 * 0.02);
-    let mut items = vec![HeadItem::without_sep(
-        hstack(6.0)
-            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
-            .child(status_dot(tone, 6.0, tokens))
-            .child(
-                Element::text(kind, head_text_style(FontKind::Sans, FontWeight::SemiBold, kind_color))
-                    .with_letter_spacing_em(0.02),
-            ),
-        12.0 + measure_head_text(kind, kind_font, 11.0, FontWeight::SemiBold),
-    )];
-
-    let mut title_item = None;
-    match task {
-        None => {
-            let launcher = ctx.state.chat.as_ref().map(|chat| chat.id.as_str());
-            let origin = request_origin_label(chat_id, launcher);
-            let width =
-                measure_head_text(origin, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
-            items.push(HeadItem::new(
-                meta(ctx, origin).with_style(LayoutStyle::default().shrink(0.0)),
-                width,
-            ));
-        }
-        Some(task) => {
-            if should_show_card_header_title(Some(&task.title), Some(heading)) {
-                let mut title = crate::features::status_chips::issue_linked_text(
-                    ctx,
-                    task.title.as_str(),
-                    head_text_style(FontKind::Sans, FontWeight::Medium, tokens.text_primary),
-                    false,
-                )
-                .ellipsis();
-                title.style.max_width = Dim::Px(262.0);
-                let width = measure_head_text(
-                    &task.title,
-                    FontKind::Sans.normal(),
-                    11.0,
-                    FontWeight::Medium,
-                )
-                .min(262.0);
-                title_item = Some(HeadItem::new(
-                    title.with_tooltip(task.title.clone()),
-                    width,
-                ));
-            }
-            if let Some(key) = assigned_issue_key(task) {
-                let width =
-                    measure_head_text(key, FontKind::Sans.normal(), 11.0, FontWeight::SemiBold);
-                items.push(HeadItem::new(
-                    crate::features::status_chips::issue_linked_text(
-                        ctx,
-                        key,
-                        head_text_style(FontKind::Sans, FontWeight::SemiBold, tokens.text_primary),
-                        false,
-                    )
-                    .with_tooltip(format!("This thread is assigned {key}"))
-                    .with_style(LayoutStyle::default().shrink(0.0)),
-                    width,
-                ));
-            } else if let Some(id) = internal_id(ctx, task) {
-                let width =
-                    measure_head_text(&id, FontKind::Mono.normal(), 11.0, FontWeight::Medium);
-                items.push(HeadItem::new(
-                    Element::text(
-                        id,
-                        head_text_style(FontKind::Mono, FontWeight::Medium, tokens.text_muted),
-                    )
-                    .with_tooltip("Internal ticket")
-                    .with_style(LayoutStyle::default().shrink(0.0)),
-                    width,
-                ));
-            }
-            if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-                let width = measure_head_text(
-                    &project,
-                    FontKind::Sans.normal(),
-                    11.0,
-                    FontWeight::Regular,
-                );
-                items.push(HeadItem::new(meta(ctx, project).ellipsis(), width));
-            }
-            if let Some(branch) = task.branch.as_deref().filter(|branch| !branch.is_empty()) {
-                let width = 15.0
-                    + measure_head_text(branch, FontKind::Mono.normal(), 11.0, FontWeight::Regular);
-                let name = hstack(4.0)
-                    .with_style(
-                        LayoutStyle::row()
-                            .gap(4.0)
-                            .align(Align::Center)
-                            .min_w(0.0)
-                            .max_w_full()
-                            .shrink(1.0),
-                    )
-                    .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                    .child(
-                        Element::text(
-                            branch,
-                            head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted),
-                        )
-                        .ellipsis(),
-                    );
-                items.push(HeadItem::new(name, width));
-            }
-            if let Some((badge, model_text, parts)) =
-                task_classification_badge(ctx, task, BadgeSize::Regular)
-            {
-                let mut tip = task.model.clone();
-                if let Some(esc) = task_routing_escalation_note(task) {
-                    tip = format!("{tip}\n{esc}");
-                }
-                let width = measure_head_text(
-                    &model_text,
-                    FontKind::Sans.normal(),
-                    11.0,
-                    FontWeight::Regular,
-                ) + badge_extra_width(&parts);
-                items.push(HeadItem::new(badge.with_tooltip(tip), width));
-            }
-        }
-    }
-
-    if ctx.is_compact() {
-        let mut elements = items.into_iter().map(|item| item.element);
-        let lead = elements.by_ref().take(2).collect();
-        return compact_head(
-            ctx,
-            "request-head",
-            heading,
-            lead,
-            Vec::new(),
-            title_item.map(|item| item.element),
-            elements.collect(),
-        );
-    }
-    if let Some(title) = title_item {
-        items.insert(1, title);
-    }
-    let pos_text = format!("{} / {total}", index + 1);
-    let right_w =
-        measure_head_text(&pos_text, FontKind::Mono.normal(), 11.0, FontWeight::Regular) + 12.0;
-    let left = wrap_head_items(
-        items,
-        deck_card_inner_width(ctx, false, false) - right_w,
-        tokens,
-    );
-
-    Element::row(roger_core::Role::Region)
-        .with_test_id("request-head")
-        .with_normal_tracking()
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .justify(Justify::SpaceBetween)
-                .gap(12.0)
-                .shrink(0.0),
-        )
-        .child(left)
-        .child(
+    let mut header = CardHeader::new(ctx, card, kind, ink, position);
+    if header.task.is_none() {
+        let launcher = ctx.state.chat.as_ref().map(|chat| chat.id.as_str());
+        let origin = request_origin_label(chat_id, launcher);
+        let width = measure_head_text(origin, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
+        header.extras.push(HeadItem::new(
             Element::text(
-                pos_text,
-                TextStyle {
-                    align: TextAlign::Right,
-                    ..head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted)
-                },
+                origin,
+                head_text_style(FontKind::Sans, FontWeight::Regular, ctx.tokens.text_muted),
             )
             .with_style(LayoutStyle::default().shrink(0.0)),
-        )
+            width,
+        ));
+    }
+    card_header(ctx, header)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

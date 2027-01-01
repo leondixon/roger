@@ -63,6 +63,7 @@ pub enum SettingsAction {
     ClearRoutingFeedback,
     ResetBuiltinWorkType(String),
     SetPairAutoSync(bool),
+    ToggleWorkerExpanded(String),
     PairWorker,
     DeleteWorker(String),
     UpdateBusyWorker {

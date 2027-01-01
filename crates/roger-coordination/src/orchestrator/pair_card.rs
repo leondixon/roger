@@ -24,6 +24,7 @@ use roger_protocol::{
     WorkerTelemetry as ProtoWorkerTelemetry,
 };
 use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,15 +66,26 @@ impl IntoResponse for PairCardError {
     }
 }
 
+#[derive(Debug, Deserialize)]
 pub struct OpenPairCardReq {
     pub name: String,
     pub worker_url: String,
+    #[serde(default)]
     pub pairing_token: Option<String>,
+    #[serde(default)]
     pub node_id: Option<String>,
+    #[serde(default = "default_auto_sync")]
     pub auto_sync_configs: bool,
+    #[serde(default)]
     pub projects_root: Option<String>,
+    #[serde(default)]
     pub source_task_id: Option<String>,
+    #[serde(default)]
     pub source_title: Option<String>,
+}
+
+fn default_auto_sync() -> bool {
+    true
 }
 
 #[derive(Clone)]
@@ -146,6 +158,9 @@ impl WorkerPairCards {
         state: &AppState,
         req: OpenPairCardReq,
     ) -> Result<WorkerPairCard, PairCardError> {
+        if let Some(err) = state.server.worker_ownership_error() {
+            return Err(PairCardError::Conflict(err));
+        }
         let OpenPairCardReq {
             name,
             worker_url,
@@ -263,6 +278,9 @@ impl WorkerPairCards {
         card_id: &str,
         req: WorkerPairProbeReq,
     ) -> Result<WorkerPairCard, PairCardError> {
+        if let Some(err) = state.server.worker_ownership_error() {
+            return Err(PairCardError::Conflict(err));
+        }
         let (base_url, expected_node_id) = {
             let cards = self.lock();
             let card = cards
@@ -353,6 +371,9 @@ impl WorkerPairCards {
         card_id: &str,
         req: WorkerPairSubmitReq,
     ) -> Result<WorkerPairCard, PairCardError> {
+        if let Some(err) = state.server.worker_ownership_error() {
+            return Err(PairCardError::Conflict(err));
+        }
         let trimmed_name = req.name.trim().to_string();
         if trimmed_name.is_empty() {
             return Err(PairCardError::Invalid("Worker name is required.".into()));
@@ -477,6 +498,9 @@ impl WorkerPairCards {
     }
 
     pub fn dismiss(&self, state: &AppState, card_id: &str) -> Result<(), PairCardError> {
+        if let Some(err) = state.server.worker_ownership_error() {
+            return Err(PairCardError::Conflict(err));
+        }
         let mut cards = self.lock();
         cards.retain(|c| c.id != card_id);
         self.persist(&cards)?;
@@ -571,7 +595,7 @@ fn open_from_tool(state: &AppState, auth: &AuthContext, args: &Value) -> Result<
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/workers/pair-cards", get(list_cards))
+        .route("/api/workers/pair-cards", get(list_cards).post(open_card))
         .route("/api/workers/pair-cards/{id}/probe", post(probe_card))
         .route("/api/workers/pair-cards/{id}/pair", post(pair_card))
         .route("/api/workers/pair-cards/{id}/dismiss", post(dismiss_card))
@@ -611,7 +635,17 @@ fn respond<T: serde::Serialize>(result: Result<T, PairCardError>) -> Response {
 }
 
 async fn list_cards(_: UiOnly, State(state): State<AppState>) -> Response {
+    if !state.server.owns_workers() {
+        return Json(Vec::<WorkerPairCard>::new()).into_response();
+    }
     Json(state.worker_pair_cards.list(&state)).into_response()
+}
+
+async fn open_card(_: UiOnly, State(state): State<AppState>, body: Bytes) -> Response {
+    respond(
+        parse_body::<OpenPairCardReq>(&body)
+            .and_then(|req| state.worker_pair_cards.open_or_update(&state, req)),
+    )
 }
 
 async fn probe_card(
@@ -689,7 +723,7 @@ fn normalize_url_key(url: &str) -> String {
 fn find_existing_worker(nodes: &[WorkerNodeRecord], normalized_url: &str) -> Option<ExistingWorkerRef> {
     nodes
         .iter()
-        .find(|n| normalize_url_key(&n.tailscale_url) == normalized_url)
+        .find(|n| n.moved_to_hub.is_none() && normalize_url_key(&n.tailscale_url) == normalized_url)
         .map(|n| ExistingWorkerRef {
             id: n.id.clone(),
             name: n.name.clone(),
@@ -779,6 +813,7 @@ fn to_protocol_telemetry(telemetry: WorkerTelemetry) -> ProtoWorkerTelemetry {
         max_slots: telemetry.max_slots,
         active_task_ids: telemetry.active_task_ids,
         open_terminals: telemetry.open_terminals,
+        running_execs: telemetry.running_execs,
         load: telemetry.load,
     }
 }

@@ -84,6 +84,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             state TEXT NOT NULL DEFAULT 'waiting',
             partial_message_ids_json TEXT NOT NULL DEFAULT '[]',
             started_at TEXT NOT NULL,
+            session_token_hash TEXT,
             PRIMARY KEY (task_id, run_id)
         );
 
@@ -622,6 +623,8 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate orch_tasks.auto_resume_count: {e}"))?;
     }
+
+    crate::Database::ensure_columns(conn, "orch_remote_runs", &[("session_token_hash", "TEXT")])?;
 
     for column in [
         "block_note",

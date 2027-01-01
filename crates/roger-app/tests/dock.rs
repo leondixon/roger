@@ -365,6 +365,61 @@ fn with_usage_and_load() -> AppState {
 }
 
 #[test]
+fn the_performance_popover_lists_the_hub_with_its_workers() {
+    let mut state = with_usage_and_load();
+    state.this_machine.role = MachineRole::Hub;
+    state.this_machine.name = "Raspberry Pi 5".into();
+    state.workers[0].name = "Mac Mini".into();
+    let mut second = state.workers[0].clone();
+    second.id = "w2".into();
+    second.name = "omarchy".into();
+    state.workers.push(second);
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-compute-strip" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "dock-hub", "label_contains": "Raspberry Pi 5" },
+            { "op": "assert_node", "test_id": "dock-hub-status", "label_contains": "Paused" },
+            { "op": "assert_node", "test_id": "dock-worker-bar-hub-cpu", "label_contains": "93%" },
+            { "op": "assert_node", "test_id": "dock-worker-w1", "label_contains": "Mac Mini" },
+            { "op": "assert_node", "test_id": "dock-worker-w2", "label_contains": "omarchy" }
+        ]),
+    );
+    shots(&mut app, "dock-machines");
+}
+
+#[test]
+fn a_member_sees_its_hub_and_the_hubs_workers() {
+    let mut state = loaded();
+    state.this_machine.role = MachineRole::Member;
+    state.features.settings.hub.hub_name = Some("Raspberry Pi 5".into());
+    state.features.settings.hub.workers = vec![HubWorkerView {
+        id: "w1".into(),
+        name: "omarchy".into(),
+        status: WorkerNodeStatus::Online,
+        enabled: true,
+        no_project_work: false,
+        active_slots: 2,
+        max_slots: 4,
+        providers: Vec::new(),
+        last_seen_at: None,
+    }];
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-compute-strip" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "dock-hub", "label_contains": "Raspberry Pi 5" },
+            { "op": "assert_absent", "test_id": "dock-worker-bar-hub-cpu" },
+            { "op": "assert_node", "test_id": "dock-worker-w1-detail", "label_contains": "2 running" }
+        ]),
+    );
+}
+
+#[test]
 fn usage_and_load_are_shown_and_can_be_changed() {
     let mut app = harness(with_usage_and_load());
     run(
@@ -838,6 +893,42 @@ fn a_turbo_thread_says_so_and_its_slices_say_where_they_run() {
     assert_eq!(state.runs_on(&here).as_deref(), Some("This Mac"));
     let mut app = harness(state);
     shots(&mut app, "dock-turbo");
+}
+
+#[test]
+fn a_thread_row_keeps_its_machine_status_and_slot_under_a_full_width_title() {
+    let mut state = loaded();
+    state.tasks.retain(|task| task.id != "c1");
+    for task in &mut state.tasks {
+        if task.id == "t1" {
+            task.title = "ORC-7: Retry failed uploads when the network drops".into();
+            task.node_name = Some("omarchy".into());
+            task.routing_slot = Some(RoutingSlot::Medium);
+            task.work_type = Some("ui_tweak".into());
+        }
+    }
+    let mut app = harness(state);
+    let tree = app.dump_tree().unwrap();
+    assert!(!tree.contains("ui_tweak"), "{tree}");
+    let frame = app.render_frame().unwrap();
+    let row = frame.ui_tree.find_by_test_id("task-row-t1").unwrap().bounds;
+    let top_of = |label: &str| {
+        frame
+            .ui_tree
+            .nodes
+            .iter()
+            .map(|node| (node.label.as_str(), node.bounds))
+            .find(|(found, at)| {
+                *found == label && at.y >= row.y && at.y + at.height <= row.y + row.height
+            })
+            .unwrap_or_else(|| panic!("no {label} in {tree}"))
+            .1
+            .y
+    };
+    assert!(top_of("omarchy") >= row.y + 20.0, "{tree}");
+    assert!(top_of("Building") >= row.y + 20.0, "{tree}");
+    assert!(top_of("medium") >= row.y + 20.0, "{tree}");
+    shots(&mut app, "dock-thread-row");
 }
 
 #[test]
@@ -1452,7 +1543,7 @@ fn thread_open_entry_points_route_to_card_deck_instead_of_inspector() {
         &mut app,
         json!([
             { "op": "click", "test_id": "inspector-source-chip-t_src" },
-            { "op": "assert_node", "test_id": "review-title", "label_contains": "Audit mapgen pack" }
+            { "op": "assert_node", "test_id": "card-title", "label_contains": "Audit mapgen pack" }
         ]),
     );
     assert_eq!(app.state().inspector_task_id, None);
@@ -2235,4 +2326,103 @@ fn the_popover_offers_an_update_only_where_one_can_start() {
             { "op": "assert_node", "test_id": "dock-worker-force-w1" }
         ]),
     );
+}
+
+fn send_from_open_card(app: &mut TestHarness<impl ViewRenderer>, task: &str, text: &str) {
+    let field = roger_state::features::composer::composer_field(task);
+    run(
+        app,
+        json!([
+            { "op": "click", "test_id": field },
+            { "op": "type_text", "text": text },
+            { "op": "click", "test_id": format!("{field}-send") }
+        ]),
+    );
+    assert!(matches!(
+        requests(app).as_slice(),
+        [ApiCommand::Task(TaskCommand::Send { task_id, body })]
+            if task_id == task && body.content == text
+    ));
+    assert_eq!(app.state().field_text(&field), "");
+}
+
+#[test]
+fn a_failed_card_sends_a_prompt_and_gets_it_back_when_refused() {
+    let mut app = harness(loaded());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-view-failed" },
+            { "op": "click", "test_id": "task-row-t4" },
+            { "op": "assert_node", "test_id": "card-follow-up" },
+            { "op": "assert_node", "test_id": "failed-retry" }
+        ]),
+    );
+    requests(&mut app);
+    shots(&mut app, "failed-card-follow-up");
+    send_from_open_card(&mut app, "t4", "Rebase and push again");
+
+    let command = TaskCommand::Send {
+        task_id: "t4".into(),
+        body: SendTaskMessageBody {
+            content: "Rebase and push again".into(),
+            attachments: Vec::new(),
+            requested_node_id: None,
+        },
+    };
+    app.state_mut()
+        .apply_failure(&command.into(), &ApiError::local("No machine is free"));
+    let field = roger_state::features::composer::composer_field("t4");
+    assert_eq!(app.state().field_text(&field), "Rebase and push again");
+}
+
+#[test]
+fn a_permission_card_sends_a_prompt_into_its_thread() {
+    let mut state = loaded();
+    state.apply_server_event(ServerEvent::PermissionRequested(PermissionRequestEvent {
+        id: "perm1".into(),
+        chat_id: "t1".into(),
+        title: "Run the upload tests".into(),
+        ..Default::default()
+    }));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "task-row-t1" },
+            { "op": "assert_node", "test_id": "perm-title" },
+            { "op": "assert_node", "test_id": "card-follow-up" }
+        ]),
+    );
+    requests(&mut app);
+    shots(&mut app, "permission-card-follow-up");
+    send_from_open_card(&mut app, "t1", "Skip the slow ones");
+}
+
+#[test]
+fn a_thread_queued_for_a_worker_shows_that_workers_pill() {
+    let mut state = loaded();
+    state.workers = vec![WorkerNodeView {
+        id: "w1".into(),
+        name: "Mac Mini".into(),
+        status: WorkerNodeStatus::Online,
+        ..Default::default()
+    }];
+    state.features.settings.hub.workers = vec![HubWorkerView {
+        id: "w2".into(),
+        name: "omarchy".into(),
+        ..Default::default()
+    }];
+    for task in &mut state.tasks {
+        match task.id.as_str() {
+            "t2" => task.requested_node_id = Some("w1".into()),
+            "t3" => task.node_id = Some("w2".into()),
+            _ => {}
+        }
+    }
+    let mut app = harness(state);
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("badge \"Mac Mini\""), "{tree}");
+    assert!(tree.contains("badge \"omarchy\""), "{tree}");
+    shots(&mut app, "dock-worker-pills");
 }

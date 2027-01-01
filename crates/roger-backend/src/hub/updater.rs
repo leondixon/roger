@@ -169,7 +169,7 @@ impl HubUpdater {
     pub fn status(&self, state: &ServerState) -> HubUpdateStatus {
         let record = lock(&self.record).clone();
         HubUpdateStatus {
-            hub_name: state.hub_identity.name.clone(),
+            hub_name: state.effective_machine_name(),
             follow_main: record.follow_main,
             error: record.error,
             failed_commit: record.failed_commit,
@@ -607,6 +607,8 @@ impl Run {
                 // why: a turn or merge may have started just before the hold did.
                 if state.orchestrator.has_active_merges().await {
                     waiting_for = Some("A merge is finishing".to_string());
+                } else if !skip_turns && state.workers.results_being_saved() > 0 {
+                    waiting_for = Some("A worker's result is being saved".to_string());
                 } else if !skip_turns && state.orchestrator.local_turns_running().await > 0 {
                     continue;
                 }

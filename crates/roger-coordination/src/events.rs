@@ -10,10 +10,6 @@ use tokio::sync::broadcast;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "payload")]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "AppSettings is carried inline on SettingsUpdated"
-)]
 pub enum ServerEvent {
     #[serde(rename = "chat:user_message")]
     ChatUserMessage(ChatMessage),
@@ -96,6 +92,8 @@ pub enum ServerEvent {
     WorkersUpdated(Vec<crate::worker::protocol::WorkerNodeView>),
     #[serde(rename = "hub:transfer_updated")]
     HubTransferUpdated(roger_protocol::TransferStatus),
+    #[serde(rename = "hub:info_updated")]
+    HubInfoUpdated(roger_protocol::HubInfo),
     #[serde(rename = "hub:workers_updated")]
     HubWorkersUpdated(roger_protocol::HubWorkersResponse),
     #[serde(rename = "hub:update_changed")]

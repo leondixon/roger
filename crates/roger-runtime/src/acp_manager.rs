@@ -56,6 +56,14 @@ pub struct SessionTokenInfo {
     pub workspace_dir: String,
 }
 
+pub fn session_token_hash(token: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, token.trim().as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 #[derive(Clone, Default)]
 pub struct SessionTokenStore {
     tokens: Arc<RwLock<HashMap<String, SessionTokenInfo>>>,
@@ -115,6 +123,11 @@ impl SessionTokenStore {
             guard.insert(token, info.clone());
         }
         info
+    }
+
+    pub fn restore(&self, info: SessionTokenInfo) {
+        let mut guard = self.tokens.write().unwrap_or_else(PoisonError::into_inner);
+        guard.insert(info.token.clone(), info);
     }
 
     pub fn lookup(&self, token: &str) -> Option<SessionTokenInfo> {

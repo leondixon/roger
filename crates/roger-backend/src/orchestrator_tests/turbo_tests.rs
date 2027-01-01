@@ -113,6 +113,7 @@ async fn turbo_lead(f: &Fixture, local_slots: u32) -> OrchTask {
             ..Default::default()
         },
     );
+    let _ = store::add_task_message(&f.state.db, &lead.id, "assistant", "Ready", Vec::new(), Vec::new());
     f.get(&lead.id)
 }
 
@@ -172,6 +173,7 @@ pub(super) async fn pair_worker(f: &Fixture, name: &str, slots: u32, url: Option
         Some(url) => url,
         None => format!("http://{}", serve_worker_for(f, name).await),
     };
+    f.enable_hub().await;
     let node = f
         .state
         .workers
@@ -240,6 +242,7 @@ async fn a_workers_branch_comes_back_into_the_threads_folder_on_this_machine() {
                 project_id: Some(f.project_id.clone()),
                 agent_id: "mock".into(),
                 model: "mock-default".into(),
+                requested_node_id: Some("local".into()),
                 ..Default::default()
             },
         )
@@ -291,7 +294,7 @@ async fn slices_spread_over_every_machine_and_survive_one_dropping_out() {
             slices.iter().map(|s| f.get(&s.id).node_id).collect();
         assert_eq!(
             placed,
-            HashSet::from([None, Some(steady.clone()), Some(flaky.clone())]),
+            HashSet::from([Some(steady.clone()), Some(flaky.clone())]),
             "{slices:#?}"
         );
         for slice in &slices {
@@ -393,16 +396,9 @@ async fn slices_spread_over_every_machine_and_survive_one_dropping_out() {
 async fn a_worker_lost_while_being_sent_work_keeps_the_thread_waiting() {
     within_deadline(async {
         let f = fixture().await;
-        let link = Link::to(serve_worker_for(&f, "pi").await).await;
-        let node = pair_worker(&f, "pi", 2, Some(link.url.clone())).await;
         let lead = turbo_lead(&f, 1).await;
-        f.patch(
-            &lead.id,
-            UpdateOrchTaskParams {
-                requested_node_id: Some(Some(node.clone())),
-                ..Default::default()
-            },
-        );
+        let link = Link::to(serve_worker_for(&f, "pi").await).await;
+        let _node = pair_worker(&f, "pi", 2, Some(link.url.clone())).await;
         link.cut_requests();
         let releasing = keep_releasing(&f);
 

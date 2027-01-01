@@ -140,6 +140,8 @@ pub struct WorkerTelemetry {
     pub active_task_ids: Vec<String>,
     #[serde(default)]
     pub open_terminals: u32,
+    #[serde(default)]
+    pub running_execs: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<WorkerLoad>,
 }
@@ -147,6 +149,10 @@ pub struct WorkerTelemetry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkerNodeRecord {
     pub id: String,
+    #[serde(default)]
+    pub worker_id: Option<String>,
+    #[serde(default)]
+    pub moved_to_hub: Option<String>,
     pub name: String,
     pub tailscale_url: String,
     pub token_secret_key: String,
@@ -165,6 +171,13 @@ pub struct WorkerNodeRecord {
     pub last_error: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct HubSetupRecord {
+    pub enabled: bool,
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

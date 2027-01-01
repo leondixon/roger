@@ -50,9 +50,16 @@ impl Worker {
             format!("Bearer {TOKEN}").parse().unwrap(),
         );
         let (mut socket, _) = tokio_tungstenite::connect_async(req).await.unwrap();
-        match next_frame(&mut socket).await {
-            WorkerToHubFrame::ReturnReport(report) => (socket, *report),
-            other => panic!("the report must come first, got {other:?}"),
+        let mut finished = Vec::new();
+        loop {
+            match next_frame(&mut socket).await {
+                WorkerToHubFrame::TurnRecovered(turn) => finished.push(*turn),
+                WorkerToHubFrame::ReturnReport(report) => {
+                    assert!(report.finished.is_empty());
+                    return (socket, ReturnReport { finished, ..*report });
+                }
+                other => panic!("only kept results may come before the report, got {other:?}"),
+            }
         }
     }
 
@@ -170,6 +177,7 @@ fn dispatch(task_id: &str, run_id: &str, prompt: &str) -> RemoteTurnDispatch {
         env_overrides: HashMap::new(),
         skip_permission_prompts: false,
         may_pause: false,
+        auto_merge_base: false,
         recap: None,
     }
 }
@@ -282,13 +290,16 @@ async fn catch_up_stops_turns_and_removes_task_worktrees_after_a_restart() {
         matches!(f, WorkerToHubFrame::TaskTurnFinished { .. })
     })
     .await;
-    let waiting = tokio::spawn(async move {
-        loop {
-            socket.next().await;
-        }
-    });
-    eventually("the delivered result is dropped", || kept_results(&data_dir) == 0).await;
-    waiting.abort();
+    assert_eq!(kept_results(&data_dir), 1, "kept until the hub has saved it");
+    send(
+        &mut socket,
+        HubToWorkerFrame::CatchUp(CatchUp {
+            accepted: vec!["run_repo".to_string()],
+            ..Default::default()
+        }),
+    )
+    .await;
+    eventually("the accepted result is dropped", || kept_results(&data_dir) == 0).await;
     worker.handle.abort();
 
     let worker = Worker::start(&data_dir).await;
@@ -322,6 +333,88 @@ async fn catch_up_stops_turns_and_removes_task_worktrees_after_a_restart() {
     let registered = checkout.join(".git/worktrees");
     eventually("the worktree is removed", || !registered.exists()).await;
     assert_eq!(worktrees(), 1);
+
+    worker.handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn a_cancel_stops_only_the_run_it_names() {
+    let root = temp_root("worker-cancel");
+    let worker = Worker::start(&root.join("data")).await;
+    let (mut socket, _) = worker.connect().await;
+    let asks = |f: &WorkerToHubFrame| matches!(f, WorkerToHubFrame::TaskPermissionRequested { .. });
+    let ends = |f: &WorkerToHubFrame| matches!(f, WorkerToHubFrame::TaskTurnFinished { .. });
+    let cancel = |run_id: &str| HubToWorkerFrame::TaskCancel {
+        task_id: "task".to_string(),
+        run_id: run_id.to_string(),
+        reason: "cancelled".to_string(),
+    };
+    send(&mut socket, start(dispatch("task", "run_new", "ask permission"))).await;
+    frame_where(&mut socket, asks).await;
+
+    send(&mut socket, cancel("run_old")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(worker.state.has_active_task("task").await);
+    send(&mut socket, cancel("run_new")).await;
+    frame_where(&mut socket, ends).await;
+
+    send(&mut socket, start(dispatch("task", "run_last", "ask permission"))).await;
+    frame_where(&mut socket, asks).await;
+    let by_run_id = CatchUp {
+        cancel: vec!["run_last".to_string()],
+        ..Default::default()
+    };
+    send(&mut socket, HubToWorkerFrame::CatchUp(by_run_id)).await;
+    frame_where(&mut socket, ends).await;
+
+    worker.handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn kept_results_arrive_one_by_one_within_an_older_hubs_limit() {
+    let root = temp_root("worker-large");
+    let data_dir = root.join("data");
+    let outbox = crate::outbox::Outbox::new(&data_dir);
+    let large = |run: usize, size: usize| crate::protocol::FinishedTurn {
+        task_id: format!("task_{run}"),
+        run_id: format!("run_{run}"),
+        outcome: "completed".to_string(),
+        content: "The reply".to_string(),
+        tool_calls: (0..3)
+            .map(|i| roger_backend_models::models::ToolCallRecord {
+                id: format!("tc_{i}"),
+                title: "big".to_string(),
+                kind: "execute".to_string(),
+                status: "completed".to_string(),
+                input: None,
+                output: Some("x".repeat(size).into()),
+                diff: None,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    for run in 0..3 {
+        outbox.save(&large(run, 2 * 1024 * 1024)).unwrap();
+    }
+    outbox.save(&large(3, 7 * 1024 * 1024)).unwrap();
+
+    let worker = Worker::start(&data_dir).await;
+    let (_socket, report) = worker.connect().await;
+    assert_eq!(report.finished.len(), 4);
+    assert!(report.finished.iter().all(|turn| turn.content == "The reply"));
+    let sizes = |run: &str| -> Vec<usize> {
+        let turn = report.finished.iter().find(|turn| turn.run_id == run).unwrap();
+        turn.tool_calls
+            .iter()
+            .map(|call| call.output.as_ref().unwrap().as_str().unwrap().len())
+            .collect()
+    };
+    assert_eq!(sizes("run_0"), [2 * 1024 * 1024; 3]);
+    let trimmed = sizes("run_3");
+    assert!(trimmed[0] < 200 && trimmed[1] < 200, "{trimmed:?}");
+    assert_eq!(trimmed[2], 7 * 1024 * 1024, "the newest output is kept");
 
     worker.handle.abort();
     let _ = std::fs::remove_dir_all(&root);
@@ -598,6 +691,29 @@ async fn exec_runs_a_script_at_a_commit_and_collects_files() {
 }
 
 #[tokio::test]
+async fn a_queued_exec_has_newer_files_than_the_build_it_waited_for() {
+    let root = temp_root("worker-exec-queue");
+    let (checkout, sha) = checkout_with_commit(&root);
+    let worker = Worker::start(&root.join("data")).await;
+    worker.link_checkout("proj1", &checkout).await;
+
+    let started = root.join("started");
+    let build = format!(
+        "touch '{}'; sleep 2; touch \"$CARGO_TARGET_DIR/built\"",
+        started.display()
+    );
+    assert_eq!(post_exec(&worker, &exec_req("exec_first", &sha, &build)).await, 202);
+    eventually("the first exec builds", || started.exists()).await;
+    let newer = "find README.md -newer \"$CARGO_TARGET_DIR/built\"";
+    assert_eq!(post_exec(&worker, &exec_req("exec_queued", &sha, newer)).await, 202);
+    let status = finished_exec(&worker, "exec_queued").await;
+    assert_eq!(status.stdout.trim(), "README.md", "{}", status.output);
+
+    worker.handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn exec_fetches_bundled_commits_and_rejects_bad_requests() {
     let root = temp_root("worker-exec-bad");
     let (checkout, sha) = checkout_with_commit(&root);
@@ -640,5 +756,93 @@ async fn exec_fetches_bundled_commits_and_rejects_bad_requests() {
     assert_eq!(post_exec(&worker, &elsewhere).await, 409);
 
     worker.handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn running_exec_reports_in_telemetry_and_blocks_update_with_409() {
+    let root = temp_root("worker-exec-telemetry");
+    let (checkout, sha) = checkout_with_commit(&root);
+    let exe = root.join("fake-worker");
+    std::fs::write(&exe, b"current").unwrap();
+    let (addr, handle) = crate::server::spawn_updatable_worker_for_test(
+        root.join("data"),
+        TOKEN.to_string(),
+        false,
+        Some(crate::self_update::UpdateTarget {
+            exe,
+            restart: std::sync::Arc::new(|| {}),
+        }),
+    )
+    .await
+    .unwrap();
+    let url = |path: &str| format!("http://{addr}/worker{path}");
+    let client = reqwest::Client::new();
+
+    let linked = client
+        .put(url("/repos/proj1/path"))
+        .bearer_auth(TOKEN)
+        .json(&WorkerSetRepoPathReq {
+            path: checkout.to_string_lossy().to_string(),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert!(linked.status().is_success());
+
+    let started = root.join("started");
+    let script = format!("touch '{}'; sleep 30", started.display());
+    let resp = client
+        .post(url("/exec"))
+        .bearer_auth(TOKEN)
+        .json(&exec_req("exec_busy", &sha, &script))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 202);
+    eventually("exec started", || started.exists()).await;
+
+    let probe: crate::protocol::WorkerProbeResponse = client
+        .get(url("/probe"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(probe.telemetry.running_execs, 1);
+
+    let update_resp = client
+        .post(url("/update"))
+        .bearer_auth(TOKEN)
+        .body("unused")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(update_resp.status(), 409);
+    let body: serde_json::Value = update_resp.json().await.unwrap();
+    assert_eq!(body["error"], "A check is running on this worker.");
+
+    let deleted = client
+        .delete(url("/exec/exec_busy"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), 204);
+
+    let probe_after: crate::protocol::WorkerProbeResponse = client
+        .get(url("/probe"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(probe_after.telemetry.running_execs, 0);
+
+    handle.abort();
     let _ = std::fs::remove_dir_all(&root);
 }

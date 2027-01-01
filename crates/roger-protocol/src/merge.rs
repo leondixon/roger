@@ -89,6 +89,8 @@ pub struct MergeCheck {
     pub crates: Vec<String>,
     #[serde(default)]
     pub failed_tests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub baseline_failures: Vec<String>,
     #[serde(default)]
     pub failed_total: usize,
     #[serde(default)]

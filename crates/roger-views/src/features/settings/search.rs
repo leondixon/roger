@@ -52,11 +52,11 @@ const ENTRIES: &[Entry] = &[
     entry!("provider-claude", Providers, "Claude Code", "CLI path, default model, effort, and permission mode for claude.", "claude cli path default model effort reasoning permission mode bypass sonnet opus install login"),
     entry!("provider-orchestration", Providers, "Orchestration", "Model routing tiers and learned routing refinements for Roger dispatcher, complex specs/plans, fast queries/scouting, and chat writing.", "orchestrator orchestration build builder opus sonnet dispatcher roger model routing classification tier helium neon sub-agent fast flag wrong model feedback refinements rules auto switch auto-switch fallback credit credits limit quota runs out overage backup preset presets hybrid chat slack writing messages gemini"),
     entry!("provider-compute", Providers, "Compute Caps & Ticket Manager", "Hardware ceilings, auto-pause, queue throttling, performance strip style, and Linear ticket auto-pilot controls.", "compute caps cpu gpu ram memory builds tests heavy commands sleep idle agents concurrent threads queue pause auto-pause auto pause throttle performance strip compact chips ticket manager autopilot auto-pilot linear started in progress wave"),
-    entry!("workers-hub", Workers, "Hub", "Keeps this Mac's threads in step with a Roger that is always on. Each thread still runs on the Mac it was started on.", "hub sync remote tailscale address token connect disconnect status"),
-    entry!("workers-routing", Workers, "Node routing", "How Auto spreads new threads across this Mac and paired workers.", "routing balanced load distribution workers overflow prefer auto threads nodes instructions rules prompt gpu machine linux preference suggest defaults fallback"),
-    entry!("workers-list", Workers, "Paired worker nodes", "Monitor remote Tailscale workers, sync MCP servers and configs, drain, test, or remove nodes.", "workers remote tailscale distributed nodes mac mini slots sync config mcp drain resume test remove"),
-    entry!("workers-pair", Workers, "Pair a worker node", "Connect another Mac running roger-backend over Tailscale using its pairing token.", "workers pair add connect tailscale url token pairing remote node auto sync"),
-    entry!("workers-install", Workers, "Quick install on macOS (Tailscale)", "Install roger-backend on a remote Apple Silicon Mac with one command and initialize it as a worker.", "workers install curl script macos apple silicon arm64 tailscale init"),
+    entry!("workers-hub", Workers, "Hub", "Keeps this Mac's threads in step with a Roger that is always on. Each thread still runs on the Mac it was started on.", "machines hub sync remote tailscale address token connect disconnect status follow main phone app"),
+    entry!("workers-routing", Workers, "Node routing", "How Auto spreads new threads across this Mac and paired workers.", "machines routing balanced load distribution workers overflow prefer auto threads nodes instructions rules prompt gpu machine linux preference suggest defaults fallback"),
+    entry!("workers-list", Workers, "Machines", "This Mac, the hub, and paired workers. Expand any machine to manage it.", "machines workers hub client remote tailscale distributed nodes mac mini slots sync config mcp drain resume test remove"),
+    entry!("workers-pair", Workers, "Pair a worker node", "Connect another Mac running roger-backend over Tailscale using its pairing token.", "machines workers pair add connect tailscale url token pairing remote node auto sync"),
+    entry!("workers-install", Workers, "Quick install on macOS (Tailscale)", "Install roger-backend on a remote Apple Silicon Mac with one command and initialize it as a worker.", "machines workers install curl script macos apple silicon arm64 tailscale init"),
     entry!("linear-key", Integrations, "Linear API key", "Lets agents search, comment on, and update issues (approval gated).", "linear api key token credentials secret"),
     entry!("slack-token", Integrations, "Slack user token", "Lets agents read your channels and DMs, and post as you (approval gated).", "slack user bot token xoxp xoxb credentials secret"),
     entry!("vault-token", Integrations, "Bitwarden access token", "Machine account access token for Bitwarden Secrets Manager (bws). Stored locally and never exposed to agents.", "bitwarden vault bws access token secret credentials"),
@@ -85,7 +85,7 @@ pub(super) fn description(section: SettingsSection) -> &'static str {
         SettingsSection::Providers => {
             "Models are discovered from your local Antigravity and Claude CLIs."
         }
-        SettingsSection::Workers => "Distributed Tailscale worker nodes & config sync",
+        SettingsSection::Workers => "This Mac, the hub, and paired workers.",
         SettingsSection::Integrations => {
             "External tools available to agents via the Roger CLI and approval gate."
         }

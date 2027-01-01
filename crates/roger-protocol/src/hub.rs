@@ -1,6 +1,18 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MachineRole {
+    #[default]
+    NotSetUp,
+    Hub,
+    Member,
+    Worker,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HubInfo {
     pub hub: bool,
@@ -10,6 +22,16 @@ pub struct HubInfo {
     pub commit: Option<String>,
     #[serde(default)]
     pub no_project_work: bool,
+    #[serde(default)]
+    pub role: MachineRole,
+    #[serde(default)]
+    pub can_stop_hub: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HubSetup {
+    pub name: String,
+    pub project_work: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -217,11 +239,22 @@ pub struct HubWorkerView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
+pub struct HeldWorker {
+    pub id: String,
+    pub name: String,
+    pub unfinished_threads: u32,
+    pub waiting_for: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HubWorkersResponse {
     pub hub_name: String,
     pub reachable: bool,
     pub as_of: Option<String>,
     pub workers: Vec<HubWorkerView>,
+    #[serde(default)]
+    pub held: Vec<HeldWorker>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -293,4 +326,9 @@ pub struct HubUpdateAsk {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubUpdateSettings {
     pub follow_main: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubProjectWorkReq {
+    pub no_project_work: bool,
 }

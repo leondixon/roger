@@ -93,11 +93,17 @@ impl AppState {
                 self.apply_worker_reply(command, reply);
             }
             (ApiCommand::Hub(_), ApiResponse::Hub(reply)) => match reply {
-                HubReply::Info(info) => self.this_machine = *info,
-                HubReply::Workers(roster) => self.features.settings.hub.workers = roster.workers,
+                HubReply::Info(info) => self.apply_hub_info(*info, false),
+                HubReply::Setup(info) | HubReply::StopSetup(info) => {
+                    self.apply_hub_info(*info, true);
+                }
+                HubReply::Workers(roster) => self.apply_hub_workers(*roster),
                 HubReply::OpenPhoneApp(app) => self.features.settings.phone_app = Some(*app),
                 HubReply::UpdateStatus(status) | HubReply::Update(status) | HubReply::FollowMain(status) => {
                     self.features.settings.hub.update = Some(*status);
+                }
+                HubReply::SetProjectWork(info) => {
+                    self.apply_hub_project_work(*info);
                 }
                 HubReply::Devices(list) => self.devices = list.devices,
                 HubReply::PairMac(code) => {
@@ -1504,13 +1510,12 @@ impl AppState {
                 self.features.cards.no_summary_model = error.code() == Some("no_model");
                 true
             }
-            // why: the open details say so themselves, and a plan goes without its ticket.
+            // why: the open details say so themselves.
             ApiCommand::Linear(LinearCommand::Issue { id }) => {
                 let selected = self.features.linear.selected.as_deref();
-                self.features.cards.read_tickets.contains(id)
-                    || selected
-                        .and_then(|selected| self.linear_issue(selected))
-                        .is_some_and(|issue| issue.identifier.eq_ignore_ascii_case(id))
+                selected
+                    .and_then(|selected| self.linear_issue(selected))
+                    .is_some_and(|issue| issue.identifier.eq_ignore_ascii_case(id))
             }
             ApiCommand::Linear(LinearCommand::Workspace {}) => true,
             ApiCommand::Linear(LinearCommand::StatusRefs { refs }) => {

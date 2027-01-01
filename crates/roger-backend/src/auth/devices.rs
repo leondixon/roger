@@ -133,6 +133,10 @@ impl DeviceService {
         *locked(&self.0.public_url) = tidy_url(url);
     }
 
+    pub fn clear_public_url(&self) {
+        *locked(&self.0.public_url) = None;
+    }
+
     pub fn issue_code(&self) -> (String, i64) {
         let limit = 256 - 256 % CODE_ALPHABET.len();
         let mut raw = String::with_capacity(CODE_LEN);
@@ -249,7 +253,9 @@ pub(crate) fn device_route_allowed(method: &Method, path: &str) -> bool {
 }
 
 pub(crate) fn member_route_denied(path: &str) -> bool {
-    under(path, "/api/sync/hub") || under(path, "/api/hub/transfer")
+    under(path, "/api/sync/hub")
+        || under(path, "/api/hub/transfer")
+        || under(path, "/api/hub/setup")
 }
 
 pub(crate) fn device_needs_origin(method: &Method, path: &str) -> bool {

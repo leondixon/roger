@@ -13,7 +13,6 @@ pub mod plan_edit;
 mod settle;
 mod side_chats;
 pub mod terminal;
-pub mod ticket;
 pub mod tool_fix;
 pub mod vault;
 pub mod worker_pair;
@@ -44,7 +43,7 @@ use roger_core::{
     ResultsAction, SidePlanView, UiAction,
 };
 use roger_protocol::{
-    Attachment, MachineRunPhase, OrchDecision, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
+    Attachment, MachineRunPhase, OrchDecision, OrchDecisionQuestion, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
     PermissionRequestEvent, PlanCommand, PlanReplyMessageBody, ResolveDecisionBody,
 };
 use serde::{Deserialize, Serialize};
@@ -129,8 +128,6 @@ pub struct CardsState {
     pub side_plan: HashMap<String, SidePlanView>,
     pub plan_edit: Option<plan_edit::PlanEdit>,
     pub no_summary_model: bool,
-    pub(crate) read_tickets: HashSet<String>,
-    pub(crate) ticket_open: HashMap<String, bool>,
     #[serde(skip)]
     pub plan_view: Option<plan_document::PlanDocumentView>,
     #[serde(skip)]
@@ -173,6 +170,9 @@ impl AppState {
                     }
                 }
                 let picking_other = option_id.is_none();
+                if !picking_other && self.is_plan_question_open(&decision_id, &question_id) {
+                    self.plan_step = 0;
+                }
                 if self.option_offers_routing(&decision_id, option_id.as_deref()) {
                     self.draft_mut(&decision_id).routing = None;
                 }
@@ -312,11 +312,15 @@ impl AppState {
             CardsAction::TogglePlanSummary(decision_id) => {
                 return self.toggle_plan_summary(&decision_id)
             }
-            CardsAction::SelectPlanSection {
+            CardsAction::TogglePlanSection {
                 decision_id,
                 section_id,
-            } => self.select_plan_section(&decision_id, section_id),
+            } => self.toggle_plan_section(&decision_id, section_id),
             CardsAction::TogglePlanSections(decision_id) => self.toggle_plan_sections(&decision_id),
+            CardsAction::TogglePlanOverview(decision_id) => {
+                let reading = self.plan_reading_mut(&decision_id);
+                reading.overview_open = !reading.overview_open;
+            }
             CardsAction::EditPlan(decision_id) => return self.edit_plan(&decision_id),
             CardsAction::TogglePlanPreview => self.toggle_plan_preview(),
             CardsAction::CancelPlanEdit => return self.cancel_plan_edit(),
@@ -350,9 +354,6 @@ impl AppState {
                 decision_id,
                 heading,
             } => self.view_in_plan(&decision_id, heading.as_deref()),
-            CardsAction::ToggleTicketContext(decision_id) => {
-                self.toggle_ticket_context(&decision_id)
-            }
             CardsAction::OpenCatchUp(task_id) => return self.toggle_catch_up(task_id),
             CardsAction::CloseCatchUp(task_id) => self.close_catch_up(&task_id),
             CardsAction::RefreshCatchUp(task_id) => return self.refresh_catch_up(task_id),
@@ -411,7 +412,7 @@ impl AppState {
                         decision_id: decision.id.clone(),
                     }
                 } else {
-                    UiAction::SetPlanStep(self.plan_step + 1)
+                    UiAction::SetPlanStep(self.plan_next_step(decision))
                 }
             }),
             DeckCardKind::Decision => decision().map(|decision| {
@@ -612,6 +613,42 @@ impl AppState {
         let draft = self.plan_draft_view(decision);
         let files = self.plan_files_by_question(decision);
         unsent_decision_notes(&questions, &draft, &files).len()
+    }
+
+    fn is_plan_question_open(&self, decision_id: &str, question_id: &str) -> bool {
+        self.decision_by_id(decision_id).is_some_and(|decision| {
+            matches!(
+                self.plan_stage(decision),
+                crate::decisions::PlanStage::Question { question, .. } if question.id == question_id
+            )
+        })
+    }
+
+    /// why: recommended options are preselected, so only a draft entry means the user chose.
+    pub fn plan_question_answered(
+        &self,
+        decision_id: &str,
+        question: &OrchDecisionQuestion,
+    ) -> bool {
+        self.decision_draft(decision_id)
+            .and_then(|draft| draft.answers.get(&question.id))
+            .is_some_and(|answer| {
+                let files = self.question_attachments(decision_id, &question.id);
+                is_question_step_valid(question, Some(answer), &files)
+            })
+    }
+
+    /// why: only looks past the open decision, so one left on its default never traps the user.
+    pub fn plan_next_step(&self, decision: &OrchDecision) -> usize {
+        plan_questions(decision)
+            .iter()
+            .enumerate()
+            .skip(self.plan_step)
+            .find(|(_, question)| !self.plan_question_answered(&decision.id, question))
+            .map_or_else(
+                || Self::plan_step_count(decision).saturating_sub(1),
+                |(index, _)| index + 1,
+            )
     }
 
     pub fn unanswered_question(&self, decision_id: &str) -> Option<usize> {

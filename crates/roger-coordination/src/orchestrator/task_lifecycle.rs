@@ -28,6 +28,7 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Deserializer};
 use serde_json::json;
 use std::collections::HashSet;
+use std::future::Future;
 use std::path::{Path as FsPath, PathBuf};
 use std::time::Duration;
 
@@ -199,6 +200,7 @@ pub(super) async fn collect_live_task_activity(
                 task.id.clone(),
                 json!({
                     "activity": transcript.map(|tr| tr.activity.clone()).unwrap_or_else(|| task.current_activity.clone().unwrap_or_default()),
+                    "quiet_ms": transcript.and_then(|tr| tr.updated_at).and_then(|at| i64::try_from(at.elapsed().as_millis()).ok()),
                     "tool_calls": tool_calls,
                     "modified_files": modified,
                     "added_files": added,
@@ -235,7 +237,73 @@ pub(super) fn stopped_loop_state_for(
 }
 
 
+pub(super) const MERGING_REFUSAL: &str = "The thread is merging. Try again when it finishes.";
+
+
+/// why: Holding the claims, not just reading them, keeps a merge from starting under `work`.
+/// Detached, so that a dropped request cannot leave a claim behind.
+pub(super) async fn while_merges_held_off<T: Send + 'static>(
+    state: &AppState,
+    threads: Vec<OrchTask>,
+    work: impl Future<Output = Result<T, String>> + Send + 'static,
+) -> Result<T, String> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut claimed = Vec::with_capacity(threads.len());
+        let result = match claim_unmerging(&state, &threads, &mut claimed).await {
+            Ok(()) => work.await,
+            Err(e) => Err(e),
+        };
+        for id in claimed {
+            state.orchestrator.release_active_merge(&id).await;
+        }
+        result
+    })
+    .await
+    .map_err(|e| format!("Ending the thread failed: {e}"))?
+}
+
+
+async fn claim_unmerging(
+    state: &AppState,
+    threads: &[OrchTask],
+    claimed: &mut Vec<String>,
+) -> Result<(), String> {
+    let merging = |id: &str| {
+        store::get_task(&state.db, id).map(|t| t.is_some_and(|t| t.merge_in_progress))
+    };
+    for thread in threads {
+        if !state.orchestrator.try_claim_active_merge(&thread.id).await {
+            return Err(MERGING_REFUSAL.to_string());
+        }
+        claimed.push(thread.id.clone());
+        if merging(&thread.id)? {
+            return Err(MERGING_REFUSAL.to_string());
+        }
+    }
+    // why: A parent holds its claim while it brings in the work of its sub-threads.
+    for parent_id in threads.iter().filter_map(|t| t.parent_task_id.as_deref()) {
+        if !claimed.iter().any(|id| id == parent_id)
+            && (state.orchestrator.is_merge_active(parent_id).await || merging(parent_id)?)
+        {
+            return Err(MERGING_REFUSAL.to_string());
+        }
+    }
+    Ok(())
+}
+
+
 pub(crate) async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Option<super::types::OrchTask>, String> {
+    let Some(task) = store::get_task(&state.db, id)? else {
+        return Ok(None);
+    };
+    let (ending, id) = (state.clone(), id.to_string());
+    while_merges_held_off(state, vec![task], async move { cancel_claimed(&ending, &id).await }).await
+}
+
+
+/// why: The caller holds the merge claim, or the thread never started and so cannot be merging.
+pub(super) async fn cancel_claimed(state: &AppState, id: &str) -> Result<Option<OrchTask>, String> {
     let Some(task) = store::get_task(&state.db, id)? else {
         return Ok(None);
     };
@@ -474,7 +542,7 @@ pub async fn discard_unstarted_task(state: &AppState, task_id: &str) {
             }
         }
     }
-    if let Err(e) = cancel_task_impl(state, task_id).await {
+    if let Err(e) = cancel_claimed(state, task_id).await {
         eprintln!("Failed to cancel unstarted task {task_id}: {e}");
     }
     state.vault.drops().shred_task_drops(task_id);
@@ -492,6 +560,27 @@ pub async fn discard_unstarted_task(state: &AppState, task_id: &str) {
     blockers::settle(state, task_id);
 }
 
+
+async fn settle_interrupted_testing(state: &AppState, task: &OrchTask) -> Result<bool, String> {
+    let settled = settle_interrupted_checks(state, task).await?;
+    if settled && task.loop_state.as_ref().is_some_and(|ls| ls.phase != LoopPhase::Stopped) {
+        if let Some(loop_state) = stopped_loop_state_for(task, LoopStopReason::TurnError) {
+            if let Ok(Some(updated)) = store::update_task(
+                &state.db,
+                &task.id,
+                UpdateOrchTaskParams {
+                    loop_state: Some(loop_state),
+                    ..Default::default()
+                },
+            ) {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+            }
+        }
+    }
+    Ok(settled)
+}
 
 /// Reconcile orphaned `running`, `needs_approval`, `needs_decision`, and stale `queued` tasks
 /// on backend startup (skipping tasks handed off by a planned dev reload).
@@ -521,7 +610,7 @@ pub async fn reconcile_interrupted_tasks(state: &AppState, skip_task_ids: &HashS
 
         // These have no turn to resume, so a dev reload handoff does not cover them.
         let finished = match task.status {
-            OrchTaskStatus::Testing => Some(settle_interrupted_checks(state, &task).await),
+            OrchTaskStatus::Testing => Some(settle_interrupted_testing(state, &task).await),
             OrchTaskStatus::Shipping => Some(resume_shipping(state, &task).await),
             OrchTaskStatus::Completed => Some(settle_legacy_completed(state, &task).await),
             _ => None,
@@ -688,9 +777,19 @@ pub async fn reconcile_stale_runtime_tasks(state: &AppState, min_stale_age: Dura
             task.status,
             OrchTaskStatus::Running
                 | OrchTaskStatus::NeedsApproval
+                | OrchTaskStatus::NeedsDecision
                 | OrchTaskStatus::Testing
                 | OrchTaskStatus::Shipping
+                | OrchTaskStatus::Completed
+                | OrchTaskStatus::ReadyToShip
         ) {
+            continue;
+        }
+        if matches!(
+            task.status,
+            OrchTaskStatus::Completed | OrchTaskStatus::ReadyToShip
+        ) && !task.merge_in_progress
+        {
             continue;
         }
         if state.orchestrator.is_task_active(&task.id).await
@@ -706,8 +805,57 @@ pub async fn reconcile_stale_runtime_tasks(state: &AppState, min_stale_age: Dura
             continue;
         }
 
+        if matches!(
+            task.status,
+            OrchTaskStatus::Completed | OrchTaskStatus::ReadyToShip
+        ) {
+            if task.merge_in_progress && !state.orchestrator.is_merge_active(&task.id).await {
+                if let Ok(Some(updated)) = store::update_task(
+                    &state.db,
+                    &task.id,
+                    UpdateOrchTaskParams {
+                        merge_in_progress: Some(false),
+                        ..Default::default()
+                    },
+                ) {
+                    state
+                        .orchestrator
+                        .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                    reconciled += 1;
+                }
+            }
+            continue;
+        }
+
+        if task.status == OrchTaskStatus::NeedsDecision {
+            if store::count_pending_decisions_for_task(&state.db, &task.id).unwrap_or(0) == 0 {
+                if let Ok(updated) = store::transition_task(
+                    &state.db,
+                    &task.id,
+                    &[OrchTaskStatus::NeedsDecision],
+                    OrchTaskStatus::Paused,
+                    UpdateOrchTaskParams {
+                        current_activity: Some(None),
+                        ..Default::default()
+                    },
+                ) {
+                    state
+                        .orchestrator
+                        .publish_event(state, OrchEvent::TaskUpdated { task: updated.clone() });
+                    if let Err(e) = subthreads::hold_parent_of(state, &updated) {
+                        eprintln!(
+                            "[orchestrator] failed to hold the parent of {}: {e}",
+                            updated.id
+                        );
+                    }
+                    reconciled += 1;
+                }
+            }
+            continue;
+        }
+
         let finished = match task.status {
-            OrchTaskStatus::Testing => Some(settle_interrupted_checks(state, &task).await),
+            OrchTaskStatus::Testing => Some(settle_interrupted_testing(state, &task).await),
             OrchTaskStatus::Shipping => Some(
                 if state.orchestrator.has_queued_merge_runner(&task.id).await {
                     Ok(false)
@@ -739,11 +887,12 @@ pub async fn reconcile_stale_runtime_tasks(state: &AppState, min_stale_age: Dura
 
         state.orchestrator.clear_queued_merge_state(&task.id).await;
         state.orchestrator.clear_live_transcript(&task.id).await;
-        if let Ok(Some(updated)) = store::update_task(
+        if let Ok(updated) = store::transition_task(
             &state.db,
             &task.id,
+            &[task.status],
+            OrchTaskStatus::Paused,
             UpdateOrchTaskParams {
-                status: Some(OrchTaskStatus::Paused),
                 current_activity: Some(Some(reason.to_string())),
                 merge_queued: Some(false),
                 merge_queued_strategy: Some(None),
@@ -752,7 +901,13 @@ pub async fn reconcile_stale_runtime_tasks(state: &AppState, min_stale_age: Dura
         ) {
             state
                 .orchestrator
-                .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                .publish_event(state, OrchEvent::TaskUpdated { task: updated.clone() });
+            if let Err(e) = subthreads::hold_parent_of(state, &updated) {
+                eprintln!(
+                    "[orchestrator] failed to hold the parent of {}: {e}",
+                    updated.id
+                );
+            }
             reconciled += 1;
         }
     }
@@ -1027,6 +1182,21 @@ pub(super) async fn spawn_followup_task(
     } else {
         (None, None)
     };
+    let requested_node_id = body
+        .requested_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|id| {
+            if state.server.is_hub() && super::spawn::is_hub_node(id) {
+                "local".to_string()
+            } else {
+                id.to_string()
+            }
+        });
+    if let Err(e) = super::nodes::refuse_hub_pick(state, requested_node_id.as_deref()) {
+        return Err((StatusCode::CONFLICT, e));
+    }
     let created = match store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -1048,7 +1218,7 @@ pub(super) async fn spawn_followup_task(
             allow_duplicate_work_key: false,
             parent_task_id: None,
             source_task_ids: resolved_source_ids,
-            requested_node_id: body.requested_node_id.clone(),
+            requested_node_id,
         },
     ) {
         Ok(t) => t,

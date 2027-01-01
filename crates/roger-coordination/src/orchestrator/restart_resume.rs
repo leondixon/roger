@@ -84,13 +84,29 @@ pub async fn claim_interrupted_threads(
         }
     };
 
-    match store::list_queued_start_ids(&state.db) {
+    match store::list_waiting_in_line_ids(&state.db) {
         Ok(ids) => claimed.waiting = ids,
         Err(e) => eprintln!("[orchestrator] cannot look for waiting threads: {e}"),
+    }
+    match store::list_compute_queued_tasks(&state.db) {
+        Ok(compute_queued) => {
+            for task in compute_queued {
+                if !claimed.waiting.contains(&task.id) {
+                    claimed.waiting.push(task.id);
+                }
+            }
+        }
+        Err(e) => eprintln!("[orchestrator] cannot look for compute-queued threads: {e}"),
     }
 
     let mut interrupted = Vec::new();
     for task in tasks {
+        if task.status == OrchTaskStatus::Queued && task.compute_paused_at.is_some() {
+            if !claimed.waiting.contains(&task.id) {
+                claimed.waiting.push(task.id);
+            }
+            continue;
+        }
         match store::awaited_run_for_task(&state.db, &task.id) {
             Ok(Some(run)) => {
                 if matches!(
@@ -162,7 +178,14 @@ pub async fn claim_interrupted_threads(
         }
         match store::update_task(&state.db, &task.id, patch) {
             Ok(Some(updated)) => {
-                if !over_limit {
+                if over_limit {
+                    if let Err(e) = super::subthreads::hold_parent_of(state, &updated) {
+                        eprintln!(
+                            "[orchestrator] failed to hold the parent of {}: {e}",
+                            updated.id
+                        );
+                    }
+                } else {
                     claimed.ids.push(updated.id.clone());
                 }
                 publish(state, updated);
@@ -589,6 +612,112 @@ mod tests {
         assert!(super::super::ticket_manager::release_next_cap_queued(&f.state).await);
         assert_eq!(f.resume_prompts(&queued), 1);
         f.state.orchestrator.stop_active_task(&queued).await;
+    }
+
+    #[tokio::test]
+    async fn compute_paused_and_compute_queued_tasks_survive_restart_reconciliation() {
+        let f = Fixture::new();
+        let compute_paused = f.thread(OrchTaskStatus::Queued);
+        store::hold_prompt(&f.state.db, &compute_paused, "resume paused work").unwrap();
+        store::set_queue_reason(
+            &f.state.db,
+            &compute_paused,
+            Some("Paused for compute: CPU 95% >= 80% cap"),
+        )
+        .unwrap();
+        f.patch(
+            &compute_paused,
+            UpdateOrchTaskParams {
+                compute_paused_at: Some(Some(store::now_rfc3339())),
+                ..Default::default()
+            },
+        );
+
+        let compute_queued = f.thread(OrchTaskStatus::Queued);
+        store::hold_prompt(&f.state.db, &compute_queued, "queued work").unwrap();
+        store::set_queue_reason(&f.state.db, &compute_queued, Some("Worker offline")).unwrap();
+
+        let orphaned_queued = f.thread(OrchTaskStatus::Queued);
+
+        let claimed = claim_interrupted_threads(&f.state, &[], &[]).await;
+        assert!(claimed.ids.is_empty());
+        assert!(claimed.id_set().contains(&compute_paused));
+        assert!(claimed.id_set().contains(&compute_queued));
+        assert!(!claimed.id_set().contains(&orphaned_queued));
+
+        reconcile_interrupted_tasks(&f.state, &claimed.id_set()).await;
+
+        assert_eq!(f.get(&compute_paused).status, OrchTaskStatus::Queued);
+        assert!(f.get(&compute_paused).compute_paused_at.is_some());
+        assert_eq!(f.get(&compute_queued).status, OrchTaskStatus::Queued);
+        assert_eq!(
+            f.get(&compute_queued).queue_reason.as_deref(),
+            Some("Worker offline")
+        );
+        assert_eq!(f.get(&orphaned_queued).status, OrchTaskStatus::Paused);
+    }
+
+    #[tokio::test]
+    async fn threads_waiting_for_compute_stay_queued_through_a_restart() {
+        use crate::orchestrator::ticket_manager::{admit_or_queue_task, release_next_compute_queued};
+        for auto_resume in [true, false] {
+            let f = Fixture::new();
+            f.state
+                .db
+                .patch_settings(PatchSettingsReq {
+                    auto_resume_threads: Some(auto_resume),
+                    compute_queue_paused: Some(true),
+                    ..Default::default()
+                })
+                .unwrap();
+            let prompt = format!("holdturn={}", f.dir.join("held").display());
+            let never_started = f.thread(OrchTaskStatus::Queued);
+            assert!(admit_or_queue_task(&f.state, &never_started, prompt.clone(), false)
+                .await
+                .unwrap());
+            let paused = f.thread(OrchTaskStatus::Queued);
+            store::hold_prompt(&f.state.db, &paused, &prompt).unwrap();
+            store::set_queue_reason(&f.state.db, &paused, Some("Paused for compute: CPU 95% > 80%"))
+                .unwrap();
+            f.patch(
+                &paused,
+                UpdateOrchTaskParams {
+                    compute_paused_at: Some(Some(store::now_rfc3339())),
+                    ..Default::default()
+                },
+            );
+            let unexplained = f.thread(OrchTaskStatus::Queued);
+
+            let recovery = f.state.orchestrator.begin_startup_recovery();
+            let claimed = claim_interrupted_threads(&f.state, &[], &[]).await;
+            reconcile_interrupted_tasks(&f.state, &claimed.id_set()).await;
+            for id in [&paused, &never_started] {
+                let task = f.get(id);
+                assert_eq!(task.status, OrchTaskStatus::Queued, "auto-resume {auto_resume}");
+                assert!(task.queue_reason.is_some());
+                assert_eq!(store::held_prompt(&f.state.db, id).unwrap().as_ref(), Some(&prompt));
+            }
+            assert_eq!(f.get(&unexplained).status, OrchTaskStatus::Paused);
+
+            f.state
+                .db
+                .patch_settings(PatchSettingsReq {
+                    compute_queue_paused: Some(false),
+                    compute_caps_enabled: Some(false),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert!(!release_next_compute_queued(&f.state).await);
+            assert_eq!(f.get(&paused).status, OrchTaskStatus::Queued);
+            claimed.start(&f.state).await;
+            drop(recovery);
+
+            assert!(release_next_compute_queued(&f.state).await);
+            assert_eq!(f.get(&paused).status, OrchTaskStatus::Running);
+            let sent = store::list_task_messages(&f.state.db, &paused).unwrap();
+            assert!(sent.iter().any(|m| m.role == "user" && m.content == prompt), "{sent:?}");
+            f.state.orchestrator.stop_active_task(&paused).await;
+        }
     }
 
     #[tokio::test]

@@ -1,3 +1,4 @@
+mod architecture_invariants;
 mod artifacts;
 mod bootstrap;
 mod decisions;
@@ -8,4 +9,5 @@ mod origin_sync;
 mod plan_replies;
 mod reconciliation;
 mod routing;
+mod side_chat_failures;
 mod tasks_and_messages;

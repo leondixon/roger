@@ -1,6 +1,6 @@
 use super::decision_chat::{
     decision_chat_messages_to_history, decision_chat_session_id, read_only_settings,
-    upsert_tool_call,
+    merged_tool_activity, upsert_tool_call,
 };
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
@@ -1646,12 +1646,9 @@ async fn stream_detached_side_chat_turn(
                         thoughts.push(text);
                     }
                     AcpStreamEvent::ToolCall(call) => {
-                        activity = Some(roger_protocol::format_tool_activity_parts(
-                            &call.kind,
-                            &call.title,
-                            call.input.as_ref(),
-                        ));
+                        let id = call.id.clone();
                         upsert_tool_call(&mut tool_calls, call);
+                        activity = merged_tool_activity(&tool_calls, &id);
                         unsent = true;
                     }
                     AcpStreamEvent::Error(err) => {
@@ -1692,9 +1689,12 @@ async fn stream_detached_side_chat_turn(
         }
     }
 
-    let cleaned_content = strip_plan_edits(&raw_accumulated);
+    let mut cleaned_content = strip_plan_edits(&raw_accumulated);
     if stream_err.is_none() && cleaned_content.trim().is_empty() && turn_edit_ids.is_empty() {
         stream_err = Some("The agent returned no answer. Try again.".to_string());
+    }
+    if stream_err.is_some() {
+        cleaned_content = super::side_chat_common::cut_off(&cleaned_content);
     }
 
     Ok(DetachedTurnOutput {
@@ -2271,7 +2271,7 @@ pub(super) async fn api_stream_side_chat(
         }
 
         let mut cleaned_content = strip_thread_proposals(&strip_plan_edits(&raw_accumulated));
-        if client_cancelled {
+        if client_cancelled || stream_err.is_some() {
             cleaned_content = super::side_chat_common::cut_off(&cleaned_content);
         }
         let should_save =
@@ -2361,13 +2361,14 @@ pub(super) async fn api_stream_side_chat(
                     emit_sse(&sse_tx, "error", json!({ "error": e }).to_string()).await;
                 }
             }
-        } else if !client_cancelled {
+        } else {
+            stream_err.get_or_insert_with(|| "The agent returned no answer. Try again.".to_string());
+        }
+        if let Some(err) = stream_err.filter(|_| !client_cancelled) {
             let _ = state_clone
                 .acp_manager
                 .evict_chat_sessions(&session_id_for_evict)
                 .await;
-            let err = stream_err
-                .unwrap_or_else(|| "The agent returned no answer. Try again.".to_string());
             emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
         }
     });

@@ -609,6 +609,32 @@ pub fn set_held(db: &Database, task_id: &str, rule: WaitRule, held: bool) -> Res
     })
 }
 
+pub fn clear_held_for(
+    db: &Database,
+    task_id: &str,
+    waits_for_id: &str,
+    rule: WaitRule,
+) -> Result<bool, String> {
+    db.with_conn(|conn| {
+        let updated = conn
+            .execute(
+                "UPDATE orch_task_waits SET held = 0
+                 WHERE task_id = ?1 AND rule = ?2 AND released_at IS NULL AND held = 1
+                   AND (
+                     waits_for_id = ?3
+                     OR EXISTS (
+                       SELECT 1 FROM orch_tasks t
+                       WHERE t.id = orch_task_waits.waits_for_id
+                         AND t.status IN ('completed', 'ready_to_ship', 'failed', 'cancelled')
+                     )
+                   )",
+                params![task_id, rule.as_str(), waits_for_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(updated > 0)
+    })
+}
+
 /// Forgets the thread's released waits.
 #[cfg(test)]
 pub fn clear_released(db: &Database, task_id: &str, rule: WaitRule) -> Result<(), String> {

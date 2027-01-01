@@ -1,5 +1,5 @@
-use crate::app::{AppState, ServerState};
-use crate::coordination::orchestrator::nodes::worker_offline_reason;
+use crate::app::ServerState;
+use crate::coordination::orchestrator::nodes::worker_update_conflict_reason;
 use crate::http::err_resp;
 use crate::worker::protocol::{
     PatchWorkerReq, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerSetProjectsRootReq,
@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
+use roger_protocol::{HubWorkersResponse, MachineRole, WorkerAdoptReq};
 use serde_json::json;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/workers", get(api_list_workers))
         .route("/api/workers/pair", post(api_pair_worker))
+        .route("/api/workers/adopt", post(api_adopt_worker))
         .route("/api/workers/evaluate-routing", post(api_evaluate_worker_routing))
         .route("/api/workers/sync-all", post(api_sync_all_workers))
         .route(
@@ -42,17 +44,123 @@ pub fn router() -> Router<ServerState> {
         )
 }
 
-async fn api_list_workers(State(state): State<AppState>) -> Response {
-    match state.workers.list_views(&state) {
-        Ok(workers) => Json(json!({ "workers": workers })).into_response(),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+pub(crate) fn ownership_error_for(state: &ServerState) -> Option<String> {
+    if let Some(err) = state.server.worker_ownership_error() {
+        return Some(err);
+    }
+    match state.machine_role() {
+        MachineRole::Hub => None,
+        MachineRole::Worker => {
+            Some("This machine is a worker. Add workers on its hub.".to_string())
+        }
+        MachineRole::Member => {
+            Some("Workers belong to the hub. Manage them through the hub.".to_string())
+        }
+        MachineRole::NotSetUp | MachineRole::Unknown => {
+            Some("Set this machine up as a hub first.".to_string())
+        }
+    }
+}
+
+async fn proxy_mutation_or_gate(
+    state: &ServerState,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Option<Response> {
+    match state.machine_role() {
+        MachineRole::Hub => None,
+        MachineRole::Member => {
+            let resp = crate::sync::forward_to_hub(state, method, path, body).await;
+            if resp.status().is_success() {
+                let _ = crate::sync::refresh_hub_workers(state).await;
+            }
+            Some(resp)
+        }
+        MachineRole::Worker | MachineRole::NotSetUp | MachineRole::Unknown => {
+            let msg = ownership_error_for(state)
+                .unwrap_or_else(|| "Set this machine up as a hub first.".to_string());
+            Some(err_resp(StatusCode::CONFLICT, msg))
+        }
+    }
+}
+
+pub(crate) async fn api_hub_workers(State(state): State<ServerState>) -> Response {
+    match state.machine_role() {
+        MachineRole::Hub => match state.workers.roster(&state) {
+            Ok(mut roster) => {
+                roster.hub_name = state.effective_machine_name();
+                roster.held.clear();
+                Json(roster).into_response()
+            }
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        },
+        MachineRole::Member => {
+            let (_, roster) = crate::sync::refresh_hub_workers(&state).await;
+            Json(roster).into_response()
+        }
+        MachineRole::Worker | MachineRole::NotSetUp | MachineRole::Unknown => {
+            Json(HubWorkersResponse {
+                hub_name: String::new(),
+                reachable: false,
+                as_of: None,
+                workers: Vec::new(),
+                held: crate::sync::held_workers_for(&state),
+            })
+            .into_response()
+        }
+    }
+}
+
+async fn api_list_workers(State(state): State<ServerState>) -> Response {
+    match state.machine_role() {
+        MachineRole::Hub => match state.workers.list_views(&state) {
+            Ok(workers) => Json(json!({ "workers": workers })).into_response(),
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        },
+        MachineRole::Member => {
+            let (workers, _) = crate::sync::refresh_hub_workers(&state).await;
+            Json(json!({ "workers": workers })).into_response()
+        }
+        MachineRole::Worker | MachineRole::NotSetUp | MachineRole::Unknown => {
+            Json(json!({ "workers": Vec::<WorkerNodeView>::new() })).into_response()
+        }
+    }
+}
+
+async fn api_adopt_worker(
+    State(state): State<ServerState>,
+    Json(req): Json<WorkerAdoptReq>,
+) -> Response {
+    if state.machine_role() != MachineRole::Hub {
+        let msg = ownership_error_for(&state)
+            .unwrap_or_else(|| "Set this machine up as a hub first.".to_string());
+        return err_resp(StatusCode::CONFLICT, msg);
+    }
+    match state
+        .workers
+        .adopt_node(&state, &state.hub_identity.machine_id, req)
+        .await
+    {
+        Ok(reply) => Json(reply).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
 }
 
 async fn api_pair_worker(
-    State(state): State<AppState>,
-    Json(req): Json<WorkerPairReq>,
+    State(state): State<ServerState>,
+    Json(raw): Json<serde_json::Value>,
 ) -> Response {
+    if let Some(resp) =
+        proxy_mutation_or_gate(&state, reqwest::Method::POST, "/api/workers/pair", Some(raw.clone()))
+            .await
+    {
+        return resp;
+    }
+    let req: WorkerPairReq = match serde_json::from_value(raw) {
+        Ok(req) => req,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("Invalid worker pair request: {e}")),
+    };
     match state.workers.pair_node(&state, req).await {
         Ok(view) => (StatusCode::CREATED, Json(view)).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -60,10 +168,24 @@ async fn api_pair_worker(
 }
 
 async fn api_patch_worker(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
-    Json(req): Json<PatchWorkerReq>,
+    Json(raw): Json<serde_json::Value>,
 ) -> Response {
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::PATCH,
+        &format!("/api/workers/{id}"),
+        Some(raw.clone()),
+    )
+    .await
+    {
+        return resp;
+    }
+    let req: PatchWorkerReq = match serde_json::from_value(raw) {
+        Ok(req) => req,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("Invalid worker patch request: {e}")),
+    };
     if let Some(ref token) = req.pairing_token {
         if !token.trim().is_empty() {
             if let Err(e) = state.workers.update_node_token(&state, &id, token).await {
@@ -76,10 +198,10 @@ async fn api_patch_worker(
         Ok(None) => return err_resp(StatusCode::NOT_FOUND, format!("Worker '{id}' not found")),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    if updated.enabled {
+    if updated.enabled && updated.moved_to_hub.is_none() {
         state
             .workers
-            .ensure_connection(state.clone(), updated.id.clone())
+            .ensure_connection(state.app.clone(), updated.id.clone())
             .await;
     } else {
         state.workers.disconnect_node(&updated.id).await;
@@ -88,7 +210,17 @@ async fn api_patch_worker(
     Json(state.workers.view_for_record(&state, updated)).into_response()
 }
 
-async fn api_delete_worker(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn api_delete_worker(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::DELETE,
+        &format!("/api/workers/{id}"),
+        None,
+    )
+    .await
+    {
+        return resp;
+    }
     match state.workers.delete_node(&state, &id).await {
         Ok(true) => Json(json!({ "deleted": true, "id": id })).into_response(),
         Ok(false) => err_resp(StatusCode::NOT_FOUND, format!("Worker '{id}' not found")),
@@ -96,7 +228,17 @@ async fn api_delete_worker(State(state): State<AppState>, Path(id): Path<String>
     }
 }
 
-async fn api_drain_worker(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn api_drain_worker(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::POST,
+        &format!("/api/workers/{id}/drain"),
+        None,
+    )
+    .await
+    {
+        return resp;
+    }
     match state.workers.toggle_drain(&state, &id).await {
         Ok(view) => Json(view).into_response(),
         Err(e) if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
@@ -104,7 +246,17 @@ async fn api_drain_worker(State(state): State<AppState>, Path(id): Path<String>)
     }
 }
 
-async fn api_test_worker(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn api_test_worker(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::POST,
+        &format!("/api/workers/{id}/test"),
+        None,
+    )
+    .await
+    {
+        return resp;
+    }
     match state.workers.test_node(&state, &id).await {
         Ok(view) => Json(view).into_response(),
         Err(e) if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
@@ -115,7 +267,7 @@ async fn api_test_worker(State(state): State<AppState>, Path(id): Path<String>) 
 fn update_response(result: Result<WorkerNodeView, String>) -> Response {
     match result {
         Ok(view) => Json(view).into_response(),
-        Err(e) => match worker_offline_reason(&e) {
+        Err(e) => match worker_update_conflict_reason(&e) {
             Some(reason) => err_resp(StatusCode::CONFLICT, reason.to_string()),
             None if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
             None => err_resp(StatusCode::BAD_GATEWAY, e),
@@ -123,24 +275,70 @@ fn update_response(result: Result<WorkerNodeView, String>) -> Response {
     }
 }
 
-async fn api_update_worker(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn api_update_worker(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::POST,
+        &format!("/api/workers/{id}/update"),
+        None,
+    )
+    .await
+    {
+        return resp;
+    }
     update_response(state.workers.update_node(&state, &id).await)
 }
 
-async fn api_update_worker_when_idle(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn api_update_worker_when_idle(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::POST,
+        &format!("/api/workers/{id}/update-when-idle"),
+        None,
+    )
+    .await
+    {
+        return resp;
+    }
     update_response(state.workers.update_node_when_idle(&state, &id).await)
 }
 
-async fn api_force_update_worker(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn api_force_update_worker(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::POST,
+        &format!("/api/workers/{id}/force-update"),
+        None,
+    )
+    .await
+    {
+        return resp;
+    }
     update_response(state.workers.force_update_node(&state, &id).await)
 }
 
 async fn api_sync_worker_config(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     body: Option<Json<WorkerSyncConfigReq>>,
 ) -> Response {
     let include_mcp_secrets = body.map(|b| b.include_mcp_secrets).unwrap_or(true);
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::POST,
+        &format!("/api/workers/{id}/sync-config"),
+        Some(json!({ "include_mcp_secrets": include_mcp_secrets })),
+    )
+    .await
+    {
+        return resp;
+    }
     match state
         .workers
         .sync_config_to_node(&state, &id, include_mcp_secrets)
@@ -159,9 +357,19 @@ async fn api_sync_worker_config(
     }
 }
 
-async fn api_evaluate_worker_routing(State(state): State<AppState>) -> Response {
+async fn api_evaluate_worker_routing(State(state): State<ServerState>) -> Response {
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::POST,
+        "/api/workers/evaluate-routing",
+        None,
+    )
+    .await
+    {
+        return resp;
+    }
     crate::coordination::orchestrator::node_routing::spawn_stack_routing_evaluation(
-        state,
+        state.app.clone(),
         "manual".to_string(),
     );
     (
@@ -172,10 +380,20 @@ async fn api_evaluate_worker_routing(State(state): State<AppState>) -> Response 
 }
 
 async fn api_sync_all_workers(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     body: Option<Json<WorkerSyncConfigReq>>,
 ) -> Response {
     let include_mcp_secrets = body.map(|b| b.include_mcp_secrets).unwrap_or(true);
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::POST,
+        "/api/workers/sync-all",
+        Some(json!({ "include_mcp_secrets": include_mcp_secrets })),
+    )
+    .await
+    {
+        return resp;
+    }
     let results = state
         .workers
         .sync_config_to_all_enabled(&state, include_mcp_secrets)
@@ -192,7 +410,7 @@ async fn api_sync_all_workers(
 }
 
 async fn forward_worker_put<T: serde::Serialize>(
-    state: &AppState,
+    state: &ServerState,
     id: &str,
     path_suffix: &str,
     body: &T,
@@ -264,18 +482,40 @@ async fn forward_worker_put<T: serde::Serialize>(
 }
 
 async fn api_set_worker_projects_root(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(id): Path<String>,
     Json(req): Json<WorkerSetProjectsRootReq>,
 ) -> Response {
+    let body = serde_json::to_value(&req).ok();
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::PUT,
+        &format!("/api/workers/{id}/projects-root"),
+        body,
+    )
+    .await
+    {
+        return resp;
+    }
     forward_worker_put(&state, &id, "/worker/projects-root", &req).await
 }
 
 async fn api_set_worker_repo_path(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path((id, repo_id)): Path<(String, String)>,
     Json(req): Json<WorkerSetRepoPathReq>,
 ) -> Response {
+    let body = serde_json::to_value(&req).ok();
+    if let Some(resp) = proxy_mutation_or_gate(
+        &state,
+        reqwest::Method::PUT,
+        &format!("/api/workers/{id}/repos/{repo_id}/path"),
+        body,
+    )
+    .await
+    {
+        return resp;
+    }
     let suffix = format!("/worker/repos/{repo_id}/path");
     forward_worker_put(&state, &id, &suffix, &req).await
 }
@@ -283,10 +523,10 @@ async fn api_set_worker_repo_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Database;
     use crate::worker::protocol::WorkerNodeRecord;
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
-    use crate::db::Database;
     use tower::ServiceExt;
 
     async fn test_worker_at(url: String) -> (StatusCode, serde_json::Value, WorkerNodeRecord) {
@@ -300,12 +540,14 @@ mod tests {
     ) -> (StatusCode, serde_json::Value, WorkerNodeRecord) {
         let dir = std::env::temp_dir().join(format!("roger-worker-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let state = AppState::new_with_data_dir(
+        let mut state = ServerState::new_with_data_dir(
             Database::open(&dir).unwrap(),
             crate::runtime::agent_registry::AgentRegistry::open(&dir).unwrap(),
             dir.clone(),
             0,
         );
+        state.hub_identity.hub = true;
+        state.bind_ports();
         let now = chrono::Utc::now().to_rfc3339();
         let secret_key = "worker/node_test/token".to_string();
         state.mcp.secrets().set(&secret_key, "tok").unwrap();
@@ -313,6 +555,8 @@ mod tests {
             .db
             .insert_worker_node(&WorkerNodeRecord {
                 id: "node_test".into(),
+                worker_id: None,
+                moved_to_hub: None,
                 name: "Mac Mini".into(),
                 tailscale_url: url,
                 token_secret_key: secret_key,
@@ -334,7 +578,7 @@ mod tests {
             .unwrap();
 
         let response = router()
-            .with_state(state.clone().into())
+            .with_state(state.clone())
             .oneshot(
                 Request::post(format!("/api/workers/node_test/{action}"))
                     .body(Body::empty())
@@ -382,6 +626,138 @@ mod tests {
                 "Mac Mini is offline. Update it when it reconnects."
             );
         }
+    }
+
+    #[tokio::test]
+    async fn updating_a_busy_worker_is_a_conflict_not_a_hub_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let busy_worker = Router::new().route(
+            "/worker/update",
+            post(|| async {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "A thread is running on this worker." })),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, busy_worker).await });
+
+        let dir = std::env::temp_dir().join(format!("roger-worker-busy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = ServerState::new_with_data_dir(
+            Database::open(&dir).unwrap(),
+            crate::runtime::agent_registry::AgentRegistry::open(&dir).unwrap(),
+            dir.clone(),
+            0,
+        );
+        state.hub_identity.hub = true;
+        state.bind_ports();
+        let now = chrono::Utc::now().to_rfc3339();
+        let secret_key = "worker/node_busy/token".to_string();
+        state.mcp.secrets().set(&secret_key, "tok").unwrap();
+        state
+            .db
+            .insert_worker_node(&WorkerNodeRecord {
+                id: "node_busy".into(),
+                worker_id: None,
+                moved_to_hub: None,
+                name: "Mac Mini".into(),
+                tailscale_url: format!("http://{addr}"),
+                token_secret_key: secret_key,
+                enabled: true,
+                no_project_work: false,
+                auto_sync_configs: false,
+                routing_priority: 100,
+                max_slots_override: None,
+                status: WorkerNodeStatus::Online,
+                capabilities: crate::worker::protocol::WorkerCapabilities {
+                    os: Some(std::env::consts::OS.to_string()),
+                    arch: Some(std::env::consts::ARCH.to_string()),
+                    can_self_update: Some(true),
+                    ..Default::default()
+                },
+                telemetry: crate::worker::protocol::WorkerTelemetry {
+                    running_execs: 1,
+                    ..Default::default()
+                },
+                synced_config_hash: None,
+                synced_config_at: None,
+                last_seen_at: None,
+                last_error: None,
+                created_at: now.clone(),
+                updated_at: now,
+            })
+            .unwrap();
+
+        let resp = router()
+            .with_state(state.clone())
+            .oneshot(
+                Request::post("/api/workers/node_busy/update")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["error"],
+            "A check is running on Mac Mini. Update it when the check finishes."
+        );
+
+        state
+            .db
+            .update_worker_node_runtime(
+                "node_busy",
+                WorkerNodeStatus::Online,
+                None,
+                Some(&crate::worker::protocol::WorkerTelemetry::default()),
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+
+        let resp = router()
+            .with_state(state.clone())
+            .oneshot(
+                Request::post("/api/workers/node_busy/update")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["error"],
+            "Mac Mini is busy (HTTP 409): A thread is running on this worker."
+        );
+
+        let queued = router()
+            .with_state(state.clone().into())
+            .oneshot(
+                Request::post("/api/workers/node_busy/update-when-idle")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(queued.status(), StatusCode::OK);
+        let view: WorkerNodeView =
+            serde_json::from_slice(&to_bytes(queued.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            view.update_status.state,
+            crate::worker::protocol::WorkerUpdateState::WaitingForIdle
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

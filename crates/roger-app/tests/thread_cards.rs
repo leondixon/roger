@@ -10,7 +10,9 @@ use roger_state::features::cards::mcp::mcp_value_field;
 use roger_state::features::cards::reply::reply_field;
 use roger_state::features::review::review_field;
 use roger_state::logic::threads::thread_context::{ReplyCard, ReplyTurnEntry};
-use roger_state::{AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
+use roger_state::{
+    ApiError, AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL,
+};
 use roger_test::{point_on, FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -1260,6 +1262,110 @@ fn terminal_card_renders_states_handover_and_dispatches_commands() {
     assert!(passed_tree.contains("Passed: BW_SESSION"));
     assert!(!passed_tree.contains("no other chat"));
     shots(&mut passed_app, "terminal-card-passed");
+}
+
+#[test]
+fn terminal_card_sends_prompt_to_owning_thread_when_ended() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        ticket_number: 604,
+        ..thread(
+            "otask_604",
+            "Evaluate and improve orchestration architecture",
+            OrchTaskStatus::Running,
+        )
+    }];
+    state.features.settings.terminal_cards = vec![TerminalCard {
+        id: "tc-ended-prompt".into(),
+        target: TerminalTarget::Worker {
+            node_id: "wkr_omarchy".into(),
+        },
+        machine_name: "omarchy".into(),
+        account: Some("leon@omarchy".into()),
+        reason: "Authenticate gh on omarchy".into(),
+        command: Some("gh auth login".into()),
+        source_task_id: Some("otask_604".into()),
+        source_title: Some("Evaluate and improve orchestration architecture".into()),
+        state: TerminalCardStatus::Ended {
+            reason: TerminalEndReason::Exited,
+            exit_code: Some(0),
+        },
+        ..Default::default()
+    }];
+    let mut app = harness(state);
+    let field = roger_state::features::composer::composer_field("otask_604");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "terminal-card-ended:tc-ended-prompt" },
+            { "op": "assert_node", "test_id": "terminal-card-handover-toggle:tc-ended-prompt" },
+            { "op": "assert_node", "test_id": "terminal-card-start:tc-ended-prompt" },
+            { "op": "assert_node", "test_id": "terminal-card-done:tc-ended-prompt" },
+            { "op": "assert_node", "test_id": "card-follow-up" },
+            { "op": "assert_node", "test_id": field }
+        ]),
+    );
+    app.take_effects();
+    shots(&mut app, "terminal-card-ended-follow-up");
+
+    let prompt = "Terminal ended without the command text; please run it another way";
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": field },
+            { "op": "type_text", "text": prompt },
+            { "op": "click", "test_id": format!("{field}-send") }
+        ]),
+    );
+    let sent_tasks: Vec<TaskCommand> = app
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(cmd) => match *cmd {
+                ApiCommand::Task(task_cmd) => Some(task_cmd),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        sent_tasks.as_slice(),
+        [TaskCommand::Send { task_id, body }] if task_id == "otask_604" && body.content == prompt
+    ));
+    assert_eq!(app.state().field_text(&field), "");
+
+    let failed_send = TaskCommand::Send {
+        task_id: "otask_604".into(),
+        body: SendTaskMessageBody {
+            content: prompt.into(),
+            attachments: Vec::new(),
+            requested_node_id: None,
+        },
+    };
+    app.state_mut()
+        .apply_failure(&failed_send.into(), &ApiError::local("Offline"));
+    assert_eq!(app.state().field_text(&field), prompt);
+
+    let mut unowned_state = live();
+    unowned_state.features.settings.terminal_cards = vec![TerminalCard {
+        id: "tc-unowned".into(),
+        target: TerminalTarget::Local,
+        machine_name: "This Mac".into(),
+        reason: "Local shell".into(),
+        state: TerminalCardStatus::Ended {
+            reason: TerminalEndReason::Exited,
+            exit_code: Some(0),
+        },
+        ..Default::default()
+    }];
+    let mut unowned_app = harness(unowned_state);
+    run(
+        &mut unowned_app,
+        json!([
+            { "op": "assert_node", "test_id": "terminal-card-ended:tc-unowned" },
+            { "op": "assert_absent", "test_id": "card-follow-up" }
+        ]),
+    );
 }
 
 fn deck_of(cards: i64) -> AppState {

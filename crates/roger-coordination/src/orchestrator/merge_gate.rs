@@ -2,6 +2,7 @@ use super::loop_runner::{
     shell_command, spawn_pipe_collector, terminate_verify_child, truncate_output_tail,
     BoundedOutputBuffer,
 };
+use super::main_health;
 use super::merging::{
     prepare_merge_worktree, resolve_task_auto_push_on_merge, resolve_task_merge_base,
     resolve_task_primary_repo_dir, UNCOMMITTED_CHECK_FILES_MESSAGE,
@@ -13,18 +14,25 @@ use super::settle::settle_finished_task;
 use super::store::{self, CreateOrchArtifactParams, UpdateOrchArtifactParams, UpdateOrchTaskParams};
 use super::test_runner::strip_ansi_sequences;
 use super::types::{MergeCheck, MergeCheckState, OrchEvent, OrchTask, OrchTaskStatus};
-use crate::state::AppState;
+use crate::runtime::build_slots::{PRIORITY_ENV, PRIORITY_HIGH};
 use crate::runtime::process_tree::ProcessSnapshot;
+use crate::state::AppState;
 use crate::worker::protocol::{WorkerExecState, WorkerExecStatus};
-use crate::workspace::gate_receipts::{ReceiptState, TestedMerge};
-use crate::workspace::test_plan::{
-    failed_tests, is_waiting_for_slot, junit_config, nextest_command, parse_crates, prepare_steps,
-    sh_quote, METADATA_COMMAND, NEXTEST_BUILD_FAILED, NEXTEST_TESTS_FAILED,
+use crate::workspace::affected_tests::{
+    parse_rules, AffectedCrates, CrateGraph, GateRules, MERGE_GATE_PATH,
 };
-use crate::workspace::affected_tests::{parse_rules, CrateGraph, GateRules, MERGE_GATE_PATH};
+use crate::workspace::cargo_seed;
+use crate::workspace::gate_baseline::{self, Baseline};
+use crate::workspace::gate_receipts::{ReceiptState, TestedMerge};
 use crate::workspace::git_diff::{self, MergeBlockerCode, MergeBlockerInfo, MergeStrategy};
+use crate::workspace::test_plan::{
+    failed_tests, is_waiting_for_slot, junit_config, nextest_command, nextest_compile_command,
+    nextest_filter_command, parse_crates, prepare_steps, sh_quote, METADATA_COMMAND,
+    NEXTEST_BUILD_FAILED, NEXTEST_TESTS_FAILED,
+};
 use roger_protocol::{MissingTool, ToolId};
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -61,11 +69,26 @@ enum Run {
 
 enum Verdict {
     Passed,
-    Failed { tests: Vec<String>, output: String },
+    PassedWithBaseline { baseline_failures: Vec<String> },
+    Failed {
+        tests: Vec<String>,
+        baseline_failures: Vec<String>,
+        output: String,
+    },
     Unavailable { reason: String, output: String },
     MissingTool { tool: ToolId, output: String },
     Stopped,
     Overridden,
+}
+
+enum Coverage {
+    Covered,
+    Partial {
+        retest_crates: BTreeSet<String>,
+        previous_crates: Vec<String>,
+        previous_baseline_failures: Vec<String>,
+    },
+    Uncovered,
 }
 
 struct Place {
@@ -251,31 +274,31 @@ async fn is_worktree_clean(task: &OrchTask) -> bool {
     }
 }
 
-async fn is_covered(
+async fn check_coverage(
     state: &AppState,
     task: &OrchTask,
     place: &Place,
     head: &str,
     under_lock: bool,
-) -> bool {
+) -> Coverage {
     let Some(check) = task.merge_check.as_ref().filter(|c| c.head_sha == head) else {
-        return false;
+        return Coverage::Uncovered;
     };
     match check.state {
-        MergeCheckState::Overridden => return true,
+        MergeCheckState::Overridden => return Coverage::Covered,
         MergeCheckState::Passed => {}
-        _ => return false,
+        _ => return Coverage::Uncovered,
     }
     let base_ref = place.base_ref(state, task, true).await;
     let Ok(base) = git_diff::resolve_commit(&place.repo_dir, &base_ref).await else {
-        return false;
+        return Coverage::Uncovered;
     };
     if base == check.base_sha || check.crates.is_empty() {
-        return true;
+        return Coverage::Covered;
     }
     let is_remote = remote_exec::hub_runs_no_project_work(state);
     if is_remote && under_lock {
-        return false;
+        return Coverage::Uncovered;
     }
     let moved = async {
         let files =
@@ -296,20 +319,36 @@ async fn is_covered(
     };
     match moved.await {
         Ok(moved) => {
-            let is_unaffected = !moved.iter().any(|name| check.crates.contains(name));
-            if is_unaffected && is_remote {
-                // why: the check under the lock cannot ask a worker, so it has to find this base.
-                let check = MergeCheck {
-                    base_sha: base,
-                    ..check.clone()
-                };
-                save(state, &task.id, &check, None);
+            let moved_set: BTreeSet<String> = moved.into_iter().collect();
+            let overlap: BTreeSet<String> = check
+                .crates
+                .iter()
+                .filter(|name| moved_set.contains(*name))
+                .cloned()
+                .collect();
+            if overlap.is_empty() {
+                if is_remote {
+                    // why: the check under the lock cannot ask a worker, so it has to find this base.
+                    let check = MergeCheck {
+                        base_sha: base,
+                        ..check.clone()
+                    };
+                    save(state, &task.id, &check, None);
+                }
+                Coverage::Covered
+            } else if !under_lock && overlap.len() < check.crates.len() {
+                Coverage::Partial {
+                    retest_crates: overlap,
+                    previous_crates: check.crates.clone(),
+                    previous_baseline_failures: check.baseline_failures.clone(),
+                }
+            } else {
+                Coverage::Uncovered
             }
-            is_unaffected
         }
         Err(e) => {
             eprintln!("[merge_gate] {} is tested again: {e}", task.id);
-            false
+            Coverage::Uncovered
         }
     }
 }
@@ -325,7 +364,11 @@ pub(super) async fn still_clear(state: &AppState, task: &OrchTask) -> bool {
     let Ok(head) = git_diff::resolve_commit(&place.repo_dir, &place.branch).await else {
         return true;
     };
-    is_worktree_clean(task).await && is_covered(state, task, &place, &head, true).await
+    is_worktree_clean(task).await
+        && matches!(
+            check_coverage(state, task, &place, &head, true).await,
+            Coverage::Covered
+        )
 }
 
 pub(super) async fn tested_merge(state: &AppState, task: &OrchTask) -> Option<TestedMerge> {
@@ -419,7 +462,9 @@ fn activity(check: &MergeCheck, base_branch: &str) -> String {
 struct Session<'a> {
     state: &'a AppState,
     task: &'a OrchTask,
+    repo_dir: &'a Path,
     base_branch: &'a str,
+    high_priority: bool,
     check: MergeCheck,
     budget: Duration,
     budget_minutes: u64,
@@ -447,11 +492,23 @@ impl Session<'_> {
         timeout: Duration,
         collect: &[&str],
     ) -> Result<WorkerExecStatus, Verdict> {
-        let state = self.state;
-        let task = self.task;
         let head = git_diff::resolve_commit(dir, "HEAD")
             .await
             .map_err(unavailable)?;
+        self.run_on_worker_at_head(script, dir, head, timeout, collect)
+            .await
+    }
+
+    async fn run_on_worker_at_head(
+        &mut self,
+        script: String,
+        dir: &Path,
+        head: String,
+        timeout: Duration,
+        collect: &[&str],
+    ) -> Result<WorkerExecStatus, Verdict> {
+        let state = self.state;
+        let task = self.task;
         let mut job = remote_exec::Job::new(state, task, dir, head, script, timeout);
         job.base_sha = Some(self.check.base_sha.clone());
         job.collect = collect.iter().map(|name| name.to_string()).collect();
@@ -488,13 +545,8 @@ impl Session<'_> {
         }
     }
 
-    async fn select_crates(
-        &mut self,
-        dir: &Path,
-        changed: &[String],
-        rules: &GateRules,
-    ) -> Result<Vec<String>, Verdict> {
-        let graph = if remote_exec::hub_runs_no_project_work(self.state) {
+    async fn load_graph(&mut self, dir: &Path) -> Result<CrateGraph, Verdict> {
+        if remote_exec::hub_runs_no_project_work(self.state) {
             let script = METADATA_COMMAND.to_string();
             let status = self
                 .run_on_worker(script, dir, METADATA_TIMEOUT, &[])
@@ -505,7 +557,7 @@ impl Session<'_> {
                     output: strip_ansi_sequences(&status.output),
                 });
             }
-            crates_from(&status)
+            crates_from(&status).map_err(unavailable)
         } else {
             let graph = read_crates(dir, &run_tag(&self.task.id)).await;
             if graph.is_err() {
@@ -520,31 +572,63 @@ impl Session<'_> {
                     });
                 }
             }
-            graph
-        };
-        graph
-            .and_then(|graph| graph.affected(changed, rules))
-            .map_err(unavailable)
+            graph.map_err(unavailable)
+        }
+    }
+
+    async fn select_crates(
+        &mut self,
+        dir: &Path,
+        changed: &[String],
+        rules: &GateRules,
+    ) -> Result<(CrateGraph, AffectedCrates), Verdict> {
+        let graph = self.load_graph(dir).await?;
+        let affected = graph.affected_split(changed, rules).map_err(unavailable)?;
+        Ok((graph, affected))
     }
 
     /// why: one run, so the tests find what the prepare steps built.
-    async fn run_tests_on_worker(&mut self, rules: &GateRules, dir: &Path) -> Verdict {
-        let steps = prepare_steps(rules, &self.check.crates);
-        let mut script = "unset GIT_EDITOR\n\
+    async fn run_tests_on_worker(
+        &mut self,
+        rules: &GateRules,
+        dir: &Path,
+        affected: &AffectedCrates,
+    ) -> Verdict {
+        let all_crates: Vec<String> = affected
+            .test
+            .iter()
+            .chain(&affected.compile)
+            .cloned()
+            .collect();
+        let steps = prepare_steps(rules, &all_crates);
+        let mut script = String::new();
+        if self.high_priority {
+            script.push_str(&format!("export {PRIORITY_ENV}={PRIORITY_HIGH}\n"));
+        }
+        script.push_str(
+            "unset GIT_EDITOR\n\
             echo nextest > \"$ROGER_EXEC_SCRATCH/step\"\n\
-            cargo nextest --version || exit $?\n"
-            .to_string();
+            cargo nextest --version || exit $?\n",
+        );
         for (index, step) in steps.iter().enumerate() {
             script.push_str(&format!(
                 "echo {index} > \"$ROGER_EXEC_SCRATCH/step\"\n(\n{step}\n) || exit $?\n"
             ));
         }
-        script.push_str(&format!(
-            "echo tests > \"$ROGER_EXEC_SCRATCH/step\"\n\
-            printf '[profile.default.junit]\\npath = \"%s/report.xml\"\\n' \"$ROGER_EXEC_SCRATCH\" > \"$ROGER_EXEC_SCRATCH/nextest.toml\"\n\
-            {} --tool-config-file \"roger:$ROGER_EXEC_SCRATCH/nextest.toml\"\n",
-            nextest_command(&self.check.crates)
-        ));
+        if !affected.compile.is_empty() {
+            script.push_str(&format!(
+                "echo compile > \"$ROGER_EXEC_SCRATCH/step\"\n{} || exit $?\n",
+                nextest_compile_command(&affected.compile)
+            ));
+        }
+        if !affected.test.is_empty() {
+            script.push_str(&format!(
+                "echo tests > \"$ROGER_EXEC_SCRATCH/step\"\n\
+                printf '[profile.default.junit]\\npath = \"%s/report.xml\"\\n' \"$ROGER_EXEC_SCRATCH\" > \"$ROGER_EXEC_SCRATCH/nextest.toml\"\n\
+                {} --tool-config-file \"roger:$ROGER_EXEC_SCRATCH/nextest.toml\"\n",
+                nextest_command(&affected.test)
+            ));
+        }
         let timeout = self.budget;
         let status = match self
             .run_on_worker(script, dir, timeout, &["step", "report.xml"])
@@ -566,8 +650,14 @@ impl Session<'_> {
         match (step, code) {
             (_, Some(0)) => Verdict::Passed,
             ("nextest", code) => self.no_nextest(code, output),
+            ("compile", Some(NEXTEST_TESTS_FAILED | NEXTEST_BUILD_FAILED)) => Verdict::Failed {
+                tests: Vec::new(),
+                baseline_failures: Vec::new(),
+                output,
+            },
             ("tests", Some(NEXTEST_TESTS_FAILED | NEXTEST_BUILD_FAILED)) => Verdict::Failed {
                 tests: report.map(|xml| failed_tests(xml)).unwrap_or_default(),
+                baseline_failures: Vec::new(),
                 output,
             },
             (step, code) => {
@@ -578,6 +668,7 @@ impl Session<'_> {
                 match (prepare, code) {
                     (Some(_), Some(code)) if !matches!(code, 126 | 127) => Verdict::Failed {
                         tests: Vec::new(),
+                        baseline_failures: Vec::new(),
                         output,
                     },
                     (Some(run), code) => {
@@ -596,6 +687,12 @@ impl Session<'_> {
         let mut command = shell_command(script, dir, &tag);
         // why: agents set GIT_EDITOR=false, which fails tests that let git open an editor.
         command.env_remove("GIT_EDITOR");
+        // why: an inherited target dir skips the seeded worktree target and collides across runs.
+        command.env_remove("CARGO_TARGET_DIR");
+        command.env_remove("CARGO_BUILD_TARGET_DIR");
+        if self.high_priority {
+            command.env(PRIORITY_ENV, PRIORITY_HIGH);
+        }
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => return Run::NotStarted(format!("Could not start a shell: {e}")),
@@ -694,16 +791,27 @@ impl Session<'_> {
         }
     }
 
-    async fn run_tests(&mut self, rules: &GateRules, dir: &Path) -> Verdict {
+    async fn run_tests(
+        &mut self,
+        rules: &GateRules,
+        dir: &Path,
+        affected: &AffectedCrates,
+    ) -> Verdict {
         if remote_exec::hub_runs_no_project_work(self.state) {
-            return self.run_tests_on_worker(rules, dir).await;
+            return self.run_tests_on_worker(rules, dir, affected).await;
         }
         match self.run("cargo nextest --version", dir).await {
             Run::Finished { code: Some(0), .. } => {}
             Run::Finished { code, output } => return self.no_nextest(code, output),
             other => return self.unfinished(other, "cargo nextest"),
         }
-        for step in prepare_steps(rules, &self.check.crates) {
+        let all_crates: Vec<String> = affected
+            .test
+            .iter()
+            .chain(&affected.compile)
+            .cloned()
+            .collect();
+        for step in prepare_steps(rules, &all_crates) {
             match self.run(step, dir).await {
                 Run::Finished { code: Some(0), .. } => {}
                 Run::Finished {
@@ -712,11 +820,32 @@ impl Session<'_> {
                 } if !matches!(code, 126 | 127) => {
                     return Verdict::Failed {
                         tests: Vec::new(),
+                        baseline_failures: Vec::new(),
                         output,
                     }
                 }
                 other => return self.unfinished(other, &format!("`{step}`")),
             }
+        }
+        if !affected.compile.is_empty() {
+            let compile_cmd = nextest_compile_command(&affected.compile);
+            match self.run(&compile_cmd, dir).await {
+                Run::Finished { code: Some(0), .. } => {}
+                Run::Finished {
+                    code: Some(NEXTEST_TESTS_FAILED | NEXTEST_BUILD_FAILED),
+                    output,
+                } => {
+                    return Verdict::Failed {
+                        tests: Vec::new(),
+                        baseline_failures: Vec::new(),
+                        output,
+                    }
+                }
+                other => return self.unfinished(other, "cargo nextest"),
+            }
+        }
+        if affected.test.is_empty() {
+            return Verdict::Passed;
         }
 
         let scratch = std::env::temp_dir().join(format!("roger-merge-gate-{}", Uuid::new_v4()));
@@ -733,7 +862,7 @@ impl Session<'_> {
         }
         let script = format!(
             "{} --tool-config-file {}",
-            nextest_command(&self.check.crates),
+            nextest_command(&affected.test),
             sh_quote(&format!("roger:{}", config.display())),
         );
         let run = self.run(&script, dir).await;
@@ -749,9 +878,222 @@ impl Session<'_> {
                 output,
             } => Verdict::Failed {
                 tests: report.as_deref().map(failed_tests).unwrap_or_default(),
+                baseline_failures: Vec::new(),
                 output,
             },
             other => self.unfinished(other, "cargo nextest"),
+        }
+    }
+
+    async fn load_baseline(&self, graph: &CrateGraph, rules: &GateRules) -> Baseline {
+        let base_sha = self.check.base_sha.as_str();
+        if let Some(cached) = gate_baseline::read(self.repo_dir, base_sha).await {
+            return cached;
+        }
+        let prev = git_diff::resolve_commit(self.repo_dir, &format!("{base_sha}^1"))
+            .await
+            .ok();
+        let mut touched = BTreeSet::new();
+        if let Some(prev_sha) = prev.as_deref() {
+            if let Ok(files) =
+                git_diff::files_changed_since_fork(self.repo_dir, prev_sha, base_sha).await
+            {
+                if let Ok(crates) = graph.affected(&files, rules) {
+                    touched.extend(crates);
+                }
+            }
+        }
+        gate_baseline::read_or_carry_forward(self.repo_dir, base_sha, prev.as_deref(), &touched)
+            .await
+    }
+
+    async fn run_base_tests(
+        &mut self,
+        rules: &GateRules,
+        tests: &[String],
+    ) -> Result<Option<Vec<String>>, Verdict> {
+        let Some(filter_cmd) = nextest_filter_command(tests) else {
+            return Ok(Some(Vec::new()));
+        };
+        let unknown_crates: Vec<String> = tests
+            .iter()
+            .filter_map(|t| gate_baseline::test_crate_name(t).map(str::to_string))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let steps = prepare_steps(rules, &unknown_crates);
+        if remote_exec::hub_runs_no_project_work(self.state) {
+            let mut script = String::new();
+            if self.high_priority {
+                script.push_str(&format!("export {PRIORITY_ENV}={PRIORITY_HIGH}\n"));
+            }
+            script.push_str("unset GIT_EDITOR\n");
+            for step in &steps {
+                script.push_str(&format!("(\n{step}\n) || exit $?\n"));
+            }
+            script.push_str(&format!(
+                "printf '[profile.default.junit]\\npath = \"%s/report.xml\"\\n' \"$ROGER_EXEC_SCRATCH\" > \"$ROGER_EXEC_SCRATCH/nextest.toml\"\n\
+                {filter_cmd} --tool-config-file \"roger:$ROGER_EXEC_SCRATCH/nextest.toml\"\n"
+            ));
+            let base_sha = self.check.base_sha.clone();
+            let timeout = self.budget;
+            let status = match self
+                .run_on_worker_at_head(script, self.repo_dir, base_sha, timeout, &["report.xml"])
+                .await
+            {
+                Ok(status) => status,
+                Err(verdict @ (Verdict::Stopped | Verdict::Overridden)) => return Err(verdict),
+                Err(_) => return Ok(None),
+            };
+            return match status.exit_code {
+                Some(0) => Ok(Some(Vec::new())),
+                Some(NEXTEST_TESTS_FAILED) => Ok(Some(
+                    status
+                        .files
+                        .get("report.xml")
+                        .map(|xml| failed_tests(xml))
+                        .unwrap_or_default(),
+                )),
+                _ => Ok(None),
+            };
+        }
+
+        let base_dir = self
+            .state
+            .db
+            .worktrees_dir
+            .join(format!("baseline-check-{}", Uuid::new_v4()));
+        if let Err(e) =
+            git_diff::add_detached_worktree(self.repo_dir, &base_dir, &self.check.base_sha).await
+        {
+            eprintln!("[merge_gate] could not check out base for baseline: {e}");
+            return Ok(None);
+        }
+        cargo_seed::seed(self.repo_dir, &base_dir).await;
+        let result = self.run_local_base_tests(&base_dir, &steps, &filter_cmd).await;
+        cleanup_remote_merge_worktree(self.repo_dir, &self.state.db.worktrees_dir, &base_dir)
+            .await;
+        result
+    }
+
+    async fn run_local_base_tests(
+        &mut self,
+        base_dir: &Path,
+        steps: &[&str],
+        filter_cmd: &str,
+    ) -> Result<Option<Vec<String>>, Verdict> {
+        for step in steps {
+            match self.run(step, base_dir).await {
+                Run::Finished { code: Some(0), .. } => {}
+                Run::Stopped => return Err(Verdict::Stopped),
+                _ => return Ok(None),
+            }
+        }
+        let scratch = std::env::temp_dir().join(format!("roger-baseline-{}", Uuid::new_v4()));
+        let report = scratch.join("report.xml");
+        let config = scratch.join("nextest.toml");
+        let written = std::fs::create_dir_all(&scratch).and_then(|()| {
+            std::fs::write(&config, junit_config(&report.to_string_lossy()))
+        });
+        if written.is_err() {
+            return Ok(None);
+        }
+        let script = format!(
+            "{filter_cmd} --tool-config-file {}",
+            sh_quote(&format!("roger:{}", config.display())),
+        );
+        let run = self.run(&script, base_dir).await;
+        let report = std::fs::read_to_string(&report).ok();
+        let _ = std::fs::remove_dir_all(&scratch);
+        match run {
+            Run::Stopped => Err(Verdict::Stopped),
+            Run::Finished { code: Some(0), .. } => Ok(Some(Vec::new())),
+            Run::Finished {
+                code: Some(NEXTEST_TESTS_FAILED),
+                ..
+            } => Ok(Some(report.as_deref().map(failed_tests).unwrap_or_default())),
+            _ => Ok(None),
+        }
+    }
+
+    async fn classify_failure(
+        &mut self,
+        graph: &CrateGraph,
+        rules: &GateRules,
+        tests: Vec<String>,
+        output: String,
+    ) -> Verdict {
+        if tests.is_empty() {
+            return Verdict::Failed {
+                tests,
+                baseline_failures: Vec::new(),
+                output,
+            };
+        }
+        let mut baseline = self.load_baseline(graph, rules).await;
+        let unknown = baseline.unknown_tests(&tests);
+        if !unknown.is_empty() {
+            match self.run_base_tests(rules, &unknown).await {
+                Ok(Some(still_failing)) => {
+                    baseline.fold_results(&unknown, &still_failing);
+                    if let Err(e) = gate_baseline::write(self.repo_dir, &baseline).await {
+                        eprintln!("[merge_gate] could not cache baseline: {e}");
+                    }
+                }
+                Ok(None) => {}
+                Err(verdict) => return verdict,
+            }
+        }
+        let classification = baseline.classify(&tests);
+        if !classification.pre_existing.is_empty() && !self.high_priority {
+            main_health::report(
+                self.state,
+                self.task,
+                self.repo_dir,
+                self.base_branch,
+                &self.check.base_sha,
+                &classification.pre_existing,
+            )
+            .await;
+        }
+        if self.high_priority {
+            if !classification.regressions.is_empty() {
+                return Verdict::Failed {
+                    tests: classification.regressions,
+                    baseline_failures: classification.pre_existing,
+                    output,
+                };
+            }
+            let tested_crates: BTreeSet<&str> =
+                self.check.crates.iter().map(String::as_str).collect();
+            let baseline_in_scope = baseline
+                .failing
+                .iter()
+                .filter(|t| {
+                    gate_baseline::test_crate_name(t)
+                        .is_some_and(|c| tested_crates.contains(c))
+                })
+                .count();
+            if classification.pre_existing.len() < baseline_in_scope {
+                return Verdict::PassedWithBaseline {
+                    baseline_failures: classification.pre_existing,
+                };
+            }
+            return Verdict::Failed {
+                tests: classification.pre_existing,
+                baseline_failures: Vec::new(),
+                output,
+            };
+        }
+        if classification.regressions.is_empty() && !classification.pre_existing.is_empty() {
+            return Verdict::PassedWithBaseline {
+                baseline_failures: classification.pre_existing,
+            };
+        }
+        Verdict::Failed {
+            tests: classification.regressions,
+            baseline_failures: classification.pre_existing,
+            output,
         }
     }
 
@@ -825,13 +1167,27 @@ impl Session<'_> {
             Verdict::Overridden => return Gate::Clear,
             Verdict::Passed => {
                 self.check.state = MergeCheckState::Passed;
+                self.check.baseline_failures.clear();
                 self.save();
                 return Gate::Clear;
             }
-            Verdict::Failed { tests, output } => {
+            Verdict::PassedWithBaseline { baseline_failures } => {
+                self.check.state = MergeCheckState::Passed;
+                self.check.baseline_failures = baseline_failures;
+                self.check.failed_tests.clear();
+                self.check.failed_total = 0;
+                self.save();
+                return Gate::Clear;
+            }
+            Verdict::Failed {
+                tests,
+                baseline_failures,
+                output,
+            } => {
                 self.check.state = MergeCheckState::Failed;
                 self.check.failed_total = tests.len();
                 self.check.failed_tests = tests.into_iter().take(MAX_FAILED_TESTS).collect();
+                self.check.baseline_failures = baseline_failures;
                 self.check.output_tail = truncate_output_tail(output.trim_end(), MAX_TAIL_BYTES);
                 MergeBlockerCode::ChecksFailed
             }
@@ -950,9 +1306,18 @@ async fn test_checkout(
         Ok(head) => head,
         Err(e) => return Gate::Refused(e),
     };
-    if is_covered(state, task, place, &head, false).await {
+    let coverage = check_coverage(state, task, place, &head, false).await;
+    if matches!(coverage, Coverage::Covered) {
         return Gate::Clear;
     }
+    let partial = match coverage {
+        Coverage::Partial {
+            retest_crates,
+            previous_crates,
+            previous_baseline_failures,
+        } => Some((retest_crates, previous_crates, previous_baseline_failures)),
+        Coverage::Covered | Coverage::Uncovered => None,
+    };
     let base_ref = place.base_ref(state, task, false).await;
     let base_sha = match git_diff::resolve_commit(repo, &base_ref).await {
         Ok(sha) => sha,
@@ -962,7 +1327,9 @@ async fn test_checkout(
     let mut session = Session {
         state,
         task,
+        repo_dir: repo,
         base_branch: &place.base_branch,
+        high_priority: main_health::is_main_health_task(task),
         check: MergeCheck {
             state: MergeCheckState::Running,
             head_sha: head.clone(),
@@ -1003,11 +1370,11 @@ async fn test_checkout(
         return session.finish(Verdict::Passed);
     }
 
-    let mut crates = match session.select_crates(dir, &changed, &rules).await {
-        Ok(crates) => crates,
+    let (mut graph, mut affected) = match session.select_crates(dir, &changed, &rules).await {
+        Ok(pair) => pair,
         Err(verdict) => return session.finish(verdict),
     };
-    if crates.is_empty() {
+    if affected.test.is_empty() && affected.compile.is_empty() {
         return session.finish(Verdict::Passed);
     }
     if !git_diff::is_ancestor(repo, &base_sha, &head).await {
@@ -1017,8 +1384,8 @@ async fn test_checkout(
                 place.base_branch
             ));
         }
-        crates = match session.select_crates(dir, &changed, &rules).await {
-            Ok(crates) => crates,
+        (graph, affected) = match session.select_crates(dir, &changed, &rules).await {
+            Ok(pair) => pair,
             Err(verdict) => return session.finish(verdict),
         };
         if checkout.is_threads_own {
@@ -1028,12 +1395,88 @@ async fn test_checkout(
             };
         }
     }
-    session.check.crates = crates;
+    let all_crates: Vec<String> = affected
+        .test
+        .iter()
+        .chain(&affected.compile)
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let (run_affected, retained_crates, carried_baseline) = match partial {
+        Some((retest_crates, previous_crates, previous_baseline_failures)) => {
+            let narrowed = AffectedCrates {
+                test: affected
+                    .test
+                    .iter()
+                    .filter(|c| retest_crates.contains(*c))
+                    .cloned()
+                    .collect(),
+                compile: affected
+                    .compile
+                    .iter()
+                    .filter(|c| retest_crates.contains(*c))
+                    .cloned()
+                    .collect(),
+            };
+            let union_crates: Vec<String> = previous_crates
+                .into_iter()
+                .chain(all_crates.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let carried: Vec<String> = previous_baseline_failures
+                .into_iter()
+                .filter(|t| {
+                    !gate_baseline::test_crate_name(t)
+                        .is_some_and(|c| retest_crates.contains(c))
+                })
+                .collect();
+            (narrowed, union_crates, carried)
+        }
+        None => (affected, all_crates, Vec::new()),
+    };
+    session.check.crates = run_affected
+        .test
+        .iter()
+        .chain(&run_affected.compile)
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     session.save();
 
-    let verdict = session.run_tests(&rules, dir).await;
+    let mut verdict = session.run_tests(&rules, dir, &run_affected).await;
     if !is_wanted(state, &task.id).await {
         return Gate::Stopped;
+    }
+    if let Verdict::Failed { tests, output, .. } = verdict {
+        verdict = session.classify_failure(&graph, &rules, tests, output).await;
+    }
+    if !is_wanted(state, &task.id).await {
+        return Gate::Stopped;
+    }
+    if matches!(verdict, Verdict::Passed | Verdict::PassedWithBaseline { .. }) {
+        session.check.crates = retained_crates;
+        if !carried_baseline.is_empty() {
+            verdict = match verdict {
+                Verdict::Passed => Verdict::PassedWithBaseline {
+                    baseline_failures: carried_baseline,
+                },
+                Verdict::PassedWithBaseline { baseline_failures } => {
+                    let merged: Vec<String> = carried_baseline
+                        .into_iter()
+                        .chain(baseline_failures)
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                    Verdict::PassedWithBaseline {
+                        baseline_failures: merged,
+                    }
+                }
+                other => other,
+            };
+        }
     }
     let gate = session.finish(verdict);
     let left_files = checkout.is_threads_own
@@ -1062,7 +1505,9 @@ pub(super) fn moving_base_blocker(
     let mut session = Session {
         state,
         task,
+        repo_dir: Path::new(""),
         base_branch,
+        high_priority: false,
         check: MergeCheck {
             missing_tool: None,
             ..task.merge_check.clone().unwrap_or_default()
@@ -1156,27 +1601,35 @@ pub(super) async fn start_fix(
         None => "main".to_string(),
     };
     let prompt = fix_prompt(&check, &base_branch);
-    spawn_task_turn(state.clone(), task.id.clone(), prompt).await?;
-    let updated = store::update_task(
-        &state.db,
-        &task.id,
-        UpdateOrchTaskParams {
-            merge_queued: Some(true),
-            merge_queued_strategy: Some(Some(MergeStrategy::Default.as_str().to_string())),
-            merge_check: Some(Some(MergeCheck {
-                fix_attempts: attempt,
-                ..check
-            })),
-            ..Default::default()
-        },
-    )?
-    .ok_or("Task not found")?;
-    state.orchestrator.publish_event(
-        state,
-        OrchEvent::TaskUpdated {
-            task: updated.clone(),
-        },
-    );
+    let next_check = MergeCheck {
+        fix_attempts: attempt,
+        ..check
+    };
+    let updated = if let Some(unplaced) =
+        super::ticket_manager::unplaced_on_hub(state, &task.id).await?
+    {
+        super::ticket_manager::place_merge_fix(state, &unplaced, &prompt, next_check).await?
+    } else {
+        spawn_task_turn(state.clone(), task.id.clone(), prompt).await?;
+        let updated = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                merge_queued: Some(true),
+                merge_queued_strategy: Some(Some(MergeStrategy::Default.as_str().to_string())),
+                merge_check: Some(Some(next_check)),
+                ..Default::default()
+            },
+        )?
+        .ok_or("Task not found")?;
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::TaskUpdated {
+                task: updated.clone(),
+            },
+        );
+        updated
+    };
     // why: a very short turn may have ended before the merge was queued behind it.
     let ended = !state.orchestrator.is_task_active(&task.id).await
         && matches!(

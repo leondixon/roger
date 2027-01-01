@@ -1491,6 +1491,12 @@ impl TerminalCards {
             match cards.iter().position(|c| c.id == card_id) {
                 None => Err(TerminalCardError::gone()),
                 Some(idx) => {
+                    // why: a command can exit before this runs, and its card still shows the output.
+                    if matches!(cards[idx].state, TerminalCardStatus::Ended { .. })
+                        && cards[idx].action_terminal_id.as_deref() == Some(&terminal_id)
+                    {
+                        return Ok(cards[idx].clone());
+                    }
                     let connecting = cards[idx].state == TerminalCardStatus::Connecting;
                     if connecting || active_terminal_id(&cards[idx].state) == Some(&terminal_id) {
                         if account.is_some() {
@@ -2186,6 +2192,8 @@ mod tests {
             .db
             .insert_worker_node(&WorkerNodeRecord {
                 id: NODE_ID.to_string(),
+                worker_id: None,
+                moved_to_hub: None,
                 name: "Omarchy Test".into(),
                 tailscale_url: format!("http://{addr}"),
                 token_secret_key: secret_key.clone(),
@@ -3156,6 +3164,40 @@ mod tests {
         .unwrap();
         let session = fx.state.session_tokens.mint(&task.id, "no-such-agent", "/tmp");
         (task.id, AuthContext::AgentSession(session))
+    }
+
+    #[tokio::test]
+    async fn a_command_that_exits_before_its_card_goes_live_keeps_its_output() {
+        let fx = setup_fixture().await;
+        let _worker = spawn_test_worker(&fx).await;
+        let mut node = fx.state.db.get_worker_node(NODE_ID).unwrap().unwrap();
+        node.capabilities.supports_tool_install = true;
+        fx.state.db.delete_worker_node(NODE_ID).unwrap();
+        fx.state.db.insert_worker_node(&node).unwrap();
+        let target = worker_target();
+        let mut req = ui_request(target.clone(), true);
+        req.command = Some("echo kept-output; exit 4".to_string());
+        req.open_in_deck = true;
+        let created: TerminalCard = post_card(&fx, &req)
+            .await
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let failed = wait_for_card(&fx, &created.id, |c| {
+            c.action_state == Some(ActionState::Failed { exit_code: Some(4) })
+        })
+        .await;
+        let terminal_id = failed.action_terminal_id.unwrap();
+
+        fx.state
+            .terminal_cards
+            .mark_live(&fx.state, &created.id, &target, terminal_id.clone(), None)
+            .await
+            .unwrap();
+
+        wait_for_output(&fx.client, &fx.base, &terminal_id, "kept-output").await;
     }
 
     async fn run_for_keys(fx: &Fixture, auth: &AuthContext, command: &str) -> TerminalCard {

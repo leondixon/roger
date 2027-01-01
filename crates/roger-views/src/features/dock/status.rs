@@ -15,8 +15,8 @@ use roger_kit::{
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{
-    ComputeSnapshot, LoadStage, NodeRoutingMode, OrchTaskStatus, WorkerCommand, WorkerNodeStatus,
-    WorkerNodeView, WorkerUpdateState,
+    ComputeSnapshot, HubWorkerView, LoadStage, MachineRole, NodeRoutingMode, OrchTaskStatus,
+    WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerUpdateState,
 };
 use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::provider_usage::{
@@ -912,6 +912,159 @@ fn worker_metric_bar(
         )
 }
 
+fn machine_badge(text: &'static str, color: Color) -> Element {
+    Element::row(Role::Badge)
+        .with_label(text)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(5.0, 1.0))
+                .shrink(0.0)
+                .min_w(0.0)
+                .max_w_full(),
+        )
+        .with_background(color.with_alpha(0.14))
+        .with_radius(999.0)
+        .child(label(text, 9.0, FontWeight::SemiBold, color).ellipsis())
+}
+
+fn machine_card(
+    tokens: &roger_core::ResolvedTokens,
+    test_id: String,
+    name: &str,
+    dot: Color,
+    badges: Vec<Element>,
+    detail: String,
+) -> Element {
+    let left = wrapping_row(5.0)
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .gap(5.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .max_w_full(),
+                )
+                .child(
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                        .with_background(dot)
+                        .with_radius(2.5),
+                )
+                .child(
+                    label(
+                        name.to_string(),
+                        10.0,
+                        FontWeight::Medium,
+                        tokens.text_primary,
+                    )
+                    .ellipsis(),
+                ),
+        )
+        .children(badges);
+    Element::column(Role::Region)
+        .with_test_id(test_id.clone())
+        .with_label(name.to_string())
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(6.0, 5.0))
+                .gap(4.0)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface.with_alpha(0.6))
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_sm)
+        .child(
+            split_wrapping_row(5.0).child(left).child(
+                label(detail.clone(), 9.5, FontWeight::Regular, tokens.text_muted)
+                    .ellipsis()
+                    .with_style(LayoutStyle::default().shrink(0.0).max_w_full())
+                    .with_test_id(format!("{test_id}-detail"))
+                    .with_label(detail),
+            ),
+        )
+}
+
+fn hub_card(
+    ctx: &RenderCtx<'_>,
+    compute: Option<&ComputeSnapshot>,
+    metrics: &[Metric; 3],
+) -> Option<Element> {
+    let tokens = ctx.tokens;
+    let (name, away) = match ctx.state.machine_role() {
+        MachineRole::Hub => (Some(ctx.state.this_machine.name.trim()), false),
+        MachineRole::Member => (
+            ctx.state.effective_hub_name(),
+            ctx.state.is_member_hub_away(),
+        ),
+        _ => return None,
+    };
+    let name = name.filter(|n| !n.is_empty()).unwrap_or("Hub");
+    let local = ctx.state.machine_role() == MachineRole::Hub;
+    let (status, color) = if away {
+        ("Away", tokens.text_muted)
+    } else if local && is_paused(compute) {
+        ("Paused", tokens.warning)
+    } else {
+        ("Online", tokens.success)
+    };
+    let detail = match compute.filter(|_| local) {
+        Some(c) => format!("{} running", c.active_tasks),
+        None if local => "Sampling…".to_string(),
+        None => String::new(),
+    };
+    let mut card = machine_card(
+        tokens,
+        "dock-hub".to_string(),
+        name,
+        color,
+        vec![
+            machine_badge("Hub", tokens.accent_color),
+            machine_badge(status, color).with_test_id("dock-hub-status"),
+        ],
+        detail,
+    );
+    if local && compute.is_some() {
+        let caps = compute.is_some_and(|c| c.caps_enabled);
+        for (key, metric) in ["cpu", "gpu", "ram"].into_iter().zip(metrics) {
+            if let Some(pct) = metric.pct {
+                card = card.child(worker_metric_bar(
+                    ctx,
+                    "hub",
+                    key,
+                    metric.label,
+                    pct,
+                    metric.cap,
+                    caps,
+                ));
+            }
+        }
+    }
+    Some(card)
+}
+
+fn roster_card(ctx: &RenderCtx<'_>, worker: &HubWorkerView, away: bool) -> Element {
+    let tokens = ctx.tokens;
+    let (color, detail) = match worker.status {
+        _ if away => (tokens.text_muted, "Unknown".to_string()),
+        WorkerNodeStatus::Online => (tokens.success, format!("{} running", worker.active_slots)),
+        WorkerNodeStatus::Degraded => (tokens.warning, format!("{} running", worker.active_slots)),
+        WorkerNodeStatus::Draining => (tokens.warning, "Draining".to_string()),
+        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => {
+            (tokens.text_muted, "Offline".to_string())
+        }
+    };
+    machine_card(
+        tokens,
+        format!("dock-worker-{}", worker.id),
+        &worker.name,
+        color,
+        Vec::new(),
+        detail,
+    )
+}
+
 fn is_worker_online(worker: &WorkerNodeView) -> bool {
     matches!(
         worker.status,
@@ -1662,7 +1815,14 @@ fn compute_panel(
         );
     }
     panel = panel.child(metrics_col);
-    if !ctx.state.workers.is_empty() {
+    let hub = hub_card(ctx, compute, metrics);
+    let roster = match ctx.state.machine_role() {
+        MachineRole::Member if ctx.state.workers.is_empty() => {
+            ctx.state.features.settings.hub.workers.as_slice()
+        }
+        _ => &[],
+    };
+    if hub.is_some() || !ctx.state.workers.is_empty() {
         let routing_label = match ctx
             .state
             .settings
@@ -1700,7 +1860,7 @@ fn compute_panel(
                             .child(Element::icon(IconKind::Server, tokens.text_secondary, 11.0))
                             .child(
                                 label(
-                                    format!("Workers · {routing_label}"),
+                                    format!("Machines · {routing_label}"),
                                     11.0,
                                     FontWeight::Medium,
                                     tokens.text_secondary,
@@ -1716,6 +1876,10 @@ fn compute_panel(
                         UiAction::OpenSettings(SettingsSection::Workers),
                     )),
             );
+        let away = ctx.state.is_member_hub_away();
+        worker_inner = worker_inner
+            .children(hub)
+            .children(roster.iter().map(|w| roster_card(ctx, w, away)));
         for worker in &ctx.state.workers {
             let online = is_worker_online(worker);
             let mismatch = online && worker_has_version_mismatch(worker);
@@ -2166,15 +2330,22 @@ fn force_update_confirm(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     let threads = threads_on(view.state, id)
         .len()
         .max(worker.telemetry.active_slots);
+    let execs = worker.telemetry.running_execs as usize;
     let terminals = worker.telemetry.open_terminals as usize;
     let counted = |count: usize, noun: &str| {
         format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
     };
-    let effect = match (threads, terminals) {
-        (0, 0) => "Restarts this worker now".to_string(),
-        (0, terminals) => format!("Closes {}", counted(terminals, "open terminal")),
-        (threads, 0) => format!("Interrupts {}", counted(threads, "running thread")),
-        (threads, terminals) => format!(
+    let effect = match (threads, execs, terminals) {
+        (0, 0, 0) => "Restarts this worker now".to_string(),
+        (0, 0, terminals) => format!("Closes {}", counted(terminals, "open terminal")),
+        (0, execs, 0) => format!("Interrupts {}", counted(execs, "running check")),
+        (0, execs, terminals) => format!(
+            "Interrupts {} and closes {}",
+            counted(execs, "running check"),
+            counted(terminals, "terminal")
+        ),
+        (threads, _, 0) => format!("Interrupts {}", counted(threads, "running thread")),
+        (threads, _, terminals) => format!(
             "Interrupts {} and closes {}",
             counted(threads, "running thread"),
             counted(terminals, "terminal")

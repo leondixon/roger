@@ -356,6 +356,7 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,
@@ -1772,6 +1773,106 @@ async fn routing_feedback_state_specific_reroute_behavior() {
     let after_done = store::get_task(&state.db, &t_done.id).unwrap().unwrap();
     assert_eq!(after_done.work_type.as_deref(), Some("feature_spec"));
     assert_eq!(after_done.model, "opus-medium");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn routing_corrections_resolve_model_through_active_preset_slot() {
+    let (_base, state, tmp) = spawn_test_server().await;
+
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_hard_agent: Some("claude".into()),
+            orchestration_hard_model: Some("opus-medium".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    store::create_routing_feedback(
+        &state.db,
+        store::CreateOrchRoutingFeedbackParams {
+            task_title: "Draft the feature spec".into(),
+            actual_agent_id: "claude".into(),
+            actual_model: "sonnet-medium".into(),
+            actual_slot: Some(RoutingSlot::Medium),
+            actual_work_type: Some("feature_spec".into()),
+            expected_agent_id: Some("claude".into()),
+            expected_model: Some("opus-medium".into()),
+            expected_slot: Some(RoutingSlot::Hard),
+            expected_work_type: Some("feature_spec".into()),
+            reason: "spec needs the hard slot".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let before = super::super::work_types::format_routing_feedback_prompt(&state.db, 15).unwrap();
+    assert!(before.contains("`hard` -> `opus-medium`"));
+
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_hard_agent: Some("agy".into()),
+            orchestration_hard_model: Some("gemini-4-neon-high".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let after = super::super::work_types::format_routing_feedback_prompt(&state.db, 15).unwrap();
+    assert!(after.contains("`hard` -> `gemini-4-neon-high`"), "{after}");
+    assert!(!after.contains("-> `opus-medium`"), "{after}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn pending_index_proposal_follows_slot_model_after_preset_switch() {
+    let (_base, state, tmp) = spawn_test_server().await;
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_hard_agent: Some("claude".into()),
+            orchestration_hard_model: Some("opus-medium".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let fb = store::create_routing_feedback(
+        &state.db,
+        store::CreateOrchRoutingFeedbackParams {
+            task_title: "Draft the feature spec".into(),
+            actual_agent_id: "claude".into(),
+            actual_model: "sonnet-medium".into(),
+            actual_slot: Some(RoutingSlot::Medium),
+            actual_work_type: Some("lookup".into()),
+            expected_slot: Some(RoutingSlot::Hard),
+            expected_work_type: Some("feature_spec".into()),
+            reason: "spec needs the hard slot".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (decision_id, _) =
+        super::super::work_types::maybe_propose_index_update_from_feedback(&state, &fb)
+            .await
+            .expect("proposal created");
+    let created = store::get_decision(&state.db, &decision_id).unwrap().unwrap();
+    assert!(created.summary.contains("`hard` currently runs `opus-medium`"));
+
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_hard_agent: Some("agy".into()),
+            orchestration_hard_model: Some("gemini-4-neon-high".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    super::super::fallback::refresh_routing(&state);
+
+    let refreshed = store::get_decision(&state.db, &decision_id).unwrap().unwrap();
+    assert!(refreshed.summary.contains("`hard` currently runs `gemini-4-neon-high`"));
+    assert!(!refreshed.summary.contains("opus-medium"));
+    assert!(refreshed.summary.contains("work_type_index_proposal:"));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

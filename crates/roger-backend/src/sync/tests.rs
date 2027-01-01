@@ -30,6 +30,8 @@ mod recovery_tests;
 mod ending_tests;
 #[path = "start_tests.rs"]
 mod start_tests;
+#[path = "workers_tests.rs"]
+mod workers_tests;
 
 const HUB_TOKEN: &str = "hub-token-for-tests";
 
@@ -988,6 +990,7 @@ async fn repo_updated_signal_propagates_two_way_with_safe_ff_only() {
             color: "#1884fc".to_string(),
             default_use_worktree: Some(true),
             auto_push_on_merge: Some(true),
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,

@@ -1,3 +1,5 @@
+use super::head::{badge_item};
+use super::card_header::{card_header, CardHeader};
 mod checks;
 mod decide;
 mod run;
@@ -7,10 +9,10 @@ use super::live::status_line;
 use super::progress::progress;
 use super::steps::steps;
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
-use super::head::compact_head;
-use crate::features::cards::{flat_composer, measure_head_text, model_flag, wrap_head_items, HeadItem};
+use crate::features::cards::{flat_composer, measure_head_text};
+use super::head::HeadItem;
 use crate::features::composer::Composer;
-use crate::features::status_chips::{relations_strip, status_chip, status_linked_text, status_marks};
+use crate::features::status_chips::{relations_strip, status_linked_text, status_marks};
 use crate::main_view::RenderCtx;
 use decide::{close_confirm, footer, recovery};
 use roger_core::{
@@ -21,7 +23,7 @@ use roger_core::{
 };
 use roger_kit::rich::reference_hover;
 use roger_kit::{
-    badge, button, button_with_kbd, divider, hstack, label, menu, mode_toggle, paragraph,
+    button, button_with_kbd, divider, hstack, label, menu, paragraph,
     rich::MarkdownView, scroll_area, scroll_scope, split_wrapping_row, wrapping_row, ButtonVariant,
     MenuItem, Tone,
 };
@@ -36,9 +38,6 @@ use roger_state::logic::review::followup::{
     read_only_primary_action, CardBusy, PrimaryAction, ReadOnlyCard, SuggestedActionKind,
 };
 use roger_state::logic::review::outcome::{OutcomeBlock, OutcomeTextRun};
-use roger_state::logic::threads::assignments::{
-    assigned_issue_key, internal_ticket_id, is_auto_fix_task,
-};
 use roger_state::logic::threads::merge_recovery::describe_merge_blocker;
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
 use roger_state::logic::threads::threads_hud::{describe_task_loop_badge, LoopBadgeTone};
@@ -202,7 +201,7 @@ pub fn build_review_card(
     body = body
         .children(thread_controls(ctx, task, |notice| match notice {
             Notice::Ready => task.merge_blocker.is_none(),
-            Notice::Resumed => true,
+            Notice::Resumed | Notice::PassedWithBaseline => true,
             _ => false,
         }))
         .children(progress(ctx, task))
@@ -215,7 +214,7 @@ pub fn build_review_card(
     }
     body = body.child(card.status_line());
 
-    base.child(card.head((active_idx, total)))
+    base.child(card.head(deck, (active_idx, total)))
         .children(relations_strip(ctx, card.task, false))
         .child(divider(ctx.tokens))
         .child(body)
@@ -292,15 +291,9 @@ impl<'a, 'c> Card<'a, 'c> {
         rows
     }
 
-    fn head(&self, (index, total): (usize, usize)) -> Element {
+    fn head(&self, card: &DeckCard, position: (usize, usize)) -> Element {
         let ctx = self.ctx;
         let (tokens, task, facts) = (ctx.tokens, self.task, &self.facts);
-        let meta = |text: String| {
-            Element::text(
-                text,
-                super::head::head_text_style(FontKind::Sans, FontWeight::Regular, tokens.text_muted),
-            )
-        };
         let (kind, color) = if facts.push_failed {
             ("Push failed", tokens.warning)
         } else if facts.read_only {
@@ -309,36 +302,26 @@ impl<'a, 'c> Card<'a, 'c> {
         } else {
             ("Review", tokens.accent_text)
         };
-        let kind_font = FontKind::Sans.tracked(11.0 * 0.02);
-        let mut items = vec![HeadItem::without_sep(
-            hstack(6.0)
-                .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
-                .child(dot(color))
-                .child(
-                    Element::text(
-                        kind,
-                        super::head::head_text_style(FontKind::Sans, FontWeight::SemiBold, color),
-                    )
-                    .with_letter_spacing_em(0.02)
-                    .with_test_id("review-kind"),
-                ),
-            12.0 + measure_head_text(kind, kind_font, 11.0, FontWeight::SemiBold),
-        )];
+        let mut header =
+            CardHeader::new(ctx, card, kind, color, position).with_catch_up(ctx);
         if facts.read_only && !facts.push_failed {
-            items.push(HeadItem::new(
-                meta("Read-only".to_string()).with_style(LayoutStyle::default().shrink(0.0)),
-                measure_head_text(
+            let width = measure_head_text(
+                "Read-only",
+                FontKind::Sans.normal(),
+                11.0,
+                FontWeight::Regular,
+            );
+            header.extras.push(HeadItem::new(
+                Element::text(
                     "Read-only",
-                    FontKind::Sans.normal(),
-                    11.0,
-                    FontWeight::Regular,
-                ),
-            ));
-        }
-        if is_auto_fix_task(task) {
-            items.push(HeadItem::without_sep(
-                badge("Auto-fix", Tone::Accent, tokens),
-                measure_head_text("Auto-fix", FontKind::Sans, 10.5, FontWeight::Medium) + 14.0,
+                    super::head::head_text_style(
+                        FontKind::Sans,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    ),
+                )
+                .with_style(LayoutStyle::default().shrink(0.0)),
+                width,
             ));
         }
         if let Some(loop_badge) = describe_task_loop_badge(task)
@@ -351,268 +334,16 @@ impl<'a, 'c> Card<'a, 'c> {
                 LoopBadgeTone::Danger => Tone::Danger,
                 LoopBadgeTone::Neutral => Tone::Neutral,
             };
-            let width =
-                measure_head_text(&loop_badge.label, FontKind::Sans, 10.5, FontWeight::Medium)
-                    + 14.0;
-            let chip = badge(loop_badge.label, tone, tokens);
-            items.push(HeadItem::without_sep(
-                chip.with_tooltip(loop_badge.detail),
-                width,
-            ));
+            let mut item = badge_item(&loop_badge.label, tone, tokens);
+            item.element = item.element.with_tooltip(loop_badge.detail);
+            header.extras.push(item);
         }
-        let before_ticket = items.len();
-        if let Some(key) = assigned_issue_key(task) {
-            let width = measure_head_text(key, FontKind::Sans.normal(), 11.0, FontWeight::SemiBold);
-            items.push(HeadItem::new(
-                crate::features::status_chips::issue_linked_text(
-                    ctx,
-                    key,
-                    super::head::head_text_style(
-                        FontKind::Sans,
-                        FontWeight::SemiBold,
-                        tokens.text_primary,
-                    ),
-                    false,
-                )
-                .with_style(LayoutStyle::default().shrink(0.0))
-                .with_tooltip(format!("This thread is assigned {key}")),
-                width,
-            ));
-        } else {
-            let prefixes = ctx
-                .state
-                .projects
-                .iter()
-                .map(|p| (p.id.clone(), p.ticket_prefix.clone()))
-                .collect();
-            if let Some(id) = internal_ticket_id(task, &prefixes) {
-                let width =
-                    measure_head_text(&id, FontKind::Mono.normal(), 11.0, FontWeight::Medium);
-                items.push(HeadItem::new(
-                    Element::text(
-                        id,
-                        super::head::head_text_style(
-                            FontKind::Mono,
-                            FontWeight::Medium,
-                            tokens.text_muted,
-                        ),
-                    )
-                    .with_style(LayoutStyle::default().shrink(0.0))
-                    .with_tooltip("Internal ticket"),
-                    width,
-                ));
-            }
-        }
-        let ticket_at = (items.len() > before_ticket).then_some(before_ticket);
-        let auto_fix = is_auto_fix_task(task);
-        for source in &task.source_task_ids {
-            let name = ctx.state.format_source_thread_ref(source);
-            if auto_fix {
-                let chip_data = ctx.state.reference_chip(source, &name);
-                let width = measure_head_text("Fixes", FontKind::Sans.normal(), 11.0, FontWeight::Regular)
-                    + 5.0
-                    + measure_head_text(
-                        &chip_data.name,
-                        FontKind::Sans.normal(),
-                        12.5,
-                        FontWeight::Medium,
-                    )
-                    + chip_data.status.as_deref().map_or(0.0, |status| {
-                        5.0 + measure_head_text(
-                            status,
-                            FontKind::Sans.normal(),
-                            11.5,
-                            FontWeight::Regular,
-                        )
-                    })
-                    + 26.0;
-                let row = hstack(5.0)
-                    .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
-                    .child(meta("Fixes".to_string()).with_style(LayoutStyle::default().shrink(0.0)))
-                    .child(status_chip(ctx, "card-source-chip", source, &name));
-                items.push(HeadItem::new(row, width));
-            } else {
-                let label_str = format!("From {name}");
-                let width =
-                    measure_head_text(&label_str, FontKind::Mono.normal(), 11.0, FontWeight::Medium)
-                        + 14.0;
-                let chip = self.button(
-                    &format!("card-source-chip-{source}"),
-                    label_str,
-                    ButtonVariant::Ghost,
-                    None,
-                    UiAction::OpenThreadCard(source.clone()),
-                );
-                items.push(HeadItem::new(
-                    chip.with_label(format!("From source thread {name}"))
-                        .with_tooltip(format!("Open source thread {name}")),
-                    width,
-                ));
-            }
-        }
-        let branch = task.branch.as_deref().filter(|branch| !branch.is_empty());
-        match branch.filter(|_| !facts.no_diff && !facts.read_only) {
-            Some(branch) => {
-                let width = 15.0
-                    + measure_head_text(branch, FontKind::Mono.normal(), 11.0, FontWeight::Regular);
-                items.push(HeadItem::new(
-                    hstack(4.0)
-                        .with_style(
-                            LayoutStyle::row()
-                                .gap(4.0)
-                                .align(Align::Center)
-                                .min_w(0.0)
-                                .max_w_full()
-                                .shrink(1.0),
-                        )
-                        .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                        .child(
-                            Element::text(
-                                branch,
-                                super::head::head_text_style(
-                                    FontKind::Mono,
-                                    FontWeight::Regular,
-                                    tokens.text_muted,
-                                ),
-                            )
-                            .ellipsis(),
-                        ),
-                    width,
-                ));
-            }
-            None => {
-                if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-                    let width = measure_head_text(
-                        &project,
-                        FontKind::Sans.normal(),
-                        11.0,
-                        FontWeight::Regular,
-                    );
-                    items.push(HeadItem::new(meta(project).ellipsis(), width));
-                }
-            }
-        }
-        if let Some((chip, width)) = super::head::node_chip(ctx, task) {
-            items.push(HeadItem::new(chip, width));
-        }
-        if let Some(model) = model_flag(ctx, task) {
-            let models = ctx.state.features.settings.models.as_ref();
-            let shown = roger_state::logic::threads::routing_feedback::format_task_routing_badge(
-                task, models,
-            );
-            let parts = roger_state::logic::threads::routing_feedback::task_routing_badge_parts(
-                task,
-                ctx.state.settings.as_ref(),
-                models,
-            );
-            let width =
-                measure_head_text(&shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular)
-                    + crate::features::routing_badge::badge_extra_width(&parts)
-                    + 14.0;
-            items.push(HeadItem::new(model, width));
-        }
-
-        let (catch_up_btn, catch_up_w) =
-            crate::features::cards::catch_up_head_button(ctx, &task.id);
-        let mut right = hstack(8.0).child(catch_up_btn);
-        let settled = task.status == OrchTaskStatus::Cancelled
-            || task.merged_at.is_some()
-            || task.acknowledged_at.is_some();
-        if !settled {
-            right = right.child(crate::features::cards::head::with_turbo_click(ctx, mode_toggle(
-                "card-autonomy-toggle",
-                ctx.state.autonomy_tag(&task.id),
-                ctx.state.is_autonomous(&task.id),
-                UiAction::ToggleCardAutonomy(task.id.clone()),
-                ctx.is_hovered("card-autonomy-toggle"),
-                tokens,
-            ), &task.id));
-        }
-        if ctx.is_compact() {
-            let mut lead = items;
-            let mut chips = lead.split_off(1);
-            if let Some(at) = ticket_at {
-                lead.push(chips.remove(at - 1));
-            }
-            let elements = |items: Vec<HeadItem>| items.into_iter().map(|i| i.element).collect();
-            let head = compact_head(
-                ctx,
-                "card-head",
-                &task.id,
-                elements(lead),
-                vec![right],
-                None,
-                elements(chips),
-            );
-            return head.children(super::head::node_menu(ctx, task));
-        }
-        let pos_text = format!("{} / {total}", index + 1);
-        right = right.child(
-            Element::text(
-                pos_text.clone(),
-                TextStyle {
-                    align: TextAlign::Right,
-                    ..super::head::head_text_style(
-                        FontKind::Mono,
-                        FontWeight::Regular,
-                        tokens.text_muted,
-                    )
-                },
-            )
-            .with_style(LayoutStyle::default().shrink(0.0)),
-        );
-
-        let right_w =
-            measure_head_text(&pos_text, FontKind::Mono.normal(), 11.0, FontWeight::Regular)
-                + catch_up_w
-                + 22.0
-                + if settled { 12.0 } else { 110.0 };
-        let left = wrap_head_items(
-            items,
-            super::deck::deck_card_inner_width(ctx, false, false) - right_w,
-            tokens,
-        );
-
-        Element::row(Role::Region)
-            .with_normal_tracking()
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .padding(Edges::xy(PAD_X, 11.0))
-                    .align(Align::Center)
-                    .gap(12.0)
-                    .shrink(0.0),
-            )
-            .child(left)
-            .child(right)
-            .children(super::head::node_menu(ctx, task))
+        card_header(ctx, header)
     }
 
     fn copy(&self, strip_verification: bool) -> Element {
         let tokens = self.ctx.tokens;
-        let title = strip_status_refs(&self.task.title).into_owned();
-        let mut copy = section().child(
-            Element::text(
-                title,
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 17.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.32,
-                    color: tokens.text_strong,
-                    align: TextAlign::Left,
-                    wrap: true,
-                },
-            )
-            .with_letter_spacing_em(-0.018)
-            .with_selectable(Selectable {
-                key: format!("review-outcome:{}:title", self.task.id),
-                brk: BlockBreak::Paragraph,
-                ..Selectable::default()
-            })
-            .with_role(Role::Heading)
-            .with_test_id("review-title"),
-        );
+        let mut copy = section();
         let reports = self
             .ctx
             .state

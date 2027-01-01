@@ -1,4 +1,7 @@
-use super::shell::{body, footer, head_with_controls, prose, row, CardButton};
+use super::head::{badge_item};
+use super::card_header::{card_header, CardHeader};
+use super::shell::{body, footer, prose, row, CardButton};
+use super::thread::follow_up_dock;
 use crate::features::widgets::{banner, loading};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -101,11 +104,6 @@ pub fn build_terminal_card(
 
     let machine = machine_label(term_card);
     let (status_label, status_tone) = status_badge(&term_card.state);
-    let details = vec![
-        badge(machine, Tone::Neutral, tokens),
-        badge(status_label, status_tone, tokens),
-    ];
-
     let mut content = body(ctx, &format!("terminal-card-body-{}", term_card.id));
 
     if let Some(strip) = view.summary_strip() {
@@ -119,19 +117,28 @@ pub fn build_terminal_card(
 
     let left = view.footer_left();
     let right = view.footer_right();
+    let task = term_card
+        .source_task_id
+        .as_deref()
+        .and_then(|id| ctx.state.task_by_id(id));
 
-    base.child(head_with_controls(
-        ctx,
-        "Terminal",
-        tokens.accent_text,
-        details,
-        None,
-        (index, total),
-    ))
-    .child(divider(tokens))
-    .child(content)
-    .child(divider(tokens))
-    .child(footer(left, right))
+    let mut card = base
+        .child({
+            let mut header =
+                CardHeader::new(ctx, deck, "Terminal", tokens.accent_text, (index, total));
+            header.extras.extend([
+                badge_item(machine, Tone::Neutral, tokens),
+                badge_item(status_label, status_tone, tokens),
+            ]);
+            card_header(ctx, header)
+        })
+        .child(divider(tokens))
+        .child(content)
+        .child(divider(tokens));
+    if let Some(task) = task {
+        card = card.child(follow_up_dock(ctx, task));
+    }
+    card.child(footer(left, right))
 }
 
 fn status_badge(state: &TerminalCardStatus) -> (&'static str, Tone) {

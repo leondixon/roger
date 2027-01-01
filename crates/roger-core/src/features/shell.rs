@@ -107,6 +107,7 @@ pub enum ApiKeyAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ShellAction {
     SetCompactTab(CompactTab),
+    RestartBackend,
     OpenNewThread,
     CloseNewThread,
     ToggleNewThreadOptions,
@@ -172,6 +173,7 @@ pub enum ProjectFormAction {
     SetColor(String),
     ToggleWorktree,
     ToggleAutoPush,
+    ToggleAutoMergeBase,
     AddCommand,
     RemoveCommand(u32),
     PromoteCommand(u32),

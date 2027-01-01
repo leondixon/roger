@@ -26,10 +26,10 @@ impl AppState {
             self.sync_worker_alert();
         }
         if loaded(HubCommand::Info {}.into()) {
-            self.this_machine = bundle.this_machine;
+            self.apply_hub_info(bundle.this_machine, false);
         }
         if loaded(HubCommand::Workers {}.into()) {
-            self.features.settings.hub.workers = bundle.hub_workers.workers;
+            self.apply_hub_workers(bundle.hub_workers);
         }
         if loaded(SettingsCommand::ListAgents {}.into()) {
             self.receive_agents(bundle.agents);
@@ -61,7 +61,8 @@ impl AppState {
                 self.receive_history(&chat_id, bundle.chat_messages);
             }
         }
-        if loaded(ChatCommand::ActiveStreams {}.into()) {
+        // why: a connected socket reports live replies itself, and this copy can be older.
+        if !self.connection.is_connected() && loaded(ChatCommand::ActiveStreams {}.into()) {
             self.sync_active_streams(bundle.active_streams);
         }
         self.restore_reply_cards();
@@ -76,7 +77,7 @@ impl AppState {
     }
 
     pub fn resync_after_reconnect(&mut self, bundle: StateSnapshotBundle) {
-        self.apply_bootstrap(bundle);
+        self.apply_resync(bundle);
         self.enqueue(SettingsCommand::ProviderLimits {});
         self.enqueue(TaskCommand::RepoActivity {});
         if self.linear_loaded() || !self.linear_issues.is_empty() {
@@ -368,6 +369,7 @@ impl AppState {
         }
 
         self.live_activity.clear();
+        self.live_activity_at.clear();
         let inspector = &mut self.features.inspector;
         inspector.tool_calls.clear();
         inspector.modified_files.clear();
@@ -378,6 +380,10 @@ impl AppState {
             inspector
                 .tool_calls
                 .insert(task_id.clone(), telemetry.tool_calls);
+            if let Some(quiet_ms) = telemetry.quiet_ms.filter(|_| self.now_ms > 0) {
+                self.live_activity_at
+                    .insert(task_id.clone(), self.now_ms - quiet_ms);
+            }
             if let Some(text) = telemetry.activity.filter(|text| !text.trim().is_empty()) {
                 self.live_activity.insert(task_id, text);
             }

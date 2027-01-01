@@ -24,9 +24,12 @@ fn replace_if_set(target: &mut String, value: String) {
 
 impl AppState {
     pub fn apply_server_event(&mut self, event: ServerEvent) {
+        self.record_for_loads(&event);
         let fast_progress = matches!(
             &event,
-            ServerEvent::OrchestratorEvent(OrchEvent::TaskProgress { .. })
+            ServerEvent::OrchestratorEvent(
+                OrchEvent::TaskProgress { .. } | OrchEvent::TaskBaseSynced { .. }
+            )
         );
         match event {
             ServerEvent::OrchestratorEvent(event) => self.apply_orch_event(event),
@@ -93,7 +96,8 @@ impl AppState {
             }
             ServerEvent::DevicesUpdated(devices) => self.devices = devices,
             ServerEvent::HubTransferUpdated(status) => self.apply_transfer_status(status),
-            ServerEvent::HubWorkersUpdated(roster) => self.features.settings.hub.workers = roster.workers,
+            ServerEvent::HubInfoUpdated(info) => self.apply_hub_info(info, true),
+            ServerEvent::HubWorkersUpdated(roster) => self.apply_hub_workers(roster),
             ServerEvent::HubUpdateChanged(status) => self.features.settings.hub.update = Some(status),
             ServerEvent::RepoIndexUpdated(index) => self.receive_repo_index(index),
             ServerEvent::SlackThreadUpdated(thread) => self.receive_slack_thread(thread),
@@ -141,7 +145,9 @@ impl AppState {
                             action: Box::new(UiAction::OpenThreadCard(task.id.clone())),
                         }),
                     );
-                } else if task.parent_task_id.is_none() {
+                } else if task.parent_task_id.is_none()
+                    && !self.features.shell.loads.is_replaying()
+                {
                     let verb = if is_thread_blocked(&task) {
                         "On hold"
                     } else {
@@ -234,17 +240,11 @@ impl AppState {
                 } else {
                     activity
                 };
+                if self.now_ms > 0 {
+                    self.live_activity_at.insert(task_id.clone(), self.now_ms);
+                }
                 if !text.is_empty() {
-                    if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
-                        task.current_activity = Some(text.clone());
-                    } else if let Some(task) = self.history_tasks.iter_mut().find(|t| t.id == task_id)
-                    {
-                        task.current_activity = Some(text.clone());
-                    } else if let Some(task) = self.failed_tasks.iter_mut().find(|t| t.id == task_id)
-                    {
-                        task.current_activity = Some(text.clone());
-                    }
-                    self.live_activity.insert(task_id, text);
+                    self.set_live_activity(task_id, text);
                 }
                 self.bump_rev();
                 return;
@@ -256,6 +256,7 @@ impl AppState {
                 assistant_message,
             } => {
                 self.live_activity.remove(&task_id);
+                self.live_activity_at.remove(&task_id);
                 if !assistant_message.is_empty() {
                     let previews = &mut self.features.inspector.previews;
                     previews.insert(task_id.clone(), assistant_message);
@@ -601,6 +602,27 @@ impl AppState {
             OrchEvent::TaskSteps { task_id, steps } => {
                 self.edit_task(&task_id, |task| task.steps = steps);
             }
+            OrchEvent::TaskBaseSynced {
+                task_id,
+                base_branch,
+                status,
+                ..
+            } => {
+                let text = match status {
+                    BaseSyncStatus::FastForwarded | BaseSyncStatus::Merged => {
+                        format!("Synced latest {base_branch}")
+                    }
+                    BaseSyncStatus::ConflictPrompted => {
+                        format!("Resolving conflicts with {base_branch}")
+                    }
+                    BaseSyncStatus::DirtyDeferred => {
+                        format!("Waiting to merge {base_branch}")
+                    }
+                };
+                self.set_live_activity(task_id, text);
+                self.bump_rev();
+                return;
+            }
             OrchEvent::Unknown => {
                 tracing::warn!("ignoring an unknown orchestrator event from the backend");
             }
@@ -748,7 +770,25 @@ impl AppState {
         });
     }
 
+    fn set_live_activity(&mut self, task_id: String, text: String) {
+        if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
+            task.current_activity = Some(text.clone());
+        } else if let Some(task) = self.history_tasks.iter_mut().find(|t| t.id == task_id) {
+            task.current_activity = Some(text.clone());
+        } else if let Some(task) = self.failed_tasks.iter_mut().find(|t| t.id == task_id) {
+            task.current_activity = Some(text.clone());
+        }
+        self.live_activity.insert(task_id, text);
+    }
+
     fn show_activity_of(&mut self, task: &OrchTask) {
+        if !task.status.is_live() {
+            self.live_activity_at.remove(&task.id);
+        } else if self.now_ms > 0 {
+            self.live_activity_at
+                .entry(task.id.clone())
+                .or_insert(self.now_ms);
+        }
         match task.current_activity.as_deref() {
             Some("") => {
                 self.live_activity.remove(&task.id);

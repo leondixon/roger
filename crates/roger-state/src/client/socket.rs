@@ -21,9 +21,21 @@ pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 pub enum LinkEvent {
     Status(ConnectionStatus),
     Server(ServerEvent),
+    /// why: a snapshot is being fetched, so events from here on may be newer than it.
+    SyncStarted,
     /// why: a dropped connection may have missed events.
     Resynced(Box<StateSnapshotBundle>),
     ResyncFailed(String),
+}
+
+impl LinkEvent {
+    /// why: a snapshot fetched before the socket is open can miss what happens in between.
+    pub fn ends_connecting(&self) -> bool {
+        matches!(
+            self,
+            Self::Status(ConnectionStatus::Connected | ConnectionStatus::Offline(_))
+        )
+    }
 }
 
 pub fn reconnect_backoff_ms(attempt: u32) -> u64 {

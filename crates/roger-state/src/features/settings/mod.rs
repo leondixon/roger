@@ -10,8 +10,15 @@ pub use forms::{
 };
 pub use hub::{
     format_last_seen, hub_check_delay_secs, HubBusy, HubEvent, HubState, HubStatus, HubStatusTone,
-    ACTION_CONNECT as HUB_ACTION_CONNECT, ACTION_DISCONNECT as HUB_ACTION_DISCONNECT,
-    ACTION_TEST as HUB_ACTION_TEST, HUB_CHECK_INTERVAL_SECS, HUB_CHECK_MAX_BACKOFF_SECS,
+    ACTION_AWAY_DISMISS as HUB_ACTION_AWAY_DISMISS,
+    ACTION_AWAY_START_LOCAL as HUB_ACTION_AWAY_START_LOCAL, ACTION_CONNECT as HUB_ACTION_CONNECT,
+    ACTION_CONNECT_OPEN as HUB_ACTION_CONNECT_OPEN, ACTION_DISCONNECT as HUB_ACTION_DISCONNECT,
+    ACTION_MEMBER_PAIR_TOGGLE as HUB_ACTION_MEMBER_PAIR_TOGGLE,
+    ACTION_SETUP_CLOSE as HUB_ACTION_SETUP_CLOSE, ACTION_SETUP_OPEN as HUB_ACTION_SETUP_OPEN,
+    ACTION_SETUP_SUBMIT as HUB_ACTION_SETUP_SUBMIT,
+    ACTION_SETUP_TOGGLE_PROJECT_WORK as HUB_ACTION_SETUP_TOGGLE_PROJECT_WORK,
+    ACTION_STOP_SETUP as HUB_ACTION_STOP_SETUP, ACTION_TEST as HUB_ACTION_TEST,
+    HUB_CHECK_INTERVAL_SECS, HUB_CHECK_MAX_BACKOFF_SECS,
 };
 pub(crate) use models::picked;
 pub use models::{fallback_key, ProviderModel};
@@ -45,7 +52,7 @@ use roger_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const USAGE_POLL_MS: i64 = 5 * 60_000;
 const AGENT_UPDATES_POLL_MS: i64 = 30 * 60_000;
@@ -111,6 +118,7 @@ pub struct SettingsDraft {
     pub naming_preset: bool,
     pub selected_preset: Option<String>,
     pub pair_without_sync: bool,
+    pub expanded_workers: BTreeSet<String>,
     pub pair_error: Option<FormError>,
     pub github_token_error: Option<String>,
     pub revealed: Vec<String>,
@@ -237,6 +245,12 @@ impl AppState {
             }
             SettingsAction::SetPairAutoSync(sync) => {
                 self.features.settings.draft.pair_without_sync = !sync;
+            }
+            SettingsAction::ToggleWorkerExpanded(id) => {
+                let expanded = &mut self.features.settings.draft.expanded_workers;
+                if !expanded.remove(&id) {
+                    expanded.insert(id);
+                }
             }
             SettingsAction::PairWorker if self.hub_transfer_locked() => {}
             SettingsAction::PairWorker => return self.pair_worker(),
@@ -396,6 +410,7 @@ impl AppState {
             }
             SettingsSection::Workers => {
                 self.enqueue(WorkerCommand::List {});
+                self.enqueue(roger_protocol::HubCommand::Workers {});
                 self.enqueue(WorkerCommand::ListGithubTokens {});
                 self.load_hub_devices();
                 self.load_hub_update();

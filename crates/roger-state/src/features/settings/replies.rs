@@ -361,6 +361,12 @@ impl AppState {
             ApiCommand::Worker(
                 WorkerCommand::UpsertGithubToken { .. } | WorkerCommand::DeleteGithubToken { .. },
             ) => draft.github_token_error = Some(message),
+            ApiCommand::Hub(roger_protocol::HubCommand::Setup { .. }) => {
+                self.features.settings.hub.setup_error = Some(message);
+            }
+            ApiCommand::Hub(roger_protocol::HubCommand::StopSetup {}) => {
+                self.features.settings.hub.stop_error = Some(message);
+            }
             _ => return false,
         }
         self.settings_open

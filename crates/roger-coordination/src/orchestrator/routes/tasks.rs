@@ -1,9 +1,10 @@
 use super::err_resp;
 use super::super::blockers;
+use super::super::home;
 use super::super::machine_runs;
 use super::super::bus::has_remaining_pending_gates;
 use super::super::decisions::auto_resolve_pending_decisions_for_task;
-use super::super::nodes::refuse_hub_pick;
+use super::super::nodes::{refuse_hub_pick, HUB_NO_PROJECT_WORK, HUB_WAITS_FOR_WORKER};
 use super::super::runner::{
     continue_task_turn, drain_queued_messages, refuse_if_excluded,
     EXCLUDED_NODE_MARKER, OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING,
@@ -11,7 +12,7 @@ use super::super::runner::{
 use super::super::store::{self, UpdateOrchTaskParams};
 use super::super::subthreads;
 use super::super::task_lifecycle::{
-    spawn_followup_task, SpawnFollowupTaskBody, DEFAULT_RESUME_PROMPT,
+    spawn_followup_task, SpawnFollowupTaskBody, DEFAULT_RESUME_PROMPT, MERGING_REFUSAL,
 };
 use super::super::thread_catch_up::{self, CatchUpError, ThreadCatchUpRequest};
 use super::super::types::{
@@ -107,12 +108,25 @@ pub(super) struct StopTaskLoopBody {
 
 
 /// The UI reports every 500 as a fault to fix, so refusals the user has to act on must not be one.
-fn turn_start_error_status(error: &str) -> StatusCode {
+pub(super) fn turn_start_error_status(error: &str) -> StatusCode {
     if error.contains("already running")
         || error.starts_with(PROJECT_FOLDER_MISSING)
         || error.starts_with(OUTSIDE_WORKTREE_REFUSAL)
         || error.contains(EXCLUDED_NODE_MARKER)
+        || error == HUB_NO_PROJECT_WORK
+        || error == HUB_WAITS_FOR_WORKER
+        || error == machine_runs::TURN_REFUSAL
+        || home::is_refusal(error)
     {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
+
+fn end_thread_error_status(error: &str) -> StatusCode {
+    if error == MERGING_REFUSAL {
         StatusCode::CONFLICT
     } else {
         StatusCode::INTERNAL_SERVER_ERROR
@@ -169,7 +183,7 @@ pub(super) async fn api_delete_task(State(state): State<AppState>, Path(id): Pat
     match subthreads::delete_with_subthreads(&state, &id).await {
         Ok(Some(deleted)) => Json(deleted).into_response(),
         Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_resp(end_thread_error_status(&e), e),
     }
 }
 
@@ -178,7 +192,7 @@ pub(super) async fn api_cancel_task(State(state): State<AppState>, Path(id): Pat
     match subthreads::cancel_with_subthreads(&state, &id).await {
         Ok(Some(task)) => Json(task).into_response(),
         Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_resp(end_thread_error_status(&e), e),
     }
 }
 

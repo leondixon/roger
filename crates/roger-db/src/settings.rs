@@ -120,6 +120,35 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_hub_setup(
+        &self,
+    ) -> Result<Option<roger_backend_models::worker_types::HubSetupRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let Some(raw) = Self::setting_value(&conn, "hub_setup")? else {
+            return Ok(None);
+        };
+        serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|e| format!("parse hub_setup: {e}"))
+    }
+
+    pub fn save_hub_setup(
+        &self,
+        setup: Option<&roger_backend_models::worker_types::HubSetupRecord>,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        match setup {
+            Some(record) => {
+                let json = serde_json::to_string(record).map_err(|e| e.to_string())?;
+                Self::save_setting_value(&conn, "hub_setup", &json)
+            }
+            None => conn
+                .execute("DELETE FROM settings WHERE key = 'hub_setup'", [])
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+        }
+    }
+
     pub fn patch_settings(&self, req: PatchSettingsReq) -> Result<AppSettings, String> {
         let mut s = self.get_settings()?;
         if let Some(v) = req.user_name {

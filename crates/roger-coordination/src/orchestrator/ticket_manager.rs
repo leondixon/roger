@@ -6,19 +6,53 @@ use super::runner::{
     spawn_restart_resume_turn, spawn_task_turn, spawn_task_turn_with_attachments,
 };
 use super::spawn::is_hub_node;
-use super::store::{self, CreateOrchTaskParams, QueuedStart, UpdateOrchTaskParams};
+use super::store::{self, CreateOrchTaskParams, HeldTurn, QueuedStart, UpdateOrchTaskParams};
 use super::ticket_graph::{
     build_ticket_waves, TicketReadiness, TicketWaveCandidate, TicketWaveResponse,
 };
-use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
+use super::types::{ConflictResolution, MergeCheck, OrchEvent, OrchTask, OrchTaskStatus};
 use super::update_hold::{UpdateHold, HUB_UPDATE_WAIT_REASON};
 use crate::models::{AppSettings, Project};
 use crate::state::AppState;
 use crate::integrations::external::{ExternalIntegrations, LinearIssueScope, LinearUpdateReq};
 use crate::models::Attachment;
 use crate::runtime::compute_monitor::{evaluate_thread_cap, AutoPauseTrigger};
+use crate::workspace::git_diff::MergeStrategy;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex as StdMutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const COMPUTE_RESUME_GRACE: Duration = Duration::from_secs(90);
+
+fn recently_compute_resumed() -> &'static StdMutex<HashMap<String, Instant>> {
+    static MAP: OnceLock<StdMutex<HashMap<String, Instant>>> = OnceLock::new();
+    MAP.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn record_compute_resume(task_id: &str) {
+    let now = Instant::now();
+    let mut map = recently_compute_resumed()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, resumed_at| now.saturating_duration_since(*resumed_at) < COMPUTE_RESUME_GRACE);
+    map.insert(task_id.to_string(), now);
+}
+
+fn clear_compute_resume(task_id: &str) {
+    let mut map = recently_compute_resumed()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.remove(task_id);
+}
+
+fn is_within_compute_resume_grace(task_id: &str, now: Instant) -> bool {
+    let mut map = recently_compute_resumed()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, resumed_at| now.saturating_duration_since(*resumed_at) < COMPUTE_RESUME_GRACE);
+    map.contains_key(task_id)
+}
 
 pub use roger_protocol::{
     TicketBatchSkippedItem, TicketBatchSpawnItem, TicketBatchSpawnRequest,
@@ -427,9 +461,11 @@ pub(super) async fn place_follow_up(
     let held = store::held_prompt(&state.db, &task.id)?.filter(|p| !p.trim().is_empty());
     let content = content.trim();
     let resumes = content == super::routes::DEFAULT_RESUME_PROMPT;
+    let has_messages = resumes && !store::list_task_messages(&state.db, &task.id)?.is_empty();
     let prompt = match held {
         Some(held) if content.is_empty() || resumes => held,
         Some(held) => format!("{held}\n\n{content}"),
+        None if resumes && has_messages => content.to_string(),
         None if resumes => task.goal.clone(),
         None if content.is_empty() && !attachments.is_empty() => "See attached files.".to_string(),
         None => content.to_string(),
@@ -445,7 +481,109 @@ pub(super) async fn place_follow_up(
     start.attachments.extend(attachments);
     store::hold_prompt(&state.db, &task.id, &prompt)?;
     store::set_queued_start(&state.db, &task.id, &start)?;
+    if task.error.is_some() {
+        let _ = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                error: Some(None),
+                ..Default::default()
+            },
+        );
+    }
     start_held_or_wait(state, task, &start).await?;
+    store::get_task(&state.db, &task.id)?.ok_or_else(|| format!("Task '{}' not found", task.id))
+}
+
+pub(super) async fn place_resolution(
+    state: &AppState,
+    task: &OrchTask,
+    prompt: &str,
+    resolution: ConflictResolution,
+) -> Result<OrchTask, String> {
+    if let Some(refusal) = super::blockers::refusal(task) {
+        return Err(refusal);
+    }
+    super::home::must_run_here(&state.db, &task.id)?;
+    let _starts = state.orchestrator.lock_starts().await;
+    if state.orchestrator.is_task_busy(&task.id).await {
+        return Err(format!("Task '{}' is already running", task.id));
+    }
+    if state.orchestrator.is_merge_active(&task.id).await {
+        return Err(format!(
+            "Task '{}' is already running a merge — try again when it finishes",
+            task.id
+        ));
+    }
+    let mut start = store::queued_start(&state.db, &task.id)?.unwrap_or_default();
+    start.held = Some(HeldTurn {
+        keeps_resolution: true,
+        pinned: start.held.is_some_and(|h| h.pinned),
+    });
+    store::hold_prompt(&state.db, &task.id, prompt)?;
+    store::set_queued_start(&state.db, &task.id, &start)?;
+    state.orchestrator.clear_queued_merge_state(&task.id).await;
+    let task = store::update_task(
+        &state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            error: Some(None),
+            merge_queued: Some(false),
+            merge_queued_strategy: Some(None),
+            acknowledged_at: Some(None),
+            merge_blocker: Some(None),
+            conflict_resolution: Some(Some(resolution)),
+            ..Default::default()
+        },
+    )?
+    .ok_or_else(|| format!("Task '{}' not found", task.id))?;
+    start_held_or_wait(state, &task, &start).await?;
+    store::get_task(&state.db, &task.id)?.ok_or_else(|| format!("Task '{}' not found", task.id))
+}
+
+pub(super) async fn place_merge_fix(
+    state: &AppState,
+    task: &OrchTask,
+    prompt: &str,
+    check: MergeCheck,
+) -> Result<OrchTask, String> {
+    if let Some(refusal) = super::blockers::refusal(task) {
+        return Err(refusal);
+    }
+    super::home::must_run_here(&state.db, &task.id)?;
+    let _starts = state.orchestrator.lock_starts().await;
+    if state.orchestrator.is_task_busy(&task.id).await {
+        return Err(format!("Task '{}' is already running", task.id));
+    }
+    if state.orchestrator.is_merge_active(&task.id).await {
+        return Err(format!(
+            "Task '{}' is already running a merge — try again when it finishes",
+            task.id
+        ));
+    }
+    let mut start = store::queued_start(&state.db, &task.id)?.unwrap_or_default();
+    start.held = Some(HeldTurn {
+        keeps_resolution: false,
+        pinned: start.held.is_some_and(|h| h.pinned),
+    });
+    store::hold_prompt(&state.db, &task.id, prompt)?;
+    store::set_queued_start(&state.db, &task.id, &start)?;
+    let task = store::update_task(
+        &state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            error: Some(None),
+            merge_queued: Some(true),
+            merge_queued_strategy: Some(Some(MergeStrategy::Default.as_str().to_string())),
+            merge_check: Some(Some(check)),
+            ..Default::default()
+        },
+    )?
+    .ok_or_else(|| format!("Task '{}' not found", task.id))?;
+    state
+        .orchestrator
+        .publish_event(state, OrchEvent::TaskUpdated { task: task.clone() });
+    start_held_or_wait(state, &task, &start).await?;
     store::get_task(&state.db, &task.id)?.ok_or_else(|| format!("Task '{}' not found", task.id))
 }
 
@@ -713,10 +851,30 @@ fn queued_placement(
     local_err: Option<&str>,
 ) -> NodePlacement {
     let placed_here = task.node_id.as_deref().is_none_or(|n| n.trim().is_empty());
-    if was_held && placed_here && !hub_keeps_off(state, task) {
+    let blocked_here = state.db.get_settings().is_ok_and(|s| s.local_no_project_work)
+        && (state.server.is_hub()
+            || task.project_id.as_deref().is_some_and(|p| !p.trim().is_empty()))
+        && !super::machine_runs::is_fixed_to_machine(&state.db, &task.id).unwrap_or(false);
+    if was_held && placed_here && !hub_keeps_off(state, task) && !blocked_here {
         return NodePlacement::Local;
     }
     WorkerNodeManager::select_node_for_task(state, task, project, local_err)
+}
+
+async fn collect_paused_remote_nodes(state: &AppState, queued: &[OrchTask]) -> HashSet<String> {
+    let mut paused_remote_nodes: HashSet<String> = HashSet::new();
+    for t in queued {
+        if t.compute_paused_at.is_some()
+            && !t.is_blocked()
+            && !state.orchestrator.is_task_busy(&t.id).await
+            && !state.orchestrator.is_merge_active(&t.id).await
+        {
+            if let Some(nid) = t.node_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                paused_remote_nodes.insert(nid.to_string());
+            }
+        }
+    }
+    paused_remote_nodes
 }
 
 async fn next_cap_queued(
@@ -729,18 +887,7 @@ async fn next_cap_queued(
     let settings = state.db.get_settings().unwrap_or_default();
     let local_err = local_start_refusal(state, &settings);
     let all_queued = store::list_compute_queued_tasks(&state.db)?;
-    let mut paused_remote_nodes: HashSet<String> = HashSet::new();
-    for t in &all_queued {
-        if t.compute_paused_at.is_some()
-            && !t.is_blocked()
-            && !state.orchestrator.is_task_busy(&t.id).await
-            && !state.orchestrator.is_merge_active(&t.id).await
-        {
-            if let Some(nid) = t.node_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                paused_remote_nodes.insert(nid.to_string());
-            }
-        }
-    }
+    let paused_remote_nodes = collect_paused_remote_nodes(state, &all_queued).await;
     for task in all_queued {
         if except == Some(task.id.as_str())
             || !can_leave_queue_avoiding_paused_nodes(
@@ -791,6 +938,7 @@ async fn can_leave_queue_avoiding_paused_nodes(
         && !super::model_changes::waits_for_provider(state, task).await
 }
 
+#[cfg(test)]
 async fn can_leave_queue(state: &AppState, task: &OrchTask, local_err: Option<&str>) -> bool {
     let empty = HashSet::new();
     can_leave_queue_avoiding_paused_nodes(state, task, local_err, &empty).await
@@ -849,12 +997,7 @@ pub async fn admit_or_queue_task(
 
     if let Some(reason) = wait_reason {
         store::hold_prompt(&state.db, task_id, &prompt)?;
-        store::set_queue_reason(&state.db, task_id, Some(&reason))?;
-        if let Some(task) = store::get_task(&state.db, task_id)? {
-            state
-                .orchestrator
-                .publish_event(state, OrchEvent::TaskUpdated { task });
-        }
+        wait_in_line(state, task_id, &reason)?;
         if let Some(node_id) = wait_offline_node {
             maybe_spawn_offline_fallback(state, task_id, &node_id);
         }
@@ -961,6 +1104,9 @@ pub(crate) async fn pause_running_task_for_compute_trigger(
     if active_tasks == 0 || (active_tasks == 1 && !trigger.is_ram_safety_cap) {
         return false;
     }
+    let now = Instant::now();
+    let mut preferred = Vec::new();
+    let mut fallback = Vec::new();
     for (task_id, _) in state.orchestrator.active_compute_pause_candidates().await {
         let Ok(Some(task)) = store::get_task(&state.db, &task_id) else {
             continue;
@@ -972,11 +1118,19 @@ pub(crate) async fn pause_running_task_for_compute_trigger(
         {
             continue;
         }
+        if is_within_compute_resume_grace(&task.id, now) {
+            fallback.push(task.id);
+        } else {
+            preferred.push(task.id);
+        }
+    }
+    for task_id in preferred.into_iter().chain(fallback) {
         if state
             .orchestrator
-            .pause_active_task_for_compute(&task.id, trigger.reason.clone())
+            .pause_active_task_for_compute(&task_id, trigger.reason.clone())
             .await
         {
+            clear_compute_resume(&task_id);
             state.compute.record_auto_pause();
             state.compute.notify_change();
             return true;
@@ -1030,6 +1184,9 @@ pub async fn refresh_compute_paused_reasons(state: &AppState, reason: &str) {
 }
 
 pub async fn release_next_compute_queued(state: &AppState) -> bool {
+    if state.orchestrator.in_startup_recovery() {
+        return false;
+    }
     let _starts = state.orchestrator.lock_starts().await;
     let settings = state.db.get_settings().unwrap_or_default();
     let mut queued = match store::list_compute_queued_tasks(&state.db) {
@@ -1053,12 +1210,21 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
         return false;
     }
     let local_err = local_admission_refusal(state, &settings, false);
+    let paused_remote_nodes = collect_paused_remote_nodes(state, &queued).await;
     let mut compute_queued = Vec::new();
     let mut next_task = None;
     for task in queued {
         let waits_for_cap_only = !matches!(store::queued_start(&state.db, &task.id), Ok(None));
         if !waits_for_cap_only {
-            if next_task.is_none() && can_leave_queue(state, &task, local_err.as_deref()).await {
+            if next_task.is_none()
+                && can_leave_queue_avoiding_paused_nodes(
+                    state,
+                    &task,
+                    local_err.as_deref(),
+                    &paused_remote_nodes,
+                )
+                .await
+            {
                 next_task = Some(task.clone());
             }
             compute_queued.push(task);
@@ -1181,15 +1347,16 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
             "[ticket_manager] failed to start compute-queued task {}: {err}",
             task.id
         );
-        let _ = store::set_queue_reason(&state.db, &task.id, Some(&err));
-        if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
-            state
-                .orchestrator
-                .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+        if !err.contains("already running") {
+            give_up_on_held(state, &task, false, err);
+            state.compute.notify_change();
         }
         return false;
     }
 
+    if task.compute_paused_at.is_some() {
+        record_compute_resume(&task.id);
+    }
     state.compute.notify_change();
     true
 }
@@ -1317,8 +1484,15 @@ pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<
         Some(node_id) => NodePlacement::Remote(node_id.to_string()),
         None => WorkerNodeManager::select_node_for_task(state, &task, project.as_ref(), None),
     };
+    let has_project = task
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let local_blocked = has_project
+        && state.db.get_settings().is_ok_and(|s| s.local_no_project_work);
     // why: Start now skips waiting for capacity, but must not turn a hub wait into a run here.
-    if state.server.is_hub() {
+    if state.server.is_hub() || local_blocked {
         match &placement {
             NodePlacement::WaitForNode { reason, .. } => {
                 return wait_in_line(state, &task.id, reason);
@@ -1955,14 +2129,89 @@ mod tests {
             })
             .unwrap();
         assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
-        wait_for_queued(&f, &second).await;
-
-        force_start_queued_task(&f.state, &second).await.unwrap();
-        assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
-
-        assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
         wait_for_queued(&f, &first).await;
         assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
+
+        force_start_queued_task(&f.state, &first).await.unwrap();
+        assert_eq!(f.get(&first).status, OrchTaskStatus::Running);
+
+        assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
+        wait_for_queued(&f, &second).await;
+        assert_eq!(f.get(&first).status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_compute_queued_thread_that_cannot_start_does_not_block_those_behind_it() {
+        let f = Fixture::new(4);
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        let repo = f.dir.join("moved-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let project = f
+            .state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Moved".into(),
+                path: Some(repo.to_string_lossy().to_string()),
+                color: "#1884fc".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+        let in_lost_repo = |parent_task_id: Option<String>| {
+            store::create_task(
+                &f.state.db,
+                CreateOrchTaskParams {
+                    title: "Lost repo".into(),
+                    goal: "Work".into(),
+                    project_id: Some(project.id.clone()),
+                    parent_task_id,
+                    agent_id: "mock".into(),
+                    model: "mock-default".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .id
+        };
+        let parent = f.thread();
+        let top = in_lost_repo(None);
+        let sub = in_lost_repo(Some(parent));
+        let healthy = f.thread();
+        for id in [&top, &sub, &healthy] {
+            assert!(admit_or_queue_task(&f.state, id, f.held_open(id), false)
+                .await
+                .unwrap());
+        }
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(false),
+                compute_caps_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+
+        for _ in 0..3 {
+            release_next_compute_queued(&f.state).await;
+        }
+
+        let stopped = f.get(&top);
+        assert_eq!(stopped.status, OrchTaskStatus::Paused, "{stopped:?}");
+        let activity = stopped.current_activity.unwrap();
+        assert!(activity.starts_with("Could not start:"), "{activity}");
+        assert!(activity.contains("moved-repo"), "{activity}");
+        assert_eq!(store::held_prompt(&f.state.db, &top).unwrap(), Some(f.held_open(&top)));
+        let failed = f.get(&sub);
+        assert_eq!(failed.status, OrchTaskStatus::Failed, "{failed:?}");
+        assert!(failed.error.is_some_and(|e| e.contains("moved-repo")));
+        assert_eq!(f.get(&healthy).status, OrchTaskStatus::Running);
         f.stop_all().await;
     }
 
@@ -2053,6 +2302,7 @@ mod tests {
                 color: "#1884fc".into(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                auto_merge_base: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
@@ -2153,6 +2403,43 @@ mod tests {
         assert_eq!(f.get(&local_only_cap).status, OrchTaskStatus::Queued);
         assert_eq!(f.get(&auto_cap).node_id.as_deref(), Some(node.id.as_str()));
 
+        worker_handle.abort();
+        f.state.db.delete_worker_node(&node.id).unwrap();
+        let worker_dir2 = f.dir.join("worker2");
+        std::fs::create_dir_all(&worker_dir2).unwrap();
+        let wdb2 = crate::db::Database::open(&worker_dir2).unwrap();
+        let mut wsettings2 = wdb2.get_settings().unwrap();
+        wsettings2.compute_caps_enabled = false;
+        wdb2.save_settings(&wsettings2).unwrap();
+        let token2 = "rgw_queue_skip_test_token_9876543210".to_string();
+        let (addr2, worker_handle2) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir2, token2.clone(), true)
+                .await
+                .unwrap();
+        let node2 = f
+            .state
+            .workers
+            .pair_node(
+                &f.state,
+                crate::worker::protocol::WorkerPairReq {
+                    name: "Mini-2".into(),
+                    tailscale_url: format!("http://{addr2}"),
+                    pairing_token: token2,
+                    auto_sync_configs: false,
+                    routing_priority: None,
+                    max_slots_override: Some(2),
+                    projects_root: None,
+                    no_project_work: None,
+                },
+            )
+            .await
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !f.state.workers.has_eligible_capacity(&f.state) {
+            assert!(std::time::Instant::now() < deadline, "worker2 never became eligible");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
         let settings = f
             .state
             .db
@@ -2210,9 +2497,70 @@ mod tests {
         assert!(can_leave_queue(&f.state, &f.get(&auto_compute), adm_err.as_deref()).await);
         assert!(release_next_compute_queued(&f.state).await);
         assert_eq!(f.get(&local_only_compute).status, OrchTaskStatus::Queued);
-        assert_eq!(f.get(&auto_compute).node_id.as_deref(), Some(node.id.as_str()));
+        assert_eq!(f.get(&auto_compute).node_id.as_deref(), Some(node2.id.as_str()));
 
-        worker_handle.abort();
+        worker_handle2.abort();
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn release_next_compute_queued_gives_up_on_failing_head_so_next_task_starts() {
+        let f = Fixture::new(4);
+        let broken = store::create_task(
+            &f.state.db,
+            CreateOrchTaskParams {
+                title: "Broken".into(),
+                goal: String::new(),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id;
+        let healthy = f.thread();
+
+        store::set_queue_reason(&f.state.db, &broken, Some("CPU 99% >= 80% cap")).unwrap();
+        store::update_task(
+            &f.state.db,
+            &broken,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Queued),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        store::hold_prompt(&f.state.db, &healthy, &f.held_open(&healthy)).unwrap();
+        store::set_queue_reason(&f.state.db, &healthy, Some("CPU 99% >= 80% cap")).unwrap();
+        store::update_task(
+            &f.state.db,
+            &healthy,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Queued),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_caps_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+
+        assert!(!release_next_compute_queued(&f.state).await);
+        assert_eq!(f.get(&broken).status, OrchTaskStatus::Paused);
+        assert!(f
+            .get(&broken)
+            .current_activity
+            .as_deref()
+            .is_some_and(|a| a.starts_with("Could not start:")));
+
+        assert!(release_next_compute_queued(&f.state).await);
+        assert_eq!(f.get(&healthy).status, OrchTaskStatus::Running);
         f.stop_all().await;
     }
 }

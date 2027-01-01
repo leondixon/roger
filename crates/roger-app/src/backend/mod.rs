@@ -28,6 +28,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 const MAX_RESTARTS: u32 = 3;
+/// why: crashes this far apart are separate problems, not one that restarting cannot fix.
+const HEALTHY_AFTER: Duration = Duration::from_secs(60);
 const RESTART_DELAY: Duration = Duration::from_millis(500);
 const START_TIMEOUT: Duration = Duration::from_secs(9);
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(250);
@@ -59,6 +61,9 @@ pub enum BackendEvent {
     },
     ViewsBuilt,
     ApplyReady,
+    Running,
+    /// why: nothing restarts the backend after this until the user asks.
+    Stopped(String),
     /// why: the app has to end its event loop and then call `BackendHandle::restart_app`.
     RestartApp,
 }
@@ -75,6 +80,8 @@ impl BackendEvent {
                 resumed_threads: Err(error),
                 status,
             } => state.apply_dev_backend_reload_result(false, Some(error), 0, Some(status)),
+            Self::Running => state.set_backend_stopped(None),
+            Self::Stopped(reason) => state.set_backend_stopped(Some(reason)),
             Self::ViewsBuilt | Self::ApplyReady | Self::RestartApp => return,
         }
         state.bump_rev();
@@ -83,6 +90,7 @@ impl BackendEvent {
 
 enum Message {
     ReloadRequested(DevBuildTarget),
+    Restart,
     SafePointReady,
     ApplyNow,
     SetAutoSync(bool),
@@ -115,6 +123,8 @@ struct Supervisor {
     home: PathBuf,
     http: reqwest::Client,
     running: Option<Running>,
+    launched_at: Instant,
+    healthy_after: Duration,
     dev: DevProgress,
     dev_build: Option<DevBuild>,
     restart_guard: RestartGuard,
@@ -144,6 +154,10 @@ pub struct BackendHandle {
 impl BackendHandle {
     /// why: blocks until the backend answers or is known not to start.
     pub fn start(options: BackendOptions) -> Result<Self> {
+        Self::start_with(options, HEALTHY_AFTER)
+    }
+
+    fn start_with(options: BackendOptions, healthy_after: Duration) -> Result<Self> {
         let handover = match options.dev_root {
             Some(_) => ReceivedHandover::from_env()?,
             None => None,
@@ -189,6 +203,8 @@ impl BackendHandle {
                 .build()
                 .context("failed to create the backend HTTP client")?,
             running: None,
+            launched_at: Instant::now(),
+            healthy_after,
             dev,
             dev_build,
             restart_guard: RestartGuard::default(),
@@ -266,6 +282,10 @@ impl BackendHandle {
 
     pub fn reload_dev(&self, target: DevBuildTarget) {
         let _ = self.messages.send(Message::ReloadRequested(target));
+    }
+
+    pub fn restart_backend(&self) {
+        let _ = self.messages.send(Message::Restart);
     }
 
     pub fn set_auto_sync(&self, enabled: bool) {
@@ -349,6 +369,10 @@ impl Supervisor {
                     Some(Message::ReloadRequested(target)) => {
                         self.dev.request_build(target);
                         self.build_next();
+                    }
+                    Some(Message::Restart) => {
+                        restarts = 0;
+                        self.restart().await;
                     }
                     Some(Message::SafePointReady) => {
                         if self.dev.can_auto_restart_app() {
@@ -459,23 +483,35 @@ impl Supervisor {
                             .await;
                         self.report(report, None);
                     }
+                    if self.launched_at.elapsed() >= self.healthy_after {
+                        restarts = 0;
+                    }
                     if restarts == MAX_RESTARTS {
                         eprintln!("[backend] exceeded max restarts ({MAX_RESTARTS}); not restarting");
                         self.warn_about_held_reports();
+                        self.publish(BackendEvent::Stopped(format!(
+                            "It kept crashing, even after {MAX_RESTARTS} restarts."
+                        )));
                         continue;
                     }
                     restarts += 1;
                     eprintln!("[backend] restarting (attempt {restarts}/{MAX_RESTARTS})");
                     tokio::time::sleep(RESTART_DELAY).await;
-                    match self.ensure().await {
-                        Ok(()) => self.backend_up(),
-                        Err(err) => {
-                            eprintln!("[backend] restart failed: {err:#}");
-                            self.warn_about_held_reports();
-                        }
-                    }
+                    self.restart().await;
                 }
             }
+        }
+    }
+
+    async fn restart(&mut self) {
+        let Err(err) = self.ensure().await else {
+            return self.backend_up();
+        };
+        eprintln!("[backend] restart failed: {err:#}");
+        self.warn_about_held_reports();
+        // why: a backend that did launch is still watched, so its exit is counted and retried.
+        if self.running.is_none() {
+            self.publish(BackendEvent::Stopped(format!("{err:#}")));
         }
     }
 
@@ -516,6 +552,7 @@ impl Supervisor {
         // why: a backend taken over from the previous run may just be slow to answer.
         if self.running.is_none() {
             self.running = Some(self.spawn()?);
+            self.launched_at = Instant::now();
         }
         let deadline = Instant::now() + START_TIMEOUT;
         let mut delays = POLL_DELAYS_MS.into_iter();
@@ -731,6 +768,7 @@ impl Supervisor {
 
     fn backend_up(&mut self) {
         self.is_up = true;
+        self.publish(BackendEvent::Running);
         self.send_held_reports();
     }
 

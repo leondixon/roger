@@ -5,7 +5,8 @@ use super::super::bus::{WakeupQueue, MAX_PENDING_WAKEUPS};
 use super::super::types::*;
 use crate::db::Database;
 use crate::events::ServerEvent;
-use crate::models::{PatchSettingsReq, PermissionOption, PermissionRequestEvent};
+use crate::models::{PatchSettingsReq, PermissionDecisionReq, PermissionOption, PermissionRequestEvent};
+use crate::state::AppState;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -324,6 +325,138 @@ async fn dispatcher_bridges_otask_permission_events_and_updates_status() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+fn running_task(state: &AppState, title: &str) -> OrchTask {
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: title.into(),
+            goal: "Run check".into(),
+            agent_id: "mock".into(),
+            model: "mock-default".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store::update_task(
+        &state.db,
+        &task.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Running),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap()
+}
+
+fn gate_permission(task_id: &str) -> PermissionRequestEvent {
+    PermissionRequestEvent {
+        id: "perm-lagged".into(),
+        chat_id: task_id.into(),
+        agent_id: "mock".into(),
+        tool_call_id: "tc-1".into(),
+        title: "Run cargo test".into(),
+        kind: "execute".into(),
+        options: Vec::new(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+    }
+}
+
+/// why: only lags a subscriber when nothing awaits in between, on the current-thread runtime.
+fn flood_events(state: &AppState) {
+    for _ in 0..600 {
+        state.events.publish(ServerEvent::ChatDelta {
+            chat_id: "chat-noise".into(),
+            text: "x".into(),
+        });
+    }
+}
+
+async fn wait_for_status(state: &AppState, task_id: &str, status: OrchTaskStatus) {
+    let reached = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while store::get_task(&state.db, task_id).unwrap().unwrap().status != status {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "thread is {:?}, expected {status:?}",
+        store::get_task(&state.db, task_id).unwrap().unwrap().status
+    );
+}
+
+#[tokio::test]
+async fn dispatcher_recovers_a_permission_request_it_lagged_past() {
+    let (_base, state, tmp) = spawn_test_server().await;
+    let task = running_task(&state, "Lost request");
+    let _disp = spawn_dispatcher(state.clone());
+
+    let _answer = state
+        .acp_manager
+        .hold_demo_permission(gate_permission(&task.id))
+        .await;
+    flood_events(&state);
+
+    wait_for_status(&state, &task.id, OrchTaskStatus::NeedsApproval).await;
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn dispatcher_recovers_a_permission_resolution_it_lagged_past() {
+    let (_base, state, tmp) = spawn_test_server().await;
+    let task = running_task(&state, "Lost resolution");
+    let _turn = state.orchestrator.register_active_task(&task.id).await;
+    let waiting_elsewhere = running_task(&state, "Not running here");
+    store::update_task(
+        &state.db,
+        &waiting_elsewhere.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::NeedsApproval),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let _disp = spawn_dispatcher(state.clone());
+
+    let _answer = state
+        .acp_manager
+        .hold_demo_permission(gate_permission(&task.id))
+        .await;
+    wait_for_status(&state, &task.id, OrchTaskStatus::NeedsApproval).await;
+
+    state
+        .acp_manager
+        .resolve_permission(
+            "perm-lagged",
+            PermissionDecisionReq {
+                outcome: "selected".into(),
+                option_id: Some("allow".into()),
+            },
+        )
+        .await
+        .unwrap();
+    state.events.publish(ServerEvent::PermissionResolved {
+        id: "perm-lagged".into(),
+        chat_id: task.id.clone(),
+        outcome: "selected".into(),
+        option_id: Some("allow".into()),
+    });
+    flood_events(&state);
+
+    wait_for_status(&state, &task.id, OrchTaskStatus::Running).await;
+    assert_eq!(
+        store::get_task(&state.db, &waiting_elsewhere.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        OrchTaskStatus::NeedsApproval
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn orch_event_ws_serialization_uses_snake_case_kind_tag() {
     let ev = ServerEvent::OrchestratorEvent(OrchEvent::TaskFailed {
@@ -410,6 +543,7 @@ async fn attached_thread_context_hydrates_live_sqlite_telemetry_and_fallback() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,

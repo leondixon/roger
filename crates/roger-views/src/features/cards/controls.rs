@@ -377,6 +377,7 @@ pub(super) enum Notice {
     Ready,
     Resumed,
     Overridden,
+    PassedWithBaseline,
 }
 
 pub(super) fn merge_notice(task: &OrchTask) -> Option<Notice> {
@@ -409,9 +410,42 @@ pub(super) fn merge_notice(task: &OrchTask) -> Option<Notice> {
             .is_some_and(|check| check.state == MergeCheckState::Overridden)
     {
         Notice::Overridden
+    } else if task.merge_check.as_ref().is_some_and(|check| {
+        check.state == MergeCheckState::Passed && !check.baseline_failures.is_empty()
+    }) {
+        Notice::PassedWithBaseline
     } else {
         return None;
     })
+}
+
+fn find_open_fix_main_task<'a>(ctx: &'a RenderCtx<'_>, task: &OrchTask) -> Option<&'a OrchTask> {
+    let mut fallback = None;
+    for candidate in &ctx.state.tasks {
+        if candidate.id == task.id
+            || matches!(
+                candidate.status,
+                OrchTaskStatus::Cancelled | OrchTaskStatus::Completed
+            )
+            || candidate.merged_at.is_some()
+        {
+            continue;
+        }
+        if !candidate
+            .work_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("main-health/"))
+        {
+            continue;
+        }
+        if task.project_id.is_some() && candidate.project_id == task.project_id {
+            return Some(candidate);
+        }
+        if fallback.is_none() {
+            fallback = Some(candidate);
+        }
+    }
+    fallback
 }
 
 fn merge_banner(ctx: &RenderCtx<'_>, task: &OrchTask, notice: Notice) -> Option<Element> {
@@ -472,6 +506,31 @@ fn merge_banner(ctx: &RenderCtx<'_>, task: &OrchTask, notice: Notice) -> Option<
             "You chose to merge although this thread's tests did not pass.",
             Vec::new(),
         ),
+        Notice::PassedWithBaseline => {
+            let n = task
+                .merge_check
+                .as_ref()
+                .map_or(0, |check| check.baseline_failures.len());
+            let actions = find_open_fix_main_task(ctx, task)
+                .map(|fix_task| {
+                    small_button(
+                        ctx,
+                        "card-open-fix-main",
+                        "Open Fix main",
+                        ButtonVariant::Secondary,
+                        None,
+                        UiAction::OpenThreadCard(fix_task.id.clone()),
+                    )
+                })
+                .into_iter()
+                .collect();
+            notice_of(
+                Tone::Warning,
+                &format!("Passed · {base} already fails {n}"),
+                "No new failures from this branch.",
+                actions,
+            )
+        }
         Notice::Conflicts => {
             let message = if cancellable {
                 format!(
