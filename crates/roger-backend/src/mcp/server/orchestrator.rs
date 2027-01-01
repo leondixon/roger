@@ -1408,7 +1408,11 @@ fn should_refuse_planning_task_complete(
     has_suggested_actions: bool,
     has_spec_artifact: bool,
 ) -> bool {
-    if task.parent_task_id.is_some() || has_changes || task.work_stage != "planning" {
+    if task.parent_task_id.is_some()
+        || has_changes
+        || task.work_stage != "planning"
+        || task.status == OrchTaskStatus::NeedsDecision
+    {
         return false;
     }
     if has_spec_artifact {
