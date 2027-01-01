@@ -1184,11 +1184,8 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
             "[ticket_manager] failed to start compute-queued task {}: {err}",
             task.id
         );
-        let _ = store::set_queue_reason(&state.db, &task.id, Some(&err));
-        if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
-            state
-                .orchestrator
-                .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+        if !err.contains("already running") {
+            give_up_on_held(state, &task, false, err);
         }
         return false;
     }
@@ -1966,6 +1963,80 @@ mod tests {
         assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
         wait_for_queued(&f, &first).await;
         assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_compute_queued_thread_that_cannot_start_does_not_block_those_behind_it() {
+        let f = Fixture::new(4);
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        let repo = f.dir.join("moved-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let project = f
+            .state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Moved".into(),
+                path: Some(repo.to_string_lossy().to_string()),
+                color: "#1884fc".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+        let in_lost_repo = |parent_task_id: Option<String>| {
+            store::create_task(
+                &f.state.db,
+                CreateOrchTaskParams {
+                    title: "Lost repo".into(),
+                    goal: "Work".into(),
+                    project_id: Some(project.id.clone()),
+                    parent_task_id,
+                    agent_id: "mock".into(),
+                    model: "mock-default".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .id
+        };
+        let parent = f.thread();
+        let top = in_lost_repo(None);
+        let sub = in_lost_repo(Some(parent));
+        let healthy = f.thread();
+        for id in [&top, &sub, &healthy] {
+            assert!(admit_or_queue_task(&f.state, id, f.held_open(id), false)
+                .await
+                .unwrap());
+        }
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(false),
+                compute_caps_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+
+        for _ in 0..3 {
+            release_next_compute_queued(&f.state).await;
+        }
+
+        let stopped = f.get(&top);
+        assert_eq!(stopped.status, OrchTaskStatus::Paused, "{stopped:?}");
+        let activity = stopped.current_activity.unwrap();
+        assert!(activity.starts_with("Could not start:"), "{activity}");
+        assert!(activity.contains("moved-repo"), "{activity}");
+        assert_eq!(store::held_prompt(&f.state.db, &top).unwrap(), Some(f.held_open(&top)));
+        let failed = f.get(&sub);
+        assert_eq!(failed.status, OrchTaskStatus::Failed, "{failed:?}");
+        assert!(failed.error.is_some_and(|e| e.contains("moved-repo")));
+        assert_eq!(f.get(&healthy).status, OrchTaskStatus::Running);
         f.stop_all().await;
     }
 
