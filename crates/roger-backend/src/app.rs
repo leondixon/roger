@@ -13,7 +13,10 @@ use crate::sync::SyncService;
 use axum::extract::FromRef;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use roger_backend_models::worker_types::HubSetupRecord;
+use roger_protocol::{HubInfo, MachineRole};
 
 pub use crate::coordination::state::{ActiveStreamEntry, AppState, AuthContext};
 pub(crate) use crate::auth::MemberDevice;
@@ -26,6 +29,8 @@ pub struct ServerState {
     pub mcp_setups: McpSetups,
     pub agent_updates: AgentUpdateService,
     pub hub_identity: HubIdentity,
+    pub hub_setup: Arc<RwLock<Option<HubSetupRecord>>>,
+    pub worker_service_installed: Arc<AtomicBool>,
     pub sync: Arc<SyncService>,
     pub devices: DeviceService,
     pub web_dir: Option<PathBuf>,
@@ -55,6 +60,7 @@ impl ServerState {
         crate::build_stamp::install();
         let hub_identity =
             HubIdentity::local(&app.data_dir).expect("Failed to initialize machine_id");
+        let saved_hub_setup = app.db.get_hub_setup().ok().flatten().filter(|s| s.enabled);
         let mcp_oauth = McpOAuth::new(app.mcp.secrets().clone(), app.port);
         Self {
             mcp_sign_ins: McpSignIns::new(app.agents.clone(), app.mcp.clone()),
@@ -63,6 +69,8 @@ impl ServerState {
             agent_updates: AgentUpdateService::new(),
             sync: Arc::new(SyncService::new(&hub_identity.machine_id)),
             hub_identity,
+            hub_setup: Arc::new(RwLock::new(saved_hub_setup)),
+            worker_service_installed: Arc::new(AtomicBool::new(false)),
             devices: DeviceService::new(None),
             web_dir: None,
             hub_transfer: Arc::default(),
@@ -75,6 +83,70 @@ impl ServerState {
 
     pub fn bind_ports(&self) {
         self.app.server.bind(Arc::new(HubPorts(self.clone())));
+    }
+
+    pub fn is_in_app_hub(&self) -> bool {
+        !self.hub_identity.hub
+            && self
+                .hub_setup
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|setup| setup.enabled)
+    }
+
+    pub fn is_hub(&self) -> bool {
+        self.hub_identity.hub || self.is_in_app_hub()
+    }
+
+    pub fn effective_machine_name(&self) -> String {
+        if !self.hub_identity.hub {
+            if let Some(name) = self
+                .hub_setup
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .filter(|setup| setup.enabled)
+                .map(|setup| setup.name.trim())
+                .filter(|name| !name.is_empty())
+            {
+                return name.to_string();
+            }
+        }
+        self.hub_identity.name.clone()
+    }
+
+    pub fn set_worker_service_installed(&self, installed: bool) {
+        self.worker_service_installed
+            .store(installed, Ordering::Relaxed);
+    }
+
+    pub fn machine_role(&self) -> MachineRole {
+        if self.is_hub() {
+            return MachineRole::Hub;
+        }
+        if crate::sync::is_connected(self) {
+            return MachineRole::Member;
+        }
+        if self.worker_service_installed.load(Ordering::Relaxed) {
+            return MachineRole::Worker;
+        }
+        MachineRole::NotSetUp
+    }
+
+    pub fn hub_info(&self) -> Result<HubInfo, String> {
+        let settings = self.db.get_settings()?;
+        let role = self.machine_role();
+        Ok(HubInfo {
+            hub: role == MachineRole::Hub,
+            name: self.effective_machine_name(),
+            machine_id: self.hub_identity.machine_id.clone(),
+            version: self.hub_identity.version.clone(),
+            commit: self.hub_identity.commit.clone(),
+            no_project_work: settings.local_no_project_work,
+            role,
+            can_stop_hub: self.is_in_app_hub(),
+        })
     }
 }
 

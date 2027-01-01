@@ -5,7 +5,8 @@ Each Mac runs a full Roger with its own database, and its window only ever talks
 ## Rules
 
 - **A thread runs where it started.** Sub-threads follow their parent. Other Macs show a copy with the home Mac's name.
-- **A new thread on Auto is held by the hub when it can be reached**, so it keeps running while this Mac sleeps. The hub gives it to one of its workers and never runs it itself; if they are all busy, it waits. It starts here if the hub is away or has no worker that could take it. Choose This Mac to keep it here.
+- **Only a hub owns workers.** A machine must be set up as a hub (either inside the Roger app via **Set up as hub** or as a `hub serve` service) before it can register or drive workers. A connected member Mac displays the hub's workers underneath the hub and proxies all worker changes through the hub; a worker machine cannot register child workers. Workers previously paired on a member Mac are held until their running threads finish, then automatically moved to the hub without duplicates (`worker_id` then URL check).
+- **A new thread on Auto is held by the hub when it can be reached**, so it keeps running while this Mac sleeps. The hub gives it to one of its workers and never runs it itself; if they are all busy, it waits. If the hub is away, Auto refuses to start silently and offers **Start on this Mac**; choose This Mac directly to keep it here.
 - **The hub runs a thread only when you pick it by name.** The pick covers one thread, then the launcher goes back to Auto. If the hub is away or set to no project work, nothing starts and you are told why. A hub set to no project work is not offered at all.
 - Follow-ups from a card, grouped sub-threads and tickets started in a batch still start here.
 - **Writing to a thread that lives elsewhere** (a message, an answer, a plan edit) is saved here first, then carried out at its home. If that is the hub and it can be reached, this happens at once. Otherwise it waits, and Settings shows how many changes are waiting.
@@ -32,6 +33,8 @@ Settings, keys, agent sessions, workers, caches, side chats outside threads, and
 Both Rogers must be the same version. If their tables differ, syncing stops and says which Macs to update.
 
 ## Setting up a hub
+
+A Mac can become a hub directly inside the Roger app via **Settings > Workers > Set up as hub** (`POST /api/hub/setup`, reversible via `DELETE /api/hub/setup`), which takes effect without restarting, listens on Tailscale when available, and lets other Macs join with per-device pairing codes. For an always-on headless hub service:
 
 ```bash
 roger-backend hub init --data-dir <folder>   # makes the settings and a token

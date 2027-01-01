@@ -139,7 +139,7 @@ async fn serve_for_member(
 
 /// why: the hub serves the phone app, so any other Roger asks it and brings the files it may lack.
 pub async fn open(state: &ServerState) -> Result<PhoneApp, String> {
-    if state.hub_identity.hub {
+    if state.is_hub() {
         return serve_here(state, ClientFiles::new()).await;
     }
     let dir = web::client_dir(state);
@@ -178,7 +178,7 @@ pub(crate) async fn serve_here(state: &ServerState, files: ClientFiles) -> Resul
     state.devices.set_public_url(&public_url);
     let (code, expires_at) = state.devices.issue_code();
     Ok(PhoneApp {
-        hub_name: state.hub_identity.name.clone(),
+        hub_name: state.effective_machine_name(),
         url: format!("{public_url}/m/"),
         code,
         expires_at,

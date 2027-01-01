@@ -191,7 +191,7 @@ pub(crate) async fn join_hub(
     State(state): State<ServerState>,
     Json(req): Json<JoinHubRequest>,
 ) -> Response {
-    if !state.hub_identity.hub {
+    if !state.is_hub() {
         return err_resp(StatusCode::CONFLICT, "That Roger is not a hub.".to_string());
     }
     let machine = req.machine_id.trim();
@@ -244,7 +244,7 @@ async fn hub_devices(
     if let Err(resp) = master_only(&auth) {
         return resp;
     }
-    if state.hub_identity.hub {
+    if state.is_hub() {
         return list_local(&state);
     }
     crate::sync::forward_to_hub(&state, reqwest::Method::GET, "/api/hub/devices", None).await
@@ -257,7 +257,7 @@ async fn hub_pairing(
     if let Err(resp) = master_only(&auth) {
         return resp;
     }
-    if state.hub_identity.hub {
+    if state.is_hub() {
         return issue_pairing(&state);
     }
     crate::sync::forward_to_hub(&state, reqwest::Method::POST, "/api/hub/devices/pairings", None).await
@@ -274,7 +274,7 @@ async fn hub_revoke(
     if !hub_device_id(&id) {
         return err_resp(StatusCode::NOT_FOUND, "Device not found".to_string());
     }
-    if state.hub_identity.hub {
+    if state.is_hub() {
         return revoke_local(&state, &id);
     }
     crate::sync::forward_to_hub(

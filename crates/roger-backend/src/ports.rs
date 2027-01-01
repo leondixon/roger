@@ -62,11 +62,15 @@ impl ServerPorts for HubPorts {
     }
 
     fn has_active_peers(&self) -> bool {
-        self.0.sync.has_active_peers(self.0.hub_identity.hub)
+        self.0.sync.has_active_peers(self.0.is_hub())
     }
 
     fn is_hub(&self) -> bool {
-        self.0.hub_identity.hub
+        self.0.is_hub()
+    }
+
+    fn machine_role(&self) -> roger_protocol::MachineRole {
+        self.0.machine_role()
     }
 
     fn hub_name(&self) -> Option<String> {
@@ -74,6 +78,6 @@ impl ServerPorts for HubPorts {
     }
 
     fn machine_name(&self) -> String {
-        self.0.hub_identity.name.clone()
+        self.0.effective_machine_name()
     }
 }

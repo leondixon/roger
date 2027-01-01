@@ -47,7 +47,7 @@ pub(crate) fn welcome(
     caller: &Caller,
 ) -> Result<Arc<Journal>, Response> {
     only_the_window(auth)?;
-    if !state.hub_identity.hub {
+    if !state.is_hub() {
         return Err(refuse(StatusCode::CONFLICT, "That Roger is not a hub."));
     }
     if member.is_some_and(|member| member.machine != caller.machine) {

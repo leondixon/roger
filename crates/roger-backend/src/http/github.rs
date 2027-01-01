@@ -9,8 +9,9 @@ use axum::routing::{delete, get};
 use axum::{Json, Router};
 use chrono::Utc;
 use roger_protocol::{
-    GithubDiscoveryState, GithubRepoEntry, GithubReposResponse, UpsertWorkerGithubTokenReq,
-    WorkerGithubTokenStatus, WorkerGithubTokenView, WorkerGithubTokensResponse,
+    GithubDiscoveryState, GithubRepoEntry, GithubReposResponse, MachineRole,
+    UpsertWorkerGithubTokenReq, WorkerGithubTokenStatus, WorkerGithubTokenView,
+    WorkerGithubTokensResponse,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -357,7 +358,7 @@ fn spawn_worker_config_sync(state: AppState) {
     tokio::spawn(async move {
         let nodes = state.db.list_worker_nodes().unwrap_or_default();
         for node in nodes {
-            if !node.enabled || !node.auto_sync_configs {
+            if !node.enabled || node.moved_to_hub.is_some() || !node.auto_sync_configs {
                 continue;
             }
             if !github_tokens::is_safe_worker_credential_url(&node.tailscale_url) {
@@ -396,7 +397,34 @@ fn workspace_repos_for_owner(state: &AppState, owner: &str) -> Vec<String> {
     unique.into_values().collect()
 }
 
-async fn list_worker_github_tokens(State(state): State<AppState>) -> Response {
+async fn gate_worker_github_tokens(
+    state: &ServerState,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Option<Response> {
+    match state.machine_role() {
+        MachineRole::Hub => None,
+        MachineRole::Member => Some(crate::sync::forward_to_hub(state, method, path, body).await),
+        MachineRole::Worker | MachineRole::NotSetUp | MachineRole::Unknown => {
+            let msg = crate::http::workers::ownership_error_for(state)
+                .unwrap_or_else(|| "Set this machine up as a hub first.".to_string());
+            Some(err_resp(StatusCode::CONFLICT, msg))
+        }
+    }
+}
+
+async fn list_worker_github_tokens(State(state): State<ServerState>) -> Response {
+    if let Some(resp) = gate_worker_github_tokens(
+        &state,
+        reqwest::Method::GET,
+        "/api/workers/github-tokens",
+        None,
+    )
+    .await
+    {
+        return resp;
+    }
     match github_tokens::list_token_views(&state.db) {
         Ok(tokens) => Json(WorkerGithubTokensResponse { tokens }).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -404,9 +432,20 @@ async fn list_worker_github_tokens(State(state): State<AppState>) -> Response {
 }
 
 async fn upsert_worker_github_token(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Json(req): Json<UpsertWorkerGithubTokenReq>,
 ) -> Response {
+    let body = serde_json::to_value(&req).ok();
+    if let Some(resp) = gate_worker_github_tokens(
+        &state,
+        reqwest::Method::POST,
+        "/api/workers/github-tokens",
+        body,
+    )
+    .await
+    {
+        return resp;
+    }
     let token = req.token.trim();
     if token.is_empty() {
         return err_resp(
@@ -545,15 +584,25 @@ async fn upsert_worker_github_token(
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
 
-    spawn_worker_config_sync(state);
+    spawn_worker_config_sync(state.app.clone());
 
     Json(WorkerGithubTokensResponse { tokens }).into_response()
 }
 
 async fn delete_worker_github_token(
-    State(state): State<AppState>,
+    State(state): State<ServerState>,
     Path(owner): Path<String>,
 ) -> Response {
+    if let Some(resp) = gate_worker_github_tokens(
+        &state,
+        reqwest::Method::DELETE,
+        &format!("/api/workers/github-tokens/{owner}"),
+        None,
+    )
+    .await
+    {
+        return resp;
+    }
     let trimmed = owner.trim();
     if trimmed.is_empty() {
         return err_resp(
@@ -566,7 +615,7 @@ async fn delete_worker_github_token(
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
 
-    spawn_worker_config_sync(state);
+    spawn_worker_config_sync(state.app.clone());
 
     Json(WorkerGithubTokensResponse { tokens }).into_response()
 }
@@ -839,7 +888,10 @@ mod tests {
         });
 
         std::env::set_var("ROGER_GITHUB_API_BASE", format!("http://{addr}"));
-        let app = crate::http::build_router(state.clone());
+        let mut hub_state: ServerState = state.clone().into();
+        hub_state.hub_identity.hub = true;
+        hub_state.bind_ports();
+        let app = crate::http::build_router(hub_state);
 
         let bad_resp = app
             .clone()

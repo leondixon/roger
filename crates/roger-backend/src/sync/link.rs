@@ -34,6 +34,7 @@ impl LinkError {
 /// why: only a thread the hub certainly did not make may be started here instead.
 #[derive(Debug)]
 pub enum StartError {
+    Unreachable,
     NotStarted(String),
     Unknown(String),
 }
@@ -202,7 +203,7 @@ impl Link {
             .send()
             .await
             .map_err(|e| match e.is_connect() {
-                true => StartError::NotStarted("It can't be reached.".to_string()),
+                true => StartError::Unreachable,
                 false => StartError::Unknown(unreachable(e).text().to_string()),
             })?;
         let status = response.status().as_u16();

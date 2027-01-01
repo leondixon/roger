@@ -3264,6 +3264,15 @@ async fn workers_http_contract_returns_expected_envelopes() {
     let (addr, _state, server_handle) = spawn_test_server("master-secret").await;
     let client = reqwest::Client::new();
 
+    let setup_resp = client
+        .post(format!("http://{addr}/api/hub/setup"))
+        .bearer_auth("master-secret")
+        .json(&json!({ "name": "Test Hub", "project_work": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(setup_resp.status(), 200);
+
     let list_resp = client
         .get(format!("http://{addr}/api/workers"))
         .bearer_auth("master-secret")

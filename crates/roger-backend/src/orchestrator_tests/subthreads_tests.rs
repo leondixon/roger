@@ -1305,6 +1305,8 @@ mod excluded_machine {
             .db
             .insert_worker_node(&WorkerNodeRecord {
                 id: WORKER_ID.into(),
+                worker_id: None,
+                moved_to_hub: None,
                 name: WORKER_NAME.into(),
                 tailscale_url: "http://100.64.0.10:47822".into(),
                 token_secret_key: format!("worker_token_{WORKER_ID}"),
@@ -1347,6 +1349,7 @@ mod excluded_machine {
     async fn explicit_picks_of_an_excluded_machine_are_refused_and_auto_stays_allowed() {
         within_deadline(async {
             let f = fixture().await;
+            f.enable_hub().await;
             add_worker(&f);
             exclude(&f, &[WORKER_ID, "local"]);
             let (task, _) = f.thread("Pick a machine", None).await;
@@ -1388,6 +1391,7 @@ mod excluded_machine {
     async fn follow_up_on_a_thread_saved_to_an_excluded_machine_is_refused_until_it_moves() {
         within_deadline(async {
             let f = fixture().await;
+            f.enable_hub().await;
             add_worker(&f);
             let (task, _) = f.thread("Saved to Studio", None).await;
             f.patch(
@@ -1417,6 +1421,7 @@ mod excluded_machine {
     async fn sub_threads_fall_back_to_auto_when_the_parent_machine_is_excluded() {
         within_deadline(async {
             let f = fixture().await;
+            f.enable_hub().await;
             add_worker(&f);
             let (parent, _) = f.thread("Lead on Studio", None).await;
             f.patch(

@@ -28,6 +28,7 @@ pub trait ServerPorts: Send + Sync {
     fn repo_updated(&self, project_id: String, base_branch: String) -> BoxFuture<'static, ()>;
     fn has_active_peers(&self) -> bool;
     fn is_hub(&self) -> bool;
+    fn machine_role(&self) -> roger_protocol::MachineRole;
     /// why: `None` means this Roger syncs with no hub.
     fn hub_name(&self) -> Option<String>;
     fn machine_name(&self) -> String;
@@ -82,6 +83,36 @@ impl ServerLink {
 
     pub fn is_hub(&self) -> bool {
         self.ports().is_some_and(|ports| ports.is_hub())
+    }
+
+    pub fn machine_role(&self) -> roger_protocol::MachineRole {
+        match self.ports() {
+            Some(ports) => ports.machine_role(),
+            None => roger_protocol::MachineRole::NotSetUp,
+        }
+    }
+
+    pub fn owns_workers(&self) -> bool {
+        match self.ports() {
+            Some(ports) => ports.machine_role() == roger_protocol::MachineRole::Hub,
+            None => true,
+        }
+    }
+
+    pub fn worker_ownership_error(&self) -> Option<String> {
+        let ports = self.ports()?;
+        match ports.machine_role() {
+            roger_protocol::MachineRole::Hub => None,
+            roger_protocol::MachineRole::Worker => {
+                Some("This machine is a worker. Add workers on its hub.".to_string())
+            }
+            roger_protocol::MachineRole::Member => {
+                Some("Workers belong to the hub. Manage them through the hub.".to_string())
+            }
+            roger_protocol::MachineRole::NotSetUp | roger_protocol::MachineRole::Unknown => {
+                Some("Set this machine up as a hub first.".to_string())
+            }
+        }
     }
 
     pub fn hub_name(&self) -> Option<String> {

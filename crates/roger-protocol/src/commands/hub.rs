@@ -3,6 +3,8 @@ use crate::*;
 
 api_commands! { HubCommand, HubReply;
     read Info {} Get "/api/hub" => HubInfo, "load this machine's name";
+    write Setup { body: HubSetup } Post "/api/hub/setup", json_body(body) => HubInfo, "set this machine up as a hub";
+    write StopSetup {} Delete "/api/hub/setup" => HubInfo, "stop being a hub";
     read Workers {} Get "/api/hub/workers" => HubWorkersResponse, "load the hub's workers";
     write OpenPhoneApp {} Post "/api/hub/phone-app" => PhoneApp, "serve the phone app";
     read Devices {} Get "/api/hub/devices" => DevicesResponse, "load the hub's devices";

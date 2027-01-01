@@ -90,6 +90,10 @@ pub struct TransferService {
 }
 
 impl TransferService {
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+
     #[cfg(test)]
     pub fn new(surroundings: Surroundings) -> Self {
         Self {
@@ -112,6 +116,7 @@ struct Record {
     handed: Vec<String>,
     start_requested: bool,
     connected: bool,
+    previous_hub_setup: Option<roger_backend_models::worker_types::HubSetupRecord>,
     committed: bool,
     hub_machine: String,
     hub_address: Option<String>,
@@ -870,9 +875,10 @@ async fn copy_step(state: &ServerState, record: &mut Record) -> Result<(), Strin
     save(state, record)?;
     let hub_machine = record.hub_machine.clone();
     let copied = tokio::task::spawn_blocking(move || {
+        let source_name = here.effective_machine_name();
         let spec = CopySpec {
             source_machine: here.sync.machine(),
-            source_name: &here.hub_identity.name,
+            source_name: &source_name,
             hub_machine: &hub_machine,
             mini_node: &node_id,
             handed: &handed,
@@ -966,6 +972,9 @@ async fn connect_step(state: &ServerState, record: &mut Record) -> Result<(), St
     let mini = worker(state, &record.status.node_id)?;
     let hub = new_hub(state, record)?;
     source::hand_over(state, &record.handed, &record.hub_machine)?;
+    if let Some(prev) = crate::hub::setup::clear_for_transfer(state)? {
+        record.previous_hub_setup = Some(prev);
+    }
     record.connected = true;
     save(state, record)?;
     sync::connect_to(state, &hub.address, &hub.token).await?;
@@ -1053,6 +1062,9 @@ async fn undo_once(state: &ServerState, record: &mut Record) -> Result<(), Strin
         sync::leave_hub(state).await;
         record.connected = false;
     }
+    if let Some(prev) = record.previous_hub_setup.take() {
+        let _ = crate::hub::setup::restore_for_transfer(state, Some(prev)).await;
+    }
     let stopped = match worker(state, &record.status.node_id) {
         Ok(mini) => mini.stop(&id).await,
         Err(e) => Err(e),
@@ -1065,6 +1077,9 @@ async fn undo_once(state: &ServerState, record: &mut Record) -> Result<(), Strin
     if !record.handed.is_empty() {
         source::take_back(state, &record.handed)?;
         record.handed.clear();
+    }
+    for id in &record.workers_on {
+        let _ = state.db.set_worker_node_moved_to_hub(id, None);
     }
     source::switch_workers_on(state, &record.workers_on).await?;
     record.workers_on.clear();

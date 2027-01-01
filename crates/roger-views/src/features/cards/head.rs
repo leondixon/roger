@@ -12,7 +12,9 @@ use roger_kit::{
     button, menu, ButtonVariant, MenuItem, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement};
-use roger_protocol::{is_every_machine, HubWorkerView, NodeRoutingMode, OrchTask, WorkerNodeStatus};
+use roger_protocol::{
+    is_every_machine, HubWorkerView, MachineRole, NodeRoutingMode, OrchTask, WorkerNodeStatus,
+};
 use roger_state::features::settings::hub::{HubStatusTone, HUB_NODE};
 use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::provider_limits::with_standing_in_note;
@@ -279,7 +281,7 @@ pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> O
     let id = node_id
         .map(str::trim)
         .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"))?;
-    if ctx.state.this_machine.hub && ctx.state.is_hub_node(id) {
+    if ctx.state.machine_role() == MachineRole::Hub && ctx.state.is_hub_node(id) {
         return Some(ctx.tokens.success);
     }
     if id.eq_ignore_ascii_case(LOCAL_NODE) {
@@ -305,7 +307,7 @@ pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> O
 }
 
 fn is_node_excluded(ctx: &RenderCtx<'_>, node_id: &str) -> bool {
-    if ctx.state.this_machine.hub && ctx.state.is_hub_node(node_id) {
+    if ctx.state.machine_role() == MachineRole::Hub && ctx.state.is_hub_node(node_id) {
         return false;
     }
     ctx.state.settings.as_ref().is_some_and(|s| {
@@ -391,7 +393,7 @@ pub(crate) fn node_menu_items(
     };
     let local_id = format!("{id_prefix}-local");
     let local_action = make_action(Some(LOCAL_NODE.to_string()));
-    let local_item = if ctx.state.this_machine.hub {
+    let local_item = if ctx.state.machine_role() == MachineRole::Hub {
         ctx.state.offers_hub().then(|| {
             let name = ctx.state.this_machine_label();
             hub_menu_item(ctx, local_id, name, LOCAL_NODE, local_action)
@@ -409,7 +411,9 @@ pub(crate) fn node_menu_items(
     )
     .checked(chosen.is_none())];
     items.extend(local_item);
+    let mut added_worker = false;
     items.extend(ctx.state.workers.iter().enumerate().map(|(index, worker)| {
+        added_worker = true;
         let slots = format!(
             "{}/{}",
             worker.telemetry.active_slots,
@@ -431,9 +435,16 @@ pub(crate) fn node_menu_items(
         entry.separator_before = index == 0;
         entry
     }));
-    if ctx.state.workers.is_empty() {
-        items.extend(ctx.state.features.settings.hub.workers.iter().enumerate().map(
-            |(index, worker)| {
+    items.extend(
+        ctx.state
+            .features
+            .settings
+            .hub
+            .workers
+            .iter()
+            .filter(|worker| !ctx.state.workers.iter().any(|local| local.id == worker.id))
+            .enumerate()
+            .map(|(index, worker)| {
                 let mut entry = MenuItem::new(
                     format!("{id_prefix}-{}", worker.id),
                     worker.name.clone(),
@@ -443,11 +454,10 @@ pub(crate) fn node_menu_items(
                 .hint(format!("{}/{}", worker.active_slots, worker.max_slots));
                 entry.icon = Some(IconKind::Server);
                 entry.icon_color = Some(worker_status_color(worker.status, ctx.tokens));
-                entry.separator_before = index == 0;
+                entry.separator_before = !added_worker && index == 0;
                 entry
-            },
-        ));
-    }
+            }),
+    );
     items
 }
 
@@ -507,7 +517,11 @@ pub(crate) fn node_chip(
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
     let current_name = ctx.state.node_name_of(task);
     let current_name = current_name.as_deref();
-    if explicit_req.is_none() && current_name.is_none() && ctx.state.workers.is_empty() {
+    if explicit_req.is_none()
+        && current_name.is_none()
+        && ctx.state.workers.is_empty()
+        && ctx.state.features.settings.hub.workers.is_empty()
+    {
         return None;
     }
     let display = match explicit_req {

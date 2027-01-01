@@ -42,8 +42,18 @@ struct Fleet {
 
 impl Fleet {
     fn load(state: &AppState) -> Result<Self, String> {
+        let nodes = if state.server.owns_workers() {
+            state
+                .db
+                .list_worker_nodes()?
+                .into_iter()
+                .filter(|n| n.moved_to_hub.is_none())
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Self {
-            nodes: state.db.list_worker_nodes()?,
+            nodes,
             excluded: state.db.get_settings()?.node_routing_excluded_nodes,
         })
     }

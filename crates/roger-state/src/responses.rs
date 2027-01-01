@@ -93,8 +93,11 @@ impl AppState {
                 self.apply_worker_reply(command, reply);
             }
             (ApiCommand::Hub(_), ApiResponse::Hub(reply)) => match reply {
-                HubReply::Info(info) => self.this_machine = *info,
-                HubReply::Workers(roster) => self.features.settings.hub.workers = roster.workers,
+                HubReply::Info(info) => self.apply_hub_info(*info, false),
+                HubReply::Setup(info) | HubReply::StopSetup(info) => {
+                    self.apply_hub_info(*info, true);
+                }
+                HubReply::Workers(roster) => self.apply_hub_workers(*roster),
                 HubReply::OpenPhoneApp(app) => self.features.settings.phone_app = Some(*app),
                 HubReply::UpdateStatus(status) | HubReply::Update(status) | HubReply::FollowMain(status) => {
                     self.features.settings.hub.update = Some(*status);
