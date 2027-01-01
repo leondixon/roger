@@ -311,8 +311,22 @@ async fn a_branch_behind_main_is_tested_with_main_and_main_can_break_it() {
     within_deadline(async {
         let f = gated(RULES).await;
         let (task, dir) = ready(&f, "fine alone").await;
-        commit(&dir, "user/src/extra.rs", "");
+        commit(
+            &dir,
+            "user/src/extra.rs",
+            "#[test]\nfn expects_old_answer() {\n    assert_eq!(base::answer(), 42);\n}\n",
+        );
+        commit(
+            &dir,
+            "user/src/lib.rs",
+            "mod extra;\n#[test]\nfn agrees() {\n    assert_eq!(base::answer(), 42);\n}\n",
+        );
         commit(&f.repo, "base/src/lib.rs", "pub fn answer() -> u32 {\n    7\n}\n");
+        commit(
+            &f.repo,
+            "user/src/lib.rs",
+            "#[test]\nfn agrees() {\n    assert_eq!(base::answer(), 7);\n}\n",
+        );
         let main = git(&f.repo, &["rev-parse", "HEAD"]);
 
         f.merge(&task.id, None).await;
@@ -892,6 +906,131 @@ async fn task_with_no_repo_id_uses_main_repo_checkout_on_real_worker() {
             execs.iter().all(|req| req.repo_id.as_deref() == Some(main_repo_id.as_str())),
             "expected all WorkerExecReq to resolve main repo_id {main_repo_id}: {execs:?}"
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn clean_branch_merges_when_main_already_fails_and_records_baseline_failures() {
+    within_deadline(async {
+        let f = gated(RULES).await;
+        let (task, dir) = ready(&f, "clean on red main").await;
+        commit(&dir, "other/src/extra.rs", "pub fn extra() -> u32 { 1 }\n");
+
+        let (status, body) = f.merge(&task.id, None).await;
+        assert_eq!(status, 202, "{body}");
+
+        let merged = settled(&f, &task.id).await;
+        assert!(merged.merged_at.is_some(), "{merged:?}");
+        let check = merged.merge_check.unwrap();
+        assert_eq!(check.state, MergeCheckState::Passed);
+        assert!(check.failed_tests.is_empty(), "{check:?}");
+        assert_eq!(check.baseline_failures, ["other stays_right"]);
+        assert_eq!(check.fix_attempts, 0);
+
+        let health_tasks = store::list_tasks_by_work_key_prefix(
+            &f.state.db,
+            super::main_health::WORK_KEY_PREFIX,
+        )
+        .unwrap();
+        assert_eq!(health_tasks.len(), 1, "{health_tasks:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn branch_adding_regression_on_red_main_bounces_with_only_new_failure() {
+    within_deadline(async {
+        let f = gated(RULES).await;
+        let (task, dir) = ready(&f, "adds regression on red main").await;
+        commit(
+            &dir,
+            "other/src/lib.rs",
+            "#[test]\nfn stays_right() {\n    assert_eq!(1, 2);\n}\n\n#[test]\nfn new_break() {\n    assert_eq!(3, 4);\n}\n",
+        );
+
+        let (status, body) = f.merge(&task.id, None).await;
+        assert_eq!(status, 202, "{body}");
+
+        let held = settled(&f, &task.id).await;
+        assert!(held.merged_at.is_none(), "{held:?}");
+        assert_eq!(code(&held), Some(MergeBlockerCode::ChecksFailed));
+        let check = held.merge_check.unwrap();
+        assert_eq!(check.failed_tests, ["other new_break"]);
+        assert_eq!(check.baseline_failures, ["other stays_right"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn two_branches_hitting_same_red_main_open_one_fix_main_thread() {
+    within_deadline(async {
+        let f = gated(RULES).await;
+        let (t1, d1) = ready(&f, "first clean branch").await;
+        commit(&d1, "other/src/first.rs", "pub fn a() {}\n");
+        let (t2, d2) = ready(&f, "second clean branch").await;
+        commit(&d2, "other/src/second.rs", "pub fn b() {}\n");
+
+        f.merge(&t1.id, None).await;
+        let m1 = settled(&f, &t1.id).await;
+        assert!(m1.merged_at.is_some(), "{m1:?}");
+        assert_eq!(
+            m1.merge_check.as_ref().unwrap().baseline_failures,
+            ["other stays_right"]
+        );
+
+        f.merge(&t2.id, None).await;
+        let m2 = settled(&f, &t2.id).await;
+        assert!(m2.merged_at.is_some(), "{m2:?}");
+        assert_eq!(
+            m2.merge_check.as_ref().unwrap().baseline_failures,
+            ["other stays_right"]
+        );
+
+        let health_tasks = store::list_tasks_by_work_key_prefix(
+            &f.state.db,
+            super::main_health::WORK_KEY_PREFIX,
+        )
+        .unwrap();
+        assert_eq!(health_tasks.len(), 1, "{health_tasks:?}");
+        assert_eq!(m1.merge_check.unwrap().fix_attempts, 0);
+        assert_eq!(m2.merge_check.unwrap().fix_attempts, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn moved_base_retests_only_the_overlapping_crate() {
+    within_deadline(async {
+        let f = gated(RULES).await;
+        let (release, runs_user, runs_other) = (
+            f.tmp.join("release"),
+            f.tmp.join("runs-user"),
+            f.tmp.join("runs-other"),
+        );
+        commit(&f.repo, "user/src/lib.rs", &waiting_test(&release, &runs_user));
+        commit(
+            &f.repo,
+            "other/src/lib.rs",
+            &waiting_test(&release, &runs_other),
+        );
+
+        let (task, dir) = ready(&f, "touches two crates").await;
+        commit(&dir, "user/src/extra.rs", "pub fn u() {}\n");
+        commit(&dir, "other/src/extra.rs", "pub fn o() {}\n");
+
+        f.merge(&task.id, None).await;
+        started(&runs_user).await;
+        started(&runs_other).await;
+
+        commit(&f.repo, "other/src/moved.rs", "pub fn m() {}\n");
+        std::fs::write(&release, "").unwrap();
+
+        let merged = settled(&f, &task.id).await;
+        assert!(merged.merged_at.is_some(), "{merged:?}");
+        assert_eq!(runs_in(&runs_user), 1);
+        assert_eq!(runs_in(&runs_other), 2);
+        assert_eq!(merged.merge_check.unwrap().crates, ["other", "user"]);
     })
     .await;
 }

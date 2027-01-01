@@ -2343,3 +2343,31 @@ fn a_permission_card_sends_a_prompt_into_its_thread() {
     shots(&mut app, "permission-card-follow-up");
     send_from_open_card(&mut app, "t1", "Skip the slow ones");
 }
+
+#[test]
+fn a_thread_queued_for_a_worker_shows_that_workers_pill() {
+    let mut state = loaded();
+    state.workers = vec![WorkerNodeView {
+        id: "w1".into(),
+        name: "Mac Mini".into(),
+        status: WorkerNodeStatus::Online,
+        ..Default::default()
+    }];
+    state.features.settings.hub.workers = vec![HubWorkerView {
+        id: "w2".into(),
+        name: "omarchy".into(),
+        ..Default::default()
+    }];
+    for task in &mut state.tasks {
+        match task.id.as_str() {
+            "t2" => task.requested_node_id = Some("w1".into()),
+            "t3" => task.node_id = Some("w2".into()),
+            _ => {}
+        }
+    }
+    let mut app = harness(state);
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("badge \"Mac Mini\""), "{tree}");
+    assert!(tree.contains("badge \"omarchy\""), "{tree}");
+    shots(&mut app, "dock-worker-pills");
+}

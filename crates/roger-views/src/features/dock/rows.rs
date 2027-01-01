@@ -414,36 +414,10 @@ fn badges(dock: &Dock<'_, '_>, task: &OrchTask, open_row: bool) -> Vec<Element> 
 }
 
 fn machine_tag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
-    let tokens = ctx.tokens;
-    let resolved_node = task
-        .node_name
-        .as_deref()
-        .filter(|name| !name.is_empty())
-        .or_else(|| {
-            let id = task
-                .node_id
-                .as_deref()
-                .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("local"))?;
-            ctx.state
-                .workers
-                .iter()
-                .find(|w| w.id == id)
-                .map(|w| w.name.as_str())
-                .or_else(|| {
-                    ctx.state
-                        .features
-                        .settings
-                        .hub
-                        .workers
-                        .iter()
-                        .find(|w| w.id == id)
-                        .map(|w| w.name.as_str())
-                })
-        });
-    let node = resolved_node?;
+    let node = ctx.state.node_name_of(task)?;
     let mut node_tag = tag(
-        node,
-        tokens.text_secondary,
+        &node,
+        ctx.tokens.text_secondary,
         Some(&format!("Runs on {node}")),
     );
     node_tag.style = node_tag.style.h(14.0).max_w(100.0).min_w(0.0).clip();

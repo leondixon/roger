@@ -15,11 +15,27 @@ const WORKSPACE_WIDE_FILES: [&str; 4] = [
 ];
 const WORKSPACE_WIDE_DIR: &str = ".cargo/";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependentsPolicy {
+    #[default]
+    All,
+    Direct,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AffectedCrates {
+    pub test: Vec<String>,
+    pub compile: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GateRules {
     #[serde(default = "default_timeout_minutes")]
     pub timeout_minutes: u64,
+    #[serde(default)]
+    pub dependents: DependentsPolicy,
     #[serde(default)]
     pub prepare: Vec<PrepareStep>,
     #[serde(default)]
@@ -48,6 +64,8 @@ struct RuleFile {
     #[serde(default = "default_timeout_minutes")]
     timeout_minutes: u64,
     #[serde(default)]
+    dependents: DependentsPolicy,
+    #[serde(default)]
     prepare: Vec<PrepareStep>,
     #[serde(default)]
     paths: Vec<PathRule>,
@@ -74,6 +92,7 @@ pub fn parse_rules(text: &str) -> Result<GateRules, String> {
     }
     Ok(GateRules {
         timeout_minutes: file.timeout_minutes,
+        dependents: file.dependents,
         prepare: file.prepare,
         paths: file.paths,
     })
@@ -163,6 +182,44 @@ impl CrateGraph {
         for file in changed_files {
             affected.extend(self.directly_affected(file, rules)?);
         }
+        Ok(self.transitive_dependents(affected).into_iter().collect())
+    }
+
+    pub fn affected_split(
+        &self,
+        changed_files: &[String],
+        rules: &GateRules,
+    ) -> Result<AffectedCrates, String> {
+        let mut direct_owners = BTreeSet::new();
+        for file in changed_files {
+            direct_owners.extend(self.directly_affected(file, rules)?);
+        }
+        match rules.dependents {
+            DependentsPolicy::All => Ok(AffectedCrates {
+                test: self
+                    .transitive_dependents(direct_owners)
+                    .into_iter()
+                    .collect(),
+                compile: Vec::new(),
+            }),
+            DependentsPolicy::Direct => {
+                let mut test = direct_owners.clone();
+                for name in &direct_owners {
+                    if let Some(member) = self.crates.get(name) {
+                        test.extend(member.dependents.iter().cloned());
+                    }
+                }
+                let all = self.transitive_dependents(test.clone());
+                let compile = all.difference(&test).cloned().collect();
+                Ok(AffectedCrates {
+                    test: test.into_iter().collect(),
+                    compile,
+                })
+            }
+        }
+    }
+
+    fn transitive_dependents(&self, mut affected: BTreeSet<String>) -> BTreeSet<String> {
         let mut pending: Vec<String> = affected.iter().cloned().collect();
         while let Some(name) = pending.pop() {
             for dependent in self
@@ -176,7 +233,7 @@ impl CrateGraph {
                 }
             }
         }
-        Ok(affected.into_iter().collect())
+        affected
     }
 
     pub fn all(&self) -> Vec<String> {
@@ -392,5 +449,49 @@ mod tests {
         }
         let rules = parse_rules("selector = \"cargo\"").expect("minimal rules");
         assert_eq!(rules.timeout_minutes, DEFAULT_TIMEOUT_MINUTES);
+        assert_eq!(rules.dependents, DependentsPolicy::All);
+    }
+
+    #[test]
+    fn affected_split_respects_dependents_policy() {
+        let metadata = serde_json::json!({
+            "workspace_root": "/repo",
+            "packages": [
+                { "name": "base", "manifest_path": "/repo/crates/base/Cargo.toml", "dependencies": [] },
+                {
+                    "name": "mid",
+                    "manifest_path": "/repo/crates/mid/Cargo.toml",
+                    "dependencies": [{ "name": "base", "path": "/repo/crates/base" }]
+                },
+                {
+                    "name": "top",
+                    "manifest_path": "/repo/crates/top/Cargo.toml",
+                    "dependencies": [{ "name": "mid", "path": "/repo/crates/mid" }]
+                },
+            ]
+        });
+        let graph = CrateGraph::from_metadata(&metadata.to_string()).expect("graph");
+        let changed = files(&["crates/base/src/lib.rs"]);
+
+        let all_rules = parse_rules("selector = \"cargo\"\ndependents = \"all\"\n").expect("all");
+        assert_eq!(
+            graph.affected_split(&changed, &all_rules).expect("split all"),
+            AffectedCrates {
+                test: files(&["base", "mid", "top"]),
+                compile: Vec::new(),
+            }
+        );
+
+        let direct_rules =
+            parse_rules("selector = \"cargo\"\ndependents = \"direct\"\n").expect("direct");
+        assert_eq!(
+            graph
+                .affected_split(&changed, &direct_rules)
+                .expect("split direct"),
+            AffectedCrates {
+                test: files(&["base", "mid"]),
+                compile: files(&["top"]),
+            }
+        );
     }
 }
