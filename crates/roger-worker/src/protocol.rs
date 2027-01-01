@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 
-pub const WORKER_PROTOCOL_VERSION: u32 = 2;
+pub const WORKER_PROTOCOL_VERSION: u32 = 3;
+/// why: the library default of 16 MiB dropped the connection on one large file or report.
+pub const MAX_SESSION_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_WORKER_PORT: u16 = 47822;
 pub const TURN_OUTCOME_PAUSED_FOR_LOAD: &str = "paused_for_load";
 
@@ -435,7 +437,7 @@ pub struct FinishedTurn {
     pub tool_calls: Vec<ToolCallRecord>,
 }
 
-/// why: sent first on every connection; a worker that never sends it cannot keep a turn's result.
+/// why: sent on every connection, after the kept results; a worker that never sends it cannot keep a turn's result.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReturnReport {
     #[serde(default)]
@@ -711,6 +713,8 @@ pub enum WorkerToHubFrame {
         #[serde(default)]
         staged_files: Vec<StagedMediaFile>,
     },
+    #[serde(rename = "mcp:http_cancel")]
+    McpHttpCancel { req_id: String },
     #[serde(rename = "repo:checkout_updated")]
     CheckoutUpdated {
         repo_id: String,
@@ -889,6 +893,10 @@ impl std::fmt::Debug for WorkerToHubFrame {
                 .field("bearer_token", &"[REDACTED]")
                 .field("body", body)
                 .field("staged_files", staged_files)
+                .finish(),
+            Self::McpHttpCancel { req_id } => f
+                .debug_struct("McpHttpCancel")
+                .field("req_id", req_id)
                 .finish(),
             Self::CheckoutUpdated { repo_id, state } => f
                 .debug_struct("CheckoutUpdated")
