@@ -5,7 +5,7 @@ use crate::app::{ServerState, AuthContext};
 use crate::events::ServerEvent;
 use axum::{
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{close_code, CloseFrame, Message, WebSocket, WebSocketUpgrade},
         Extension, State,
     },
     response::IntoResponse,
@@ -99,7 +99,7 @@ async fn handle_socket(socket: WebSocket, state: ServerState, device: Option<Str
         }
     }
 
-    let send_task = tokio::spawn(async move {
+    let mut send_task = tokio::spawn(async move {
         loop {
             match rx.recv().await {
                 Ok(ev) => {
@@ -117,19 +117,33 @@ async fn handle_socket(socket: WebSocket, state: ServerState, device: Option<Str
                         }
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                // why: the missed events are gone, so the client has to reconnect and load again.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let close = CloseFrame {
+                        code: close_code::AGAIN,
+                        reason: "missed events".into(),
+                    };
+                    let _ = sender.send(Message::Close(Some(close))).await;
+                    break;
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     });
 
     loop {
-        let next = match revoked.as_mut() {
-            Some(rx) => tokio::select! {
-                msg = receiver.next() => msg,
-                _ = rx.recv() => break,
-            },
-            None => receiver.next().await,
+        let was_revoked = async {
+            match revoked.as_mut() {
+                Some(rx) => {
+                    let _ = rx.recv().await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let next = tokio::select! {
+            msg = receiver.next() => msg,
+            () = was_revoked => break,
+            _ = &mut send_task => break,
         };
         let Some(Ok(msg)) = next else { break };
         match msg {
@@ -172,4 +186,58 @@ async fn handle_socket(socket: WebSocket, state: ServerState, device: Option<Str
     }
 
     send_task.abort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::agent_registry::AgentRegistry;
+    use std::time::Duration;
+    use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message as Frame};
+
+    const MORE_THAN_THE_HUB_HOLDS: usize = 600;
+
+    #[tokio::test]
+    async fn a_client_that_missed_events_is_disconnected_so_it_loads_again() {
+        let dir = std::env::temp_dir().join(format!("roger-ws-lag-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Database::open(&dir).unwrap();
+        let agents = AgentRegistry::open(&dir).unwrap();
+        let state = crate::coordination::state::AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        let app = crate::test_app::build_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/api/ws", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let delta = |text: &str| ServerEvent::ChatDelta {
+            chat_id: "chat".into(),
+            text: text.into(),
+        };
+        loop {
+            state.events.publish(delta("ready?"));
+            let heard = tokio::time::timeout(Duration::from_millis(50), socket.next()).await;
+            if heard.is_ok() {
+                break;
+            }
+        }
+        // why: this runtime has one thread, so the socket cannot keep up until the loop ends.
+        for _ in 0..MORE_THAN_THE_HUB_HOLDS {
+            state.events.publish(delta("flood"));
+        }
+
+        let closed = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Frame::Close(frame))) => return frame,
+                    Some(Ok(_)) => {}
+                    other => panic!("the socket ended without a close message: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("a client that missed events must not stay connected");
+        assert_eq!(closed.unwrap().code, CloseCode::Again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
