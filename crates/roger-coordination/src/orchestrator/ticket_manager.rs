@@ -6,17 +6,18 @@ use super::runner::{
     spawn_restart_resume_turn, spawn_task_turn, spawn_task_turn_with_attachments,
 };
 use super::spawn::is_hub_node;
-use super::store::{self, CreateOrchTaskParams, QueuedStart, UpdateOrchTaskParams};
+use super::store::{self, CreateOrchTaskParams, HeldTurn, QueuedStart, UpdateOrchTaskParams};
 use super::ticket_graph::{
     build_ticket_waves, TicketReadiness, TicketWaveCandidate, TicketWaveResponse,
 };
-use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
+use super::types::{ConflictResolution, MergeCheck, OrchEvent, OrchTask, OrchTaskStatus};
 use super::update_hold::{UpdateHold, HUB_UPDATE_WAIT_REASON};
 use crate::models::{AppSettings, Project};
 use crate::state::AppState;
 use crate::integrations::external::{ExternalIntegrations, LinearIssueScope, LinearUpdateReq};
 use crate::models::Attachment;
 use crate::runtime::compute_monitor::{evaluate_thread_cap, AutoPauseTrigger};
+use crate::workspace::git_diff::MergeStrategy;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex as StdMutex, OnceLock};
@@ -491,6 +492,98 @@ pub(super) async fn place_follow_up(
         );
     }
     start_held_or_wait(state, task, &start).await?;
+    store::get_task(&state.db, &task.id)?.ok_or_else(|| format!("Task '{}' not found", task.id))
+}
+
+pub(super) async fn place_resolution(
+    state: &AppState,
+    task: &OrchTask,
+    prompt: &str,
+    resolution: ConflictResolution,
+) -> Result<OrchTask, String> {
+    if let Some(refusal) = super::blockers::refusal(task) {
+        return Err(refusal);
+    }
+    super::home::must_run_here(&state.db, &task.id)?;
+    let _starts = state.orchestrator.lock_starts().await;
+    if state.orchestrator.is_task_busy(&task.id).await {
+        return Err(format!("Task '{}' is already running", task.id));
+    }
+    if state.orchestrator.is_merge_active(&task.id).await {
+        return Err(format!(
+            "Task '{}' is already running a merge — try again when it finishes",
+            task.id
+        ));
+    }
+    let mut start = store::queued_start(&state.db, &task.id)?.unwrap_or_default();
+    start.held = Some(HeldTurn {
+        keeps_resolution: true,
+        pinned: start.held.is_some_and(|h| h.pinned),
+    });
+    store::hold_prompt(&state.db, &task.id, prompt)?;
+    store::set_queued_start(&state.db, &task.id, &start)?;
+    state.orchestrator.clear_queued_merge_state(&task.id).await;
+    let task = store::update_task(
+        &state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            error: Some(None),
+            merge_queued: Some(false),
+            merge_queued_strategy: Some(None),
+            acknowledged_at: Some(None),
+            merge_blocker: Some(None),
+            conflict_resolution: Some(Some(resolution)),
+            ..Default::default()
+        },
+    )?
+    .ok_or_else(|| format!("Task '{}' not found", task.id))?;
+    start_held_or_wait(state, &task, &start).await?;
+    store::get_task(&state.db, &task.id)?.ok_or_else(|| format!("Task '{}' not found", task.id))
+}
+
+pub(super) async fn place_merge_fix(
+    state: &AppState,
+    task: &OrchTask,
+    prompt: &str,
+    check: MergeCheck,
+) -> Result<OrchTask, String> {
+    if let Some(refusal) = super::blockers::refusal(task) {
+        return Err(refusal);
+    }
+    super::home::must_run_here(&state.db, &task.id)?;
+    let _starts = state.orchestrator.lock_starts().await;
+    if state.orchestrator.is_task_busy(&task.id).await {
+        return Err(format!("Task '{}' is already running", task.id));
+    }
+    if state.orchestrator.is_merge_active(&task.id).await {
+        return Err(format!(
+            "Task '{}' is already running a merge — try again when it finishes",
+            task.id
+        ));
+    }
+    let mut start = store::queued_start(&state.db, &task.id)?.unwrap_or_default();
+    start.held = Some(HeldTurn {
+        keeps_resolution: false,
+        pinned: start.held.is_some_and(|h| h.pinned),
+    });
+    store::hold_prompt(&state.db, &task.id, prompt)?;
+    store::set_queued_start(&state.db, &task.id, &start)?;
+    let task = store::update_task(
+        &state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            error: Some(None),
+            merge_queued: Some(true),
+            merge_queued_strategy: Some(Some(MergeStrategy::Default.as_str().to_string())),
+            merge_check: Some(Some(check)),
+            ..Default::default()
+        },
+    )?
+    .ok_or_else(|| format!("Task '{}' not found", task.id))?;
+    state
+        .orchestrator
+        .publish_event(state, OrchEvent::TaskUpdated { task: task.clone() });
+    start_held_or_wait(state, &task, &start).await?;
     store::get_task(&state.db, &task.id)?.ok_or_else(|| format!("Task '{}' not found", task.id))
 }
 
