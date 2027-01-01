@@ -361,6 +361,14 @@ fn secrets_are_typed_without_reaching_the_accessibility_tree() {
     ];
     for (section, field, secret) in secrets {
         open_at(app.state_mut(), section);
+        if field == "settings-field-hub-token" {
+            app.state_mut()
+                .features
+                .settings
+                .draft
+                .expanded_workers
+                .insert("__hub__".into());
+        }
         run(
             &mut app,
             json!([
@@ -756,6 +764,12 @@ fn worker_and_hub_mismatches_surface_banner_badge_and_workers_guidance_in_dark_a
         clicked(&mut app, "version-mismatch-open-workers"),
         UiAction::OpenSettings(SettingsSection::Workers)
     );
+    app.state_mut()
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("__hub__".into());
     run(
         &mut app,
         json!([
@@ -1147,6 +1161,12 @@ fn hub_transfer_preselects_the_machine_with_no_project_work() {
             })
             .collect();
         open_at(&mut state, SettingsSection::Workers);
+        state
+            .features
+            .settings
+            .draft
+            .expanded_workers
+            .insert("__hub__".into());
         let mut app = harness(state);
         app.set_viewport(Size::new(1280.0, 2400.0));
         run(
@@ -1369,6 +1389,12 @@ fn a_phone_is_paired_from_the_hub_settings() {
     let mut app = harness(state);
     app.state_mut()
         .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+    app.state_mut()
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("__hub__".into());
 
     let UiAction::Custom(pair) = clicked(&mut app, "hub-pair-phone") else {
         panic!("the button pairs a phone");
@@ -1414,6 +1440,12 @@ fn a_mac_is_revoked_from_the_device_list() {
     let mut app = harness(hub_state());
     app.state_mut()
         .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+    app.state_mut()
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("__hub__".into());
     let effects = app.state_mut().take_effects();
     assert!(effects.iter().any(|effect| matches!(
         effect,
@@ -1470,6 +1502,12 @@ fn a_mac_is_paired_from_the_hub_settings() {
     let mut app = harness(hub_state());
     app.state_mut()
         .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+    app.state_mut()
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("__hub__".into());
 
     let UiAction::Custom(pair) = clicked(&mut app, "hub-pair-mac") else {
         panic!("the button pairs a Mac");
@@ -1497,6 +1535,12 @@ fn on_the_hub(update: HubUpdateStatus) -> TestHarness<impl ViewRenderer> {
     let mut state = live();
     state.this_machine.hub = true;
     state.apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+    state
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("__hub__".into());
     state.apply_response(
         &ApiCommand::from(HubCommand::UpdateStatus {}),
         ApiResponse::Hub(HubReply::UpdateStatus(Box::new(update))),
@@ -1661,6 +1705,12 @@ fn the_hub_is_asked_about_updates_only_with_a_hub_and_an_older_one_shows_nothing
         },
     );
     assert_eq!(member.status_toast, None);
+    member
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("__hub__".into());
     let mut app = harness(member);
     run(
         &mut app,
@@ -1827,4 +1877,122 @@ fn workers_collapsed_and_expanded_cards_with_hub_toggle() {
         ]),
     );
     shots(&mut app, "workers-expanded-list");
+}
+
+#[test]
+fn machines_tab_hub_collapsed_and_expanded_with_client_and_phone_view() {
+    use roger_state::{HubEvent, HubProbeOutcome};
+
+    let mut state = seeded();
+    state.this_machine = HubInfo {
+        hub: false,
+        name: "MacBook Pro".into(),
+        machine_id: "client-1".into(),
+        version: "0.2.0".into(),
+        commit: Some("1234567".into()),
+        no_project_work: false,
+    };
+    state.apply_hub_event(HubEvent::ConnectFinished {
+        address: "http://100.64.1.2:47821".into(),
+        outcome: HubProbeOutcome::Connected(HubInfo {
+            hub: true,
+            name: "Studio Hub".into(),
+            machine_id: "hub-1".into(),
+            version: "0.2.0".into(),
+            commit: Some("abcdef1".into()),
+            no_project_work: false,
+        }),
+        saved_token: true,
+        at_ms: 1_798_365_900_000,
+    });
+    state.features.settings.hub.update = Some(hub_update(HubUpdateState::UpToDate, None));
+    state.workers = vec![WorkerNodeView {
+        id: "mini".into(),
+        name: "Mac Mini".into(),
+        tailscale_url: "http://100.64.1.10:47822".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Online,
+        config_in_sync: true,
+        max_slots_override: Some(4),
+        capabilities: WorkerCapabilities {
+            supports_terminal: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    open_at(&mut state, SettingsSection::Workers);
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 900.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "settings-nav-workers", "label_contains": "Machines" },
+            { "op": "assert_node", "test_id": "workers-list" },
+            { "op": "assert_node", "test_id": "workers-hub" },
+            { "op": "assert_node", "test_id": "hub-status", "label_contains": "Connected to Studio Hub" },
+            { "op": "assert_node", "test_id": "worker-mini" },
+            { "op": "assert_node", "test_id": "machine-client", "label_contains": "MacBook Pro" },
+            { "op": "assert_node", "test_id": "local-no-project-work" },
+            { "op": "assert_absent", "test_id": "hub-connect" },
+            { "op": "assert_absent", "test_id": "hub-follow-main" },
+            { "op": "assert_absent", "test_id": "hub-pair-phone" },
+            { "op": "assert_absent", "test_id": "client-open-terminal" }
+        ]),
+    );
+
+    let frame = app.render_frame().unwrap();
+    let list_y = frame.ui_tree.find_by_test_id("workers-list").unwrap().bounds.y;
+    let routing_y = frame
+        .ui_tree
+        .find_by_test_id("workers-routing")
+        .unwrap()
+        .bounds
+        .y;
+    assert!(list_y < routing_y, "machines list should appear above routing");
+
+    let hub_h = frame.ui_tree.find_by_test_id("workers-hub").unwrap().bounds.height;
+    let worker_h = frame.ui_tree.find_by_test_id("worker-mini").unwrap().bounds.height;
+    let client_h = frame
+        .ui_tree
+        .find_by_test_id("machine-client")
+        .unwrap()
+        .bounds
+        .height;
+    assert!(
+        (hub_h - worker_h).abs() <= 4.0,
+        "collapsed hub height ({hub_h}) should match worker card height ({worker_h})"
+    );
+    assert!(
+        (client_h - worker_h).abs() <= 4.0,
+        "collapsed client height ({client_h}) should match worker card height ({worker_h})"
+    );
+    shots(&mut app, "machines-collapsed");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "hub-toggle" },
+            { "op": "assert_node", "test_id": "hub-connect" },
+            { "op": "assert_node", "test_id": "hub-disconnect" },
+            { "op": "assert_node", "test_id": "hub-test" },
+            { "op": "assert_node", "test_id": "hub-follow-main" },
+            { "op": "assert_node", "test_id": "hub-pair-phone" },
+            { "op": "assert_node", "test_id": "workers-hub-open-terminal" },
+            { "op": "click", "test_id": "client-machine-toggle" },
+            { "op": "assert_node", "test_id": "client-open-terminal" },
+            { "op": "assert_node", "test_id": "client-build-info", "label_contains": "v0.2.0 · 1234567" }
+        ]),
+    );
+    shots(&mut app, "machines-expanded");
+
+    app.set_viewport(Size::new(390.0, 844.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "workers-hub" },
+            { "op": "assert_node", "test_id": "worker-mini" },
+            { "op": "assert_absent", "test_id": "machine-client" }
+        ]),
+    );
 }
