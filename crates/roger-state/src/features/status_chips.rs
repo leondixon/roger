@@ -3,7 +3,9 @@ use crate::logic::integrations::linear_mentions::linear_context_item;
 use crate::logic::integrations::linear_relations::{
     extract_linear_blocking_relations, BlockingRelations,
 };
-use crate::logic::threads::assignments::assigned_issue_key;
+use crate::logic::threads::assignments::{
+    assigned_issue_key, holds_assignment, internal_ticket_id, thread_ticket_id,
+};
 use crate::logic::threads::status_ref_text::{is_status_ref, is_thread_ref};
 use crate::logic::threads::thread_context::{build_thread_context_item, ThreadContextOptions};
 use crate::logic::threads::thread_status::describe_thread_status;
@@ -12,7 +14,7 @@ use crate::logic::threads::ticket_status::{
 };
 use crate::AppState;
 use roger_protocol::{
-    AttachedContextItem, LinearWorkspace, StatusRefFound, StatusRefItem, StatusRefTone,
+    AttachedContextItem, LinearWorkspace, OrchStandaloneChat, StatusRefFound, StatusRefItem, StatusRefTone,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeSet;
@@ -177,7 +179,47 @@ fn collect_mentioned(
     }
 }
 
+fn collect_code_threads(text: &str, out: &mut BTreeSet<String>) {
+    if !text.contains('`') || text.len() > MAX_REF_SCAN_BYTES {
+        return;
+    }
+    let mentioned = split_status_refs(&text.replace('`', " "), None)
+        .into_iter()
+        .filter_map(|segment| segment.status_ref)
+        .filter(|reference| is_thread_ref(reference));
+    out.extend(mentioned);
+}
+
 impl AppState {
+    pub fn thread_ticket(&self, thread_id: &str) -> Option<String> {
+        thread_ticket_id(self.task_by_id(thread_id)?, &self.ticket_prefixes())
+    }
+
+    pub fn thread_tickets(&self) -> Vec<(String, String)> {
+        let prefixes = self.ticket_prefixes();
+        let workspace = self.features.linear.workspace.as_ref();
+        let is_linear_key = |key: &str| {
+            let team = key.split_once('-').map_or(key, |(team, _)| team);
+            workspace.is_some_and(|ws| ws.team_keys.iter().any(|known| known == team))
+        };
+        let threads = || {
+            self.tasks
+                .iter()
+                .chain(&self.history_tasks)
+                .chain(&self.failed_tasks)
+        };
+        let assigned = |held: bool| {
+            threads()
+                .filter(move |task| holds_assignment(task) == held)
+                .filter_map(|task| Some((assigned_issue_key(task)?.to_string(), task.id.clone())))
+        };
+        let internal = threads().filter_map(|task| {
+            let key = internal_ticket_id(task, &prefixes).filter(|key| !is_linear_key(key))?;
+            Some((key, task.id.clone()))
+        });
+        assigned(true).chain(assigned(false)).chain(internal).collect()
+    }
+
     pub fn reference_chip(&self, reference: &str, written: &str) -> ReferenceChip {
         let chip =
             |name: &str, status: Option<String>, original: Option<String>, tone, ticket, gone| {
@@ -401,8 +443,21 @@ impl AppState {
             .saturating_sub(MAX_REF_SCAN_MESSAGES);
         for message in &self.features.chats.messages[chat_start..] {
             collect_mentioned(&message.content, workspace, &mut shown);
+            collect_code_threads(&message.content, &mut shown);
+        }
+        if let Some(chat) = self.shown_standalone_chat() {
+            let start = chat.messages.len().saturating_sub(MAX_REF_SCAN_MESSAGES);
+            for message in chat.messages[start..].iter().filter(|m| m.role != "user") {
+                collect_mentioned(&message.content, workspace, &mut shown);
+                collect_code_threads(&message.content, &mut shown);
+            }
         }
         shown
+    }
+
+    fn shown_standalone_chat(&self) -> Option<&OrchStandaloneChat> {
+        self.active_standalone_chat()
+            .filter(|_| self.features.chats.standalone_open)
     }
 
     fn shown_references_key(&self) -> u64 {
@@ -435,6 +490,12 @@ impl AppState {
             .messages
             .last()
             .map(|m| (&m.id, m.content.len()))
+            .hash(&mut h);
+        self.shown_standalone_chat()
+            .map(|chat| {
+                let last = chat.messages.last().map(|m| (&m.id, m.content.len()));
+                (&chat.id, chat.messages.len(), last)
+            })
             .hash(&mut h);
         self.features.cards.reply_cards.len().hash(&mut h);
         self.features

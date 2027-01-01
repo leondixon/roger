@@ -112,6 +112,12 @@ pub struct IssueLinks<'a> {
     pub team_keys: &'a [String],
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ThreadTicket {
+    pub key: String,
+    pub thread_id: String,
+}
+
 pub type ImageKeys<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 #[derive(Clone, Copy, Default)]
@@ -122,6 +128,7 @@ pub struct MdOptions<'a> {
     pub resolve_image: Option<&'a ImageKeys<'a>>,
     pub domain_chips: bool,
     pub issues: Option<IssueLinks<'a>>,
+    pub thread_mentions: Option<&'a [ThreadTicket]>,
 }
 
 impl MdOptions<'_> {
@@ -135,6 +142,7 @@ impl MdOptions<'_> {
             issues.url_key.hash(&mut h);
             issues.team_keys.hash(&mut h);
         }
+        self.thread_mentions.hash(&mut h);
         input.len().hash(&mut h);
         input.hash(&mut h);
         h.finish()
@@ -144,8 +152,12 @@ impl MdOptions<'_> {
         let (url_key, teams) = self
             .issues
             .map_or(("", String::new()), |i| (i.url_key, i.team_keys.join(",")));
+        let threads = self.thread_mentions.map(|tickets| {
+            let pairs = tickets.iter().map(|t| format!("{}={}", t.key, t.thread_id));
+            pairs.collect::<Vec<_>>().join(",")
+        });
         format!(
-            "{}{}\0{}\0{}\0{url_key}:{teams}",
+            "{}{}\0{}\0{}\0{url_key}:{teams}\0{threads:?}",
             u8::from(self.mentions),
             u8::from(self.domain_chips),
             self.bot_names.join("\u{1}"),

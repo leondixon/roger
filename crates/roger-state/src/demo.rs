@@ -11,7 +11,7 @@ use roger_protocol::{
     CatchUpSource, Chat, ExternalIntegrationsStatus, IntegrationCheck, IntegrationsStatusResponse,
     LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState, LoadCaps, LoadStage,
     OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion, OrchStandaloneChat,
-    OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchSuggestedAction, OrchTask,
+    OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchSuggestedAction, ClankProgress, OrchTask,
     OrchTaskBlocker, OrchTaskMessage, OrchTaskStatus, OrchTaskStep, OrchThreadProposal, OriginSync, PermissionOption,
     PermissionRequestEvent, Project, ProjectOriginStatus, ProjectRepoIndex, RepoDomainNode,
     RoutingSlot, SlackConversationKind, SlackMessage, SlackStatus, SlackThread,
@@ -293,7 +293,14 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-25T10:30:00Z".to_string(),
             updated_at: "2026-12-25T13:55:00Z".to_string(),
-..Default::default()
+clank: Some(ClankProgress {
+                total: 5,
+                merged: 3,
+                running: 1,
+                retrying: 1,
+                ..Default::default()
+            }),
+            ..Default::default()
 },
         OrchTask {
             id: "otask_fruit_2".to_string(),

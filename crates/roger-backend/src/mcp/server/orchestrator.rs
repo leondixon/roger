@@ -839,7 +839,11 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                             "properties": {
                                 "title": { "type": "string" },
                                 "prompt": { "type": "string", "description": "Everything the writer needs; it sees only this." },
-                                "work_type": { "type": "string", "description": "Optional Work Type Index slug for this slice (defaults to 'bounded_feature')." }
+                                "work_type": { "type": "string", "description": "Optional Work Type Index slug for this slice (defaults to 'bounded_feature')." },
+                                "key": { "type": "string", "description": "Clank: a short unique name for this slice. Setting it on any item makes the call a Clank plan, which Roger checks before anything starts." },
+                                "owns": { "type": "array", "items": { "type": "string" }, "description": "Clank: repo-relative files or globs only this slice may change. No two slices may own the same file." },
+                                "depends_on": { "type": "array", "items": { "type": "string" }, "description": "Clank: keys of slices that must be merged before this one starts." },
+                                "checks": { "type": "array", "items": { "type": "string" }, "description": "Clank: commands this slice must run and pass." }
                             },
                             "required": ["title", "prompt"],
                             "additionalProperties": false
@@ -1609,11 +1613,23 @@ async fn spawn_own_subthreads(
 async fn run_writers(state: &AppState, task_id: &str, args: &Value) -> Result<Value, String> {
     let slices = serde_json::from_value(args.get("items").cloned().unwrap_or_default())
         .map_err(|e| format!("Invalid 'items' array: {e}"))?;
-    let writers = build_teams::run_writers(state, task_id, slices).await?;
-    Ok(json!({
-        "writers": writers,
-        "next": "End your turn now. You are resumed when all writers have finished, with their branches merged into yours.",
-    }))
+    Ok(match build_teams::run_writers_or_clank(state, task_id, slices).await? {
+        build_teams::WritersRun::Writers(writers) => json!({
+            "writers": writers,
+            "next": "End your turn now. You are resumed when all writers have finished, with their branches merged into yours.",
+        }),
+        build_teams::WritersRun::Accepted(ledger) => json!({
+            "accepted": true,
+            "ledger": ledger,
+            "next": "End your turn now. Roger runs the slices in parallel, merges each as it finishes and resumes you when all are merged or handed back.",
+        }),
+        build_teams::WritersRun::Refused(refusal) => json!({
+            "accepted": false,
+            "refusal": refusal,
+            "message": refusal.to_string(),
+            "next": "Do this work in this thread yourself, or fix the plan and call task_run_writers again.",
+        }),
+    })
 }
 
 async fn group_threads(state: &AppState, args: &Value) -> Result<Value, String> {

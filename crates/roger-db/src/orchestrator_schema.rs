@@ -732,6 +732,45 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate orch_task_waits.require_merge: {e}"))?;
     }
+    let has_clank_mode: bool = conn
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('orch_tasks') WHERE name='clank_mode'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("inspect orch_tasks.clank_mode: {e}"))?;
+    if !has_clank_mode {
+        conn.execute(
+            "ALTER TABLE orch_tasks ADD COLUMN clank_mode TEXT NOT NULL DEFAULT 'auto' CHECK (clank_mode IN ('auto', 'on', 'off'))",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_tasks.clank_mode: {e}"))?;
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS orch_clank_slices (
+            lead_task_id TEXT NOT NULL,
+            key TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            work_type TEXT NOT NULL,
+            owns_json TEXT NOT NULL,
+            depends_on_json TEXT NOT NULL DEFAULT '[]',
+            checks_json TEXT NOT NULL DEFAULT '[]',
+            state TEXT NOT NULL CHECK (state IN ('waiting', 'running', 'merging', 'merged', 'handed_back', 'cancelled')),
+            attempt INTEGER NOT NULL DEFAULT 0,
+            slot TEXT NOT NULL,
+            task_id TEXT,
+            last_error TEXT,
+            stray_files_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (lead_task_id, key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_orch_clank_slices_task
+            ON orch_clank_slices(task_id);",
+    )
+    .map_err(|e| format!("create orch_clank_slices: {e}"))?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS sync_machines(
             id TEXT PRIMARY KEY, name TEXT NOT NULL, home_machine_id TEXT);",

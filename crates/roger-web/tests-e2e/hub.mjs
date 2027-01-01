@@ -185,7 +185,7 @@ try {
   });
 
   await mkdir(outDir, { recursive: true });
-  await page.goto(`${origin}/m/`);
+  await page.goto(`${origin}/m/?canvas`);
   await page.waitForSelector("#pair-form", { timeout: 15000 });
   check(true, "an unpaired phone is asked for a code");
   await writeFile(join(outDir, "hub-pairing.png"), await page.screenshot());
