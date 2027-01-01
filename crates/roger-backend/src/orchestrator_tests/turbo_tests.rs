@@ -113,6 +113,7 @@ async fn turbo_lead(f: &Fixture, local_slots: u32) -> OrchTask {
             ..Default::default()
         },
     );
+    let _ = store::add_task_message(&f.state.db, &lead.id, "assistant", "Ready", Vec::new(), Vec::new());
     f.get(&lead.id)
 }
 
@@ -172,6 +173,7 @@ pub(super) async fn pair_worker(f: &Fixture, name: &str, slots: u32, url: Option
         Some(url) => url,
         None => format!("http://{}", serve_worker_for(f, name).await),
     };
+    f.enable_hub().await;
     let node = f
         .state
         .workers
@@ -291,7 +293,7 @@ async fn slices_spread_over_every_machine_and_survive_one_dropping_out() {
             slices.iter().map(|s| f.get(&s.id).node_id).collect();
         assert_eq!(
             placed,
-            HashSet::from([None, Some(steady.clone()), Some(flaky.clone())]),
+            HashSet::from([Some(steady.clone()), Some(flaky.clone())]),
             "{slices:#?}"
         );
         for slice in &slices {
@@ -414,8 +416,8 @@ async fn a_worker_lost_while_being_sent_work_keeps_the_thread_waiting() {
         .await;
         link.restore();
 
-        wait_until("the slice to be merged", || {
-            f.get(&slices[0].id).acknowledged_at.is_some()
+        f.wait_for(&slices[0].id, "the slice to be merged", |t| {
+            t.acknowledged_at.is_some()
         })
         .await;
         assert_eq!(f.get(&slices[0].id).error, None);

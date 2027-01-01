@@ -2186,6 +2186,8 @@ mod tests {
             .db
             .insert_worker_node(&WorkerNodeRecord {
                 id: NODE_ID.to_string(),
+                worker_id: None,
+                moved_to_hub: None,
                 name: "Omarchy Test".into(),
                 tailscale_url: format!("http://{addr}"),
                 token_secret_key: secret_key.clone(),

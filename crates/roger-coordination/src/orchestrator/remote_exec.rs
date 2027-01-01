@@ -195,6 +195,9 @@ impl Started {
 }
 
 fn eligible(state: &AppState, preferred: Option<&str>) -> Result<Vec<WorkerNodeRecord>, String> {
+    if !state.server.owns_workers() {
+        return Ok(Vec::new());
+    }
     let excluded = state.db.get_settings()?.node_routing_excluded_nodes;
     let mut nodes: Vec<WorkerNodeRecord> = state
         .db
@@ -202,6 +205,7 @@ fn eligible(state: &AppState, preferred: Option<&str>) -> Result<Vec<WorkerNodeR
         .into_iter()
         .filter(|n| {
             n.enabled
+                && n.moved_to_hub.is_none()
                 && !n.no_project_work
                 && !excluded.contains(&n.id)
                 && matches!(

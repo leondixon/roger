@@ -47,6 +47,8 @@ fn insert_online_worker(state: &AppState, id: &str, url: &str) {
         .unwrap();
     let rec = WorkerNodeRecord {
         id: id.to_string(),
+        worker_id: None,
+        moved_to_hub: None,
         name: "Mock Worker".to_string(),
         tailscale_url: url.to_string(),
         token_secret_key: secret_key,

@@ -30,6 +30,8 @@ mod recovery_tests;
 mod ending_tests;
 #[path = "start_tests.rs"]
 mod start_tests;
+#[path = "workers_tests.rs"]
+mod workers_tests;
 
 const HUB_TOKEN: &str = "hub-token-for-tests";
 

@@ -34,7 +34,8 @@ use crate::worker::protocol::{
 use crate::worker::self_update;
 use crate::workspace::git_diff;
 use roger_protocol::{
-    BaseSyncOutcome, CatchUpState, CheckoutFailure, OriginSync, ProjectOriginStatus, WorkerCatchUp,
+    AdoptReply, BaseSyncOutcome, CatchUpState, CheckoutFailure, OriginSync, ProjectOriginStatus,
+    WorkerAdoptReq, WorkerCatchUp,
 };
 use axum::body::{to_bytes, Bytes};
 use axum::http::StatusCode;
@@ -625,12 +626,15 @@ impl WorkerNodeManager {
         origin_url: &str,
         base_branch: &str,
     ) {
+        if !state.server.owns_workers() {
+            return;
+        }
         let enabled_ids: std::collections::HashSet<String> = state
             .db
             .list_worker_nodes()
             .unwrap_or_default()
             .into_iter()
-            .filter(|n| n.enabled && !n.no_project_work)
+            .filter(|n| n.enabled && n.moved_to_hub.is_none() && !n.no_project_work)
             .map(|n| n.id)
             .collect();
         let senders: Vec<mpsc::UnboundedSender<HubToWorkerFrame>> = {
@@ -896,6 +900,9 @@ impl WorkerNodeManager {
     }
 
     pub fn on_hub_config_changed(self: &Arc<Self>, state: AppState) {
+        if !state.server.owns_workers() {
+            return;
+        }
         self.publish_views(&state);
         super::origin_sync::spawn_origin_sync_poller(state.clone());
         let manager = self.clone();
@@ -903,6 +910,7 @@ impl WorkerNodeManager {
             let nodes = state.db.list_worker_nodes().unwrap_or_default();
             for node in nodes {
                 if node.enabled
+                    && node.moved_to_hub.is_none()
                     && node.auto_sync_configs
                     && matches!(node.status, WorkerNodeStatus::Online | WorkerNodeStatus::Degraded)
                 {
@@ -939,9 +947,20 @@ impl WorkerNodeManager {
             Ok(list) => list,
             Err(_) => return,
         };
+        let owns_workers = state.server.owns_workers();
+        let unfinished = if owns_workers {
+            HashMap::new()
+        } else {
+            store::unfinished_by_node(&state.db).unwrap_or_default()
+        };
+        let should_connect = |n: &WorkerNodeRecord| {
+            n.enabled
+                && n.moved_to_hub.is_none()
+                && (owns_workers || unfinished.get(&n.id).copied().unwrap_or(0) > 0)
+        };
         let enabled_ids: std::collections::HashSet<String> = nodes
             .iter()
-            .filter(|n| n.enabled)
+            .filter(|n| should_connect(n))
             .map(|n| n.id.clone())
             .collect();
 
@@ -958,7 +977,7 @@ impl WorkerNodeManager {
         }
 
         for node in nodes {
-            if node.enabled {
+            if should_connect(&node) {
                 self.ensure_connection(state.clone(), node.id).await;
             }
         }
@@ -1138,7 +1157,12 @@ impl WorkerNodeManager {
             let Ok(Some(node)) = state.db.get_worker_node(&node_id) else {
                 break;
             };
-            if !node.enabled {
+            if !node.enabled || node.moved_to_hub.is_some() {
+                break;
+            }
+            if !state.server.owns_workers()
+                && store::unfinished_on_node(&state.db, &node_id).unwrap_or(0) == 0
+            {
                 break;
             }
             let token = match state.mcp.secrets().get(&node.token_secret_key) {
@@ -2301,6 +2325,11 @@ impl WorkerNodeManager {
         if normalized_caps.projects_root.is_some() {
             self.clear_checkout_endpoint_unsupported(node_id);
         }
+        if !hb.node_id.trim().is_empty()
+            && prev.as_ref().and_then(|p| p.worker_id.as_deref()) != Some(hb.node_id.trim())
+        {
+            let _ = state.db.set_worker_node_worker_id(node_id, &hb.node_id);
+        }
         let now = Utc::now().to_rfc3339();
         let updated = state.db.update_worker_node_runtime(
             node_id,
@@ -2738,6 +2767,7 @@ impl WorkerNodeManager {
         let records = state.db.list_worker_nodes()?;
         Ok(records
             .into_iter()
+            .filter(|r| r.moved_to_hub.is_none())
             .map(|r| {
                 let hash = Self::hub_config_hash_for_node(state, &r);
                 let hash_opt = (!hash.is_empty()).then_some(hash);
@@ -2775,6 +2805,9 @@ impl WorkerNodeManager {
     }
 
     pub fn publish_views(&self, state: &AppState) {
+        if !state.server.owns_workers() {
+            return;
+        }
         if let Ok(views) = self.list_views(state) {
             state.events.publish(ServerEvent::WorkersUpdated(views));
         }
@@ -2788,6 +2821,7 @@ impl WorkerNodeManager {
             .db
             .list_worker_nodes()?
             .into_iter()
+            .filter(|rec| rec.moved_to_hub.is_none())
             .map(|rec| roger_protocol::HubWorkerView {
                 status: match rec.status {
                     WorkerNodeStatus::Online => roger_protocol::WorkerNodeStatus::Online,
@@ -2819,6 +2853,7 @@ impl WorkerNodeManager {
             reachable: true,
             as_of: Some(chrono::Utc::now().to_rfc3339()),
             workers,
+            held: Vec::new(),
         })
     }
 
@@ -2859,6 +2894,9 @@ impl WorkerNodeManager {
         state: &AppState,
         req: WorkerPairReq,
     ) -> Result<WorkerNodeView, String> {
+        if let Some(err) = state.server.worker_ownership_error() {
+            return Err(err);
+        }
         let name = req.name.trim().to_string();
         if name.is_empty() {
             return Err("Worker name is required".to_string());
@@ -2929,6 +2967,8 @@ impl WorkerNodeManager {
         let now = Utc::now().to_rfc3339();
         let rec = WorkerNodeRecord {
             id: node_id.clone(),
+            worker_id: (!probe.node_id.trim().is_empty()).then_some(probe.node_id.clone()),
+            moved_to_hub: None,
             name,
             tailscale_url: normalized_url,
             token_secret_key: secret_key.clone(),
@@ -2969,6 +3009,175 @@ impl WorkerNodeManager {
         Ok(self.view_for_record(state, updated))
     }
 
+    pub async fn adopt_node(
+        self: &Arc<Self>,
+        state: &AppState,
+        hub_machine_id: &str,
+        req: WorkerAdoptReq,
+    ) -> Result<AdoptReply, String> {
+        if let Some(err) = state.server.worker_ownership_error() {
+            return Err(err);
+        }
+        let token = req.pairing_token.trim().to_string();
+        if token.is_empty() {
+            return Err("Pairing token is required".to_string());
+        }
+        let normalized_url = normalize_tailscale_url(&req.tailscale_url)?;
+        let hub_id = hub_machine_id.trim();
+
+        let mut worker_id = req
+            .worker_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if worker_id.as_deref().is_some_and(|id| !hub_id.is_empty() && id == hub_id) {
+            return Ok(AdoptReply {
+                worker: roger_protocol::WorkerNodeView::default(),
+                already_registered: true,
+            });
+        }
+
+        let probe = self.probe_node(&normalized_url, &token).await.ok();
+        if worker_id.is_none() {
+            if let Some(ref probed) = probe {
+                let id = probed.node_id.trim();
+                if !id.is_empty() {
+                    worker_id = Some(id.to_string());
+                }
+            }
+        }
+        if worker_id.as_deref().is_some_and(|id| !hub_id.is_empty() && id == hub_id) {
+            return Ok(AdoptReply {
+                worker: roger_protocol::WorkerNodeView::default(),
+                already_registered: true,
+            });
+        }
+
+        let owned: Vec<WorkerNodeRecord> = state
+            .db
+            .list_worker_nodes()?
+            .into_iter()
+            .filter(|n| n.moved_to_hub.is_none())
+            .collect();
+
+        let existing = worker_id
+            .as_deref()
+            .and_then(|wid| {
+                owned
+                    .iter()
+                    .find(|n| n.worker_id.as_deref().map(str::trim) == Some(wid))
+            })
+            .or_else(|| {
+                owned.iter().find(|n| {
+                    normalize_tailscale_url(&n.tailscale_url)
+                        .unwrap_or_else(|_| n.tailscale_url.trim().trim_end_matches('/').to_string())
+                        == normalized_url
+                })
+            })
+            .cloned();
+
+        if let Some(mut existing) = existing {
+            if existing.worker_id.is_none() {
+                if let Some(ref wid) = worker_id {
+                    let _ = state.db.set_worker_node_worker_id(&existing.id, wid);
+                    existing.worker_id = Some(wid.clone());
+                }
+            }
+            let view = self.view_for_record(state, existing);
+            let proto_view: roger_protocol::WorkerNodeView = serde_json::to_value(&view)
+                .and_then(serde_json::from_value)
+                .map_err(|e| format!("Convert worker view: {e}"))?;
+            return Ok(AdoptReply {
+                worker: proto_view,
+                already_registered: true,
+            });
+        }
+
+        let name = {
+            let trimmed = req.name.trim();
+            if trimmed.is_empty() {
+                normalized_url.clone()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let node_id = format!("node_{}", Uuid::new_v4().simple());
+        let secret_key = worker_token_secret_key(&node_id);
+        state.mcp.secrets().set(&secret_key, &token)?;
+
+        let now = Utc::now().to_rfc3339();
+        let (status, mut capabilities, telemetry, synced_config_hash, synced_config_at, last_seen_at) =
+            if let Some(probed) = probe {
+                (
+                    WorkerNodeStatus::Online,
+                    probed.normalized_capabilities(),
+                    probed.telemetry,
+                    probed.synced_config_hash,
+                    probed.synced_config_at,
+                    Some(now.clone()),
+                )
+            } else {
+                (
+                    WorkerNodeStatus::Offline,
+                    WorkerCapabilities::default(),
+                    WorkerTelemetry::default(),
+                    None,
+                    None,
+                    None,
+                )
+            };
+        if capabilities.projects_root.is_none() {
+            capabilities.projects_root = req
+                .projects_root
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+
+        let rec = WorkerNodeRecord {
+            id: node_id.clone(),
+            worker_id,
+            moved_to_hub: None,
+            name,
+            tailscale_url: normalized_url,
+            token_secret_key: secret_key.clone(),
+            enabled: req.enabled,
+            no_project_work: req.no_project_work,
+            auto_sync_configs: req.auto_sync_configs,
+            routing_priority: req.routing_priority.unwrap_or(100),
+            max_slots_override: req.max_slots_override.map(|v| v.clamp(1, 32)),
+            status,
+            capabilities,
+            telemetry,
+            synced_config_hash,
+            synced_config_at,
+            last_seen_at,
+            last_error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        if let Err(err) = state.db.insert_worker_node(&rec) {
+            let _ = state.mcp.secrets().remove(&secret_key);
+            return Err(err);
+        }
+        if rec.enabled {
+            self.ensure_connection(state.clone(), node_id.clone()).await;
+        }
+        self.publish_views(state);
+        let saved = state.db.get_worker_node(&node_id)?.unwrap_or(rec);
+        let view = self.view_for_record(state, saved);
+        let proto_view: roger_protocol::WorkerNodeView = serde_json::to_value(&view)
+            .and_then(serde_json::from_value)
+            .map_err(|e| format!("Convert worker view: {e}"))?;
+        Ok(AdoptReply {
+            worker: proto_view,
+            already_registered: false,
+        })
+    }
+
     #[cfg(feature = "desktop")]
     pub(crate) async fn update_existing_node_verified(
         self: &Arc<Self>,
@@ -2979,7 +3188,11 @@ impl WorkerNodeManager {
         token: &str,
         auto_sync_configs: bool,
     ) -> Result<WorkerNodeView, String> {
+        if let Some(err) = state.server.worker_ownership_error() {
+            return Err(err);
+        }
         let probe = self.probe_node(url, token).await?;
+        let _ = state.db.set_worker_node_worker_id(node_id, &probe.node_id);
         self.update_node_token(state, node_id, token).await?;
         let updated = state
             .db
@@ -3036,6 +3249,7 @@ impl WorkerNodeManager {
         let token = self.load_node_token(state, &node)?;
         match self.probe_node(&node.tailscale_url, &token).await {
             Ok(probe) => {
+                let _ = state.db.set_worker_node_worker_id(node_id, &probe.node_id);
                 let normalized_caps = probe.normalized_capabilities();
                 let now = Utc::now().to_rfc3339();
                 let next_status = if node.status == WorkerNodeStatus::Draining {
@@ -4100,10 +4314,13 @@ impl WorkerNodeManager {
         state: &AppState,
         include_mcp_secrets: bool,
     ) -> Vec<(String, Result<WorkerConfigSyncResult, String>)> {
+        if !state.server.owns_workers() {
+            return Vec::new();
+        }
         let nodes = state.db.list_worker_nodes().unwrap_or_default();
         let mut results = Vec::new();
         for node in nodes {
-            if !node.enabled {
+            if !node.enabled || node.moved_to_hub.is_some() {
                 continue;
             }
             let res = self
@@ -4137,7 +4354,46 @@ impl WorkerNodeManager {
         project: Option<&Project>,
         local_admission_err: Option<&str>,
     ) -> NodePlacement {
-        let nodes = loaded_worker_nodes(state);
+        let mut nodes = loaded_worker_nodes(state);
+        if !state.server.owns_workers() {
+            if let Some(assigned) = task
+                .node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Ok(Some(rec)) = state.db.get_worker_node(assigned) {
+                    if rec.moved_to_hub.is_none() {
+                        nodes.push(rec);
+                    }
+                }
+            }
+        }
+        let effective_project: Option<Project> = project.map(|p| {
+            let mut cloned = p.clone();
+            if let Some(default_id) = cloned
+                .default_node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let is_non_local = !default_id.eq_ignore_ascii_case("auto")
+                    && !default_id.eq_ignore_ascii_case("local");
+                let is_held_or_moved = is_non_local
+                    && (!state.server.owns_workers()
+                        || state
+                            .db
+                            .get_worker_node(default_id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|n| n.moved_to_hub.is_some()));
+                if is_held_or_moved {
+                    cloned.default_node_id = None;
+                }
+            }
+            cloned
+        });
+        let project = effective_project.as_ref();
         let settings = state.db.get_settings().unwrap_or_default();
         let excluded_nodes = &settings.node_routing_excluded_nodes;
         let has_project = task
@@ -5904,7 +6160,16 @@ fn default_fallback_caps() -> LoadCaps {
 }
 
 fn loaded_worker_nodes(state: &AppState) -> Vec<WorkerNodeRecord> {
-    let mut nodes = state.db.list_worker_nodes().unwrap_or_default();
+    if !state.server.owns_workers() {
+        return Vec::new();
+    }
+    let mut nodes: Vec<WorkerNodeRecord> = state
+        .db
+        .list_worker_nodes()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| n.moved_to_hub.is_none())
+        .collect();
     // why: a heartbeat lags behind the turns this machine has just sent.
     let sent = store::running_by_node(&state.db).unwrap_or_default();
     for node in &mut nodes {
@@ -7526,6 +7791,8 @@ mod tests {
     ) -> WorkerNodeRecord {
         WorkerNodeRecord {
             id: id.to_string(),
+            worker_id: None,
+            moved_to_hub: None,
             name: name.to_string(),
             tailscale_url: "http://100.64.0.10:47822".to_string(),
             token_secret_key: worker_token_secret_key(id),
@@ -9664,6 +9931,8 @@ mod tests {
         let now = Utc::now().to_rfc3339();
         let rec = WorkerNodeRecord {
             id: id.to_string(),
+            worker_id: None,
+            moved_to_hub: None,
             name: name.to_string(),
             tailscale_url: url.to_string(),
             token_secret_key: secret_key,
@@ -12771,6 +13040,8 @@ mod returning_worker_tests {
                 .db
                 .insert_worker_node(&WorkerNodeRecord {
                     id: NODE.into(),
+                    worker_id: None,
+                    moved_to_hub: None,
                     name: "Mini".into(),
                     tailscale_url: format!("http://{}", listener.local_addr().unwrap()),
                     token_secret_key: worker_token_secret_key(NODE),

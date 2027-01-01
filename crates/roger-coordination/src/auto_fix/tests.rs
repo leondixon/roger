@@ -967,6 +967,8 @@ async fn backend_autofix_waits_for_the_threads_worker_to_run_the_fix() {
     let now = Utc::now().to_rfc3339();
     db.insert_worker_node(&WorkerNodeRecord {
         id: "node_old".into(),
+        worker_id: None,
+        moved_to_hub: None,
         name: "Old worker".into(),
         tailscale_url: "http://127.0.0.1:1".into(),
         token_secret_key: "worker_token_node_old".into(),

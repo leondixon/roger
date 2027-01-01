@@ -178,20 +178,23 @@ pub async fn sync_project_origin_for_branch(
 
     let mut workers = Vec::new();
     if let Some(ref url) = origin_url {
-        let nodes = state.db.list_worker_nodes().unwrap_or_default();
-        for node in nodes {
-            if !node.enabled
-                || node.no_project_work
-                || !matches!(
-                    node.status,
-                    WorkerNodeStatus::Online | WorkerNodeStatus::Degraded
-                )
-            {
-                continue;
+        if state.server.owns_workers() {
+            let nodes = state.db.list_worker_nodes().unwrap_or_default();
+            for node in nodes {
+                if !node.enabled
+                    || node.moved_to_hub.is_some()
+                    || node.no_project_work
+                    || !matches!(
+                        node.status,
+                        WorkerNodeStatus::Online | WorkerNodeStatus::Degraded
+                    )
+                {
+                    continue;
+                }
+                let outcome =
+                    sync_single_worker_origin(state, &node, &project.id, url, &base_branch).await;
+                workers.push((node.id, outcome));
             }
-            let outcome =
-                sync_single_worker_origin(state, &node, &project.id, url, &base_branch).await;
-            workers.push((node.id, outcome));
         }
     }
 
@@ -268,11 +271,16 @@ pub async fn set_project_origin(
 }
 
 pub fn should_poll_origin(state: &AppState) -> bool {
-    let has_workers = state
-        .db
-        .list_worker_nodes()
-        .map(|nodes| nodes.iter().any(|n| n.enabled && !n.no_project_work))
-        .unwrap_or(false);
+    let has_workers = state.server.owns_workers()
+        && state
+            .db
+            .list_worker_nodes()
+            .map(|nodes| {
+                nodes
+                    .iter()
+                    .any(|n| n.enabled && n.moved_to_hub.is_none() && !n.no_project_work)
+            })
+            .unwrap_or(false);
     has_workers || state.server.has_active_peers()
 }
 

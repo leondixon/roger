@@ -482,6 +482,58 @@ pub fn running_by_node(db: &Database) -> Result<HashMap<String, usize>, String> 
     })
 }
 
+pub fn unfinished_by_node(db: &Database) -> Result<HashMap<String, u32>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT node_id, COUNT(*) FROM orch_tasks
+                 WHERE node_id IS NOT NULL AND node_id != ''
+                   AND status NOT IN (?1, ?2, ?3)
+                   AND {HERE}
+                 GROUP BY node_id"
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(
+                params![
+                    OrchTaskStatus::Completed.as_str(),
+                    OrchTaskStatus::Failed.as_str(),
+                    OrchTaskStatus::Cancelled.as_str()
+                ],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0) as u32)),
+            )
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    })
+}
+
+pub fn unfinished_on_node(db: &Database, node_id: &str) -> Result<u32, String> {
+    let trimmed = node_id.trim();
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    db.with_conn(|conn| {
+        let count: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM orch_tasks
+                     WHERE node_id = ?1
+                       AND status NOT IN (?2, ?3, ?4)
+                       AND {HERE}"
+                ),
+                params![
+                    trimmed,
+                    OrchTaskStatus::Completed.as_str(),
+                    OrchTaskStatus::Failed.as_str(),
+                    OrchTaskStatus::Cancelled.as_str()
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(count.max(0) as u32)
+    })
+}
+
 
 pub fn list_compute_queued_tasks(db: &Database) -> Result<Vec<OrchTask>, String> {
     db.with_conn(|conn| {

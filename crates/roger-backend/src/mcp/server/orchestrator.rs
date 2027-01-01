@@ -2725,6 +2725,103 @@ struct ResultVerdict {
     recommended: bool,
 }
 
+#[cfg(feature = "desktop")]
+async fn execute_worker_pair_open(
+    state: &ServerState,
+    auth: &AuthContext,
+    args: &Value,
+) -> ToolOutput {
+    match state.machine_role() {
+        roger_protocol::MachineRole::Hub => state.worker_pair_cards.open_tool(state, auth, args),
+        roger_protocol::MachineRole::Member => {
+            let name = match arg_required_str(args, &["name"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let worker_url = match arg_required_str(args, &["worker_url"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let pairing_token = arg_str(args, "pairing_token");
+            let node_id = arg_str(args, "node_id");
+            let auto_sync_configs = arg_bool(args, "auto_sync_configs").unwrap_or(true);
+            let projects_root = arg_str(args, "projects_root");
+            let (source_task_id, source_title) = match auth {
+                AuthContext::AgentSession(info) if info.chat_id.starts_with("otask_") => {
+                    let title = store::get_task(&state.db, &info.chat_id)
+                        .ok()
+                        .flatten()
+                        .map(|t| t.title)
+                        .filter(|t| !t.trim().is_empty());
+                    (Some(info.chat_id.clone()), title)
+                }
+                _ => (None, None),
+            };
+            let payload = json!({
+                "name": name,
+                "worker_url": worker_url,
+                "pairing_token": pairing_token,
+                "node_id": node_id,
+                "auto_sync_configs": auto_sync_configs,
+                "projects_root": projects_root,
+                "source_task_id": source_task_id,
+                "source_title": source_title,
+            });
+            let resp = state
+                .sync
+                .forward_to_hub(
+                    state,
+                    reqwest::Method::POST,
+                    "/api/workers/pair-cards",
+                    Some(payload),
+                )
+                .await;
+            let status = resp.status();
+            let bytes = match axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024).await {
+                Ok(b) => b,
+                Err(e) => return ToolOutput::err(format!("Failed to read hub response: {e}")),
+            };
+            if !status.is_success() {
+                let err = serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .and_then(|v| v["error"].as_str().map(str::to_string))
+                    .unwrap_or_else(|| format!("The hub rejected the pairing card ({status})."));
+                return ToolOutput::err(err);
+            }
+            let card: roger_protocol::WorkerPairCard = match serde_json::from_slice(&bytes) {
+                Ok(card) => card,
+                Err(e) => return ToolOutput::err(format!("Invalid hub pairing card response: {e}")),
+            };
+            let already_paired = card.existing_worker.is_some();
+            let status_msg = if already_paired {
+                format!(
+                    "A Pair Worker card for {} is open in the card deck to update and reconnect the existing worker.",
+                    card.name
+                )
+            } else {
+                format!(
+                    "A Pair Worker card for {} is open in the card deck; finish pairing there.",
+                    card.name
+                )
+            };
+            ToolOutput::ok_json(&json!({
+                "opened": true,
+                "card_id": card.id,
+                "already_paired": already_paired,
+                "status": status_msg,
+            }))
+        }
+        roger_protocol::MachineRole::Worker
+        | roger_protocol::MachineRole::NotSetUp
+        | roger_protocol::MachineRole::Unknown => ToolOutput::err(
+            state
+                .server
+                .worker_ownership_error()
+                .unwrap_or_else(|| "Set this machine up as a hub first.".to_string()),
+        ),
+    }
+}
+
 async fn execute_tool(
     state: &ServerState,
     auth: &AuthContext,
@@ -2747,7 +2844,7 @@ async fn execute_tool(
         }
         "status_get" => execute_status_get(state, &args).await,
         #[cfg(feature = "desktop")]
-        "worker_pair_open" => state.worker_pair_cards.open_tool(state, auth, &args),
+        "worker_pair_open" => execute_worker_pair_open(state, auth, &args).await,
         #[cfg(feature = "desktop")]
         "terminal_open" => state.terminal_cards.open_tool(state, auth, &args),
         "phone_app_open" => Box::pin(state.phone_app.open_tool(state, auth)).await,
