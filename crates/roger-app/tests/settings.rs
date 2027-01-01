@@ -879,6 +879,63 @@ fn updating_a_busy_worker_asks_to_wait_or_force() {
 }
 
 #[test]
+fn updating_a_worker_with_running_check_or_waiting_for_idle_asks_to_wait_or_force() {
+    let mut running_check = seeded();
+    running_check.workers = vec![WorkerNodeView {
+        id: "mini".into(),
+        name: "Mac Mini".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Online,
+        mismatch: Some(WorkerMismatchKind::BuildMismatch),
+        update_available: true,
+        telemetry: WorkerTelemetry {
+            running_execs: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    open_at(&mut running_check, SettingsSection::Workers);
+    let mut app = harness(running_check);
+    app.set_viewport(Size::new(1280.0, 1400.0));
+    clicked(&mut app, "worker-upgrade-mini");
+    run(
+        &mut app,
+        json!([
+            { "op": "wait", "seconds": 0.3 },
+            { "op": "assert_node", "test_id": "worker-busy-update-card", "label_contains": "Worker is busy" }
+        ]),
+    );
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("1 check is running"), "{tree}");
+
+    let mut waiting = seeded();
+    waiting.workers = vec![WorkerNodeView {
+        id: "mini".into(),
+        name: "Mac Mini".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Online,
+        mismatch: Some(WorkerMismatchKind::BuildMismatch),
+        update_available: true,
+        update_status: WorkerUpdateStatus {
+            state: WorkerUpdateState::WaitingForIdle,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    open_at(&mut waiting, SettingsSection::Workers);
+    let mut app = harness(waiting);
+    app.set_viewport(Size::new(1280.0, 1400.0));
+    clicked(&mut app, "worker-upgrade-mini");
+    run(
+        &mut app,
+        json!([
+            { "op": "wait", "seconds": 0.3 },
+            { "op": "assert_node", "test_id": "worker-busy-update-card", "label_contains": "Worker is busy" }
+        ]),
+    );
+}
+
+#[test]
 fn offline_worker_hides_build_mismatch_toast_banner_and_badges() {
     let hub_build = WorkerHubBuildInfo {
         version: "0.1.0-alpha.1".into(),
