@@ -1690,6 +1690,7 @@ pub(crate) fn manual_only_reason(worker: &WorkerNodeView) -> String {
 pub(crate) fn is_busy(state: &AppState, worker: &WorkerNodeView) -> bool {
     worker.telemetry.active_slots > 0
         || worker.telemetry.open_terminals > 0
+        || worker.telemetry.running_execs > 0
         || !threads_on(state, &worker.id).is_empty()
 }
 
@@ -1703,7 +1704,10 @@ fn upgrade_button(view: &View<'_>, node_id: &str, id: &str, text: &str) -> Eleme
             .disabled_button_sized(id, text, ButtonVariant::Secondary, BtnSize::Sm, true)
             .with_tooltip("Worker is offline");
     }
-    let busy = worker.is_some_and(|worker| is_busy(view.state, worker));
+    let busy = worker.is_some_and(|worker| {
+        worker.update_status.state == WorkerUpdateState::WaitingForIdle
+            || is_busy(view.state, worker)
+    });
     if !busy || command.is_locked_by_transfer(view.state) {
         return busy_button(view, id, text, IconKind::Refresh, command, true);
     }
@@ -1752,10 +1756,17 @@ fn busy_update_card(ctx: &RenderCtx<'_>, worker: Option<&WorkerNodeView>) -> Ele
     };
     let threads = threads_on(ctx.state, &worker.id);
     let count = threads.len().max(worker.telemetry.active_slots);
-    let summary = match count {
-        0 => "A terminal is open. Updating restarts the worker.".to_string(),
-        1 => "1 thread is running. Updating restarts the worker.".to_string(),
-        n => format!("{n} threads are running. Updating restarts the worker."),
+    let summary = match (
+        count,
+        worker.telemetry.running_execs,
+        worker.telemetry.open_terminals,
+    ) {
+        (1, _, _) => "1 thread is running. Updating restarts the worker.".to_string(),
+        (n, _, _) if n > 1 => format!("{n} threads are running. Updating restarts the worker."),
+        (0, 1, _) => "1 check is running. Updating restarts the worker.".to_string(),
+        (0, n, _) if n > 1 => format!("{n} checks are running. Updating restarts the worker."),
+        (0, 0, n) if n > 0 => "A terminal is open. Updating restarts the worker.".to_string(),
+        _ => "Work is running on this worker. Updating restarts the worker.".to_string(),
     };
     let footer_button = |id: &str, text: &str, variant, action: SettingsAction| {
         button(
