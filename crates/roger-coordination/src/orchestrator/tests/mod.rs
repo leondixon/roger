@@ -1,3 +1,4 @@
+mod architecture_invariants;
 mod artifacts;
 mod bootstrap;
 mod decisions;
