@@ -419,6 +419,7 @@ fn messages(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, target: &StreamTarge
             empty: intro(ctx, chat),
             below: Some(&below),
             live_below: (!live_proposals.is_empty()).then_some(&live_below),
+            trailing: None,
         },
     )
 }

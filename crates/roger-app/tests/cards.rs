@@ -1,7 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
-    ArtifactsAction, CanvasMode, CardsAction, DocumentAction, PaintCommand, ResolvedTokens, Size,
-    TextMeasurer, UiAction, ViewMode,
+    ArtifactsAction, CanvasMode, CardsAction, DocumentAction, FontKind, FontWeight, PaintCommand,
+    ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -465,6 +465,89 @@ fn a_plan_sends_every_answer_with_its_note() {
     ] {
         assert!(answer.contains(part), "{part} missing from {answer}");
     }
+}
+
+#[test]
+fn plan_approve_summary_renders_markdown_instead_of_raw_syntax() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.decisions[0].summary = concat!(
+        "**Routing:** `medium` with `stopReason: \"refusal\"` is **not confirmed**.\n\n",
+        "See [the guide](https://example.com/guide) for details."
+    )
+    .into();
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "assert_node", "test_id": "plan-approve-summary" }
+        ]),
+    );
+    shots(&mut app, "plan-approve-markdown");
+
+    let frame = app.render_frame().unwrap();
+    let spans: Vec<_> = frame
+        .paint_list
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            PaintCommand::RichText { text, .. } => Some(text),
+            _ => None,
+        })
+        .flat_map(|text| &text.spans)
+        .collect();
+
+    assert!(
+        spans.iter().any(|span| {
+            span.text.contains("Routing:")
+                && matches!(span.weight, FontWeight::Bold | FontWeight::SemiBold)
+        }),
+        "expected bold 'Routing:' span, got {spans:?}"
+    );
+    assert!(
+        spans.iter().any(|span| {
+            span.text.contains("not confirmed")
+                && matches!(span.weight, FontWeight::Bold | FontWeight::SemiBold)
+        }),
+        "expected bold 'not confirmed' span, got {spans:?}"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|span| span.text.contains("medium") && span.font == FontKind::Mono),
+        "expected inline code 'medium' span, got {spans:?}"
+    );
+    assert!(
+        spans.iter().any(|span| {
+            span.text.contains("stopReason: \"refusal\"") && span.font == FontKind::Mono
+        }),
+        "expected inline code 'stopReason: \"refusal\"' span, got {spans:?}"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|span| span.text.contains("the guide") && span.underline),
+        "expected underlined link 'the guide' span, got {spans:?}"
+    );
+
+    let tree = app
+        .run_script_json(r#"[{ "op": "dump_tree" }]"#)
+        .unwrap()
+        .final_tree;
+    assert!(
+        tree.contains("Ready to approve · 3 decisions settled"),
+        "{tree}"
+    );
+    assert!(!tree.contains("**Routing:**"), "raw bold markers leaked: {tree}");
+    assert!(!tree.contains("`medium`"), "raw code backticks leaked: {tree}");
+    assert!(
+        !tree.contains("**not confirmed**"),
+        "raw bold markers leaked: {tree}"
+    );
 }
 
 fn plan_reply(state: &mut AppState) {
@@ -3005,4 +3088,54 @@ fn every_kind_of_thread_card_can_change_its_machine_from_the_header() {
             ]),
         );
     }
+}
+
+#[test]
+fn plan_side_chat_shows_animated_typing_dots_below_user_message_while_working() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Refunds".into(),
+        status: "open".into(),
+        working: true,
+        messages: vec![OrchDecisionChatMessage {
+            id: "u1".into(),
+            role: "user".into(),
+            content: "Can we simplify the retry policy?".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-pill-side_1" },
+            { "op": "assert_node", "test_id": "plan-side:side_1-msg-u1" },
+            { "op": "assert_node", "test_id": "plan-side-working" },
+            { "op": "assert_node", "test_id": "chat-typing-dots" }
+        ]),
+    );
+    let frame = app.render_frame().unwrap();
+    let user_msg = frame
+        .ui_tree
+        .find_by_test_id("plan-side:side_1-msg-u1")
+        .unwrap();
+    let working = frame.ui_tree.find_by_test_id("plan-side-working").unwrap();
+    assert!(
+        working.bounds.y >= user_msg.bounds.bottom() - 1.0,
+        "typing indicator should appear below user message: working={:?} user={:?}",
+        working.bounds,
+        user_msg.bounds
+    );
+    let dots = frame.ui_tree.find_by_test_id("chat-typing-dots").unwrap();
+    assert_eq!(dots.children.len(), 3, "expected 3 typing dots");
+
+    app.state_mut().features.chats.plan_side_chats[0].working = false;
+    let finished = app.render_frame().unwrap();
+    assert!(finished.ui_tree.find_by_test_id("plan-side-working").is_none());
+    assert!(finished.ui_tree.find_by_test_id("chat-typing-dots").is_none());
 }
