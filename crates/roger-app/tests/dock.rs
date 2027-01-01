@@ -1452,7 +1452,7 @@ fn thread_open_entry_points_route_to_card_deck_instead_of_inspector() {
         &mut app,
         json!([
             { "op": "click", "test_id": "inspector-source-chip-t_src" },
-            { "op": "assert_node", "test_id": "review-title", "label_contains": "Audit mapgen pack" }
+            { "op": "assert_node", "test_id": "card-title", "label_contains": "Audit mapgen pack" }
         ]),
     );
     assert_eq!(app.state().inspector_task_id, None);
@@ -2235,4 +2235,75 @@ fn the_popover_offers_an_update_only_where_one_can_start() {
             { "op": "assert_node", "test_id": "dock-worker-force-w1" }
         ]),
     );
+}
+
+fn send_from_open_card(app: &mut TestHarness<impl ViewRenderer>, task: &str, text: &str) {
+    let field = roger_state::features::composer::composer_field(task);
+    run(
+        app,
+        json!([
+            { "op": "click", "test_id": field },
+            { "op": "type_text", "text": text },
+            { "op": "click", "test_id": format!("{field}-send") }
+        ]),
+    );
+    assert!(matches!(
+        requests(app).as_slice(),
+        [ApiCommand::Task(TaskCommand::Send { task_id, body })]
+            if task_id == task && body.content == text
+    ));
+    assert_eq!(app.state().field_text(&field), "");
+}
+
+#[test]
+fn a_failed_card_sends_a_prompt_and_gets_it_back_when_refused() {
+    let mut app = harness(loaded());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-view-failed" },
+            { "op": "click", "test_id": "task-row-t4" },
+            { "op": "assert_node", "test_id": "card-follow-up" },
+            { "op": "assert_node", "test_id": "failed-retry" }
+        ]),
+    );
+    requests(&mut app);
+    shots(&mut app, "failed-card-follow-up");
+    send_from_open_card(&mut app, "t4", "Rebase and push again");
+
+    let command = TaskCommand::Send {
+        task_id: "t4".into(),
+        body: SendTaskMessageBody {
+            content: "Rebase and push again".into(),
+            attachments: Vec::new(),
+            requested_node_id: None,
+        },
+    };
+    app.state_mut()
+        .apply_failure(&command.into(), &ApiError::local("No machine is free"));
+    let field = roger_state::features::composer::composer_field("t4");
+    assert_eq!(app.state().field_text(&field), "Rebase and push again");
+}
+
+#[test]
+fn a_permission_card_sends_a_prompt_into_its_thread() {
+    let mut state = loaded();
+    state.apply_server_event(ServerEvent::PermissionRequested(PermissionRequestEvent {
+        id: "perm1".into(),
+        chat_id: "t1".into(),
+        title: "Run the upload tests".into(),
+        ..Default::default()
+    }));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "task-row-t1" },
+            { "op": "assert_node", "test_id": "perm-title" },
+            { "op": "assert_node", "test_id": "card-follow-up" }
+        ]),
+    );
+    requests(&mut app);
+    shots(&mut app, "permission-card-follow-up");
+    send_from_open_card(&mut app, "t1", "Skip the slow ones");
 }

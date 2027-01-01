@@ -462,6 +462,7 @@ pub(super) async fn resolve_decision_locked(
     if resume {
         if let Some(t) = task {
             if t.status != OrchTaskStatus::Cancelled {
+                let mut comments_to_mark = Vec::new();
                 let prompt = if is_plan_revise {
                     format!(
                         "Plan revision requested for \"{}\" (decision_id: `{}`):\n\n{}\n\nStay read-only (do NOT edit repository files yet). Update the Plan based on this feedback and publish a refreshed Plan Card via `task_request_decision` (`kind: \"plan\"`).",
@@ -477,9 +478,7 @@ pub(super) async fn resolve_decision_locked(
                     let (artifact_ctx, sent_groups, comment_files) =
                         build_plan_approval_artifact_context(state, &t.id, &resolved.id);
                     append_new_attachments(&mut attachments, comment_files);
-                    for (aid, ids) in sent_groups {
-                        let _ = store::mark_artifact_annotations_sent(&state.db, &aid, Some(&ids));
-                    }
+                    comments_to_mark = sent_groups;
                     let extra_block = if artifact_ctx.is_empty() {
                         String::new()
                     } else {
@@ -523,9 +522,7 @@ pub(super) async fn resolve_decision_locked(
                     }
                     None => prompt,
                 };
-                let sent =
-                    continue_task_turn(state.clone(), t.id, prompt, attachments).await;
-                if let Err(e) = sent {
+                if let Err(e) = continue_task_turn(state.clone(), t.id, prompt, attachments).await {
                     let lost = if agreed.is_some() {
                         "the agreed plan changes"
                     } else {
@@ -538,6 +535,10 @@ pub(super) async fn resolve_decision_locked(
                         format!("Could not send {lost} to the thread: {e}"),
                     )
                         .into());
+                }
+                for (aid, ids) in comments_to_mark {
+                    store::mark_artifact_annotations_sent(&state.db, &aid, Some(&ids))
+                        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
                 }
             }
         }

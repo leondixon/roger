@@ -1,19 +1,23 @@
 use super::plan_replies::{markdown, runnable_markdown};
 use super::plan_side_chats::settled_edits_pill;
+use super::plan_steps::inline_decision_panel;
 use crate::main_view::RenderCtx;
 use roger_core::{
     BlockBreak, Border, CardsAction, Color, CursorKind, DocumentsAction, Edges, FontKind,
-    FontWeight, IconKind, InlinePlanViewMode, ResolvedTokens, RichText, Role, ScrollAxis,
+    FontWeight, IconKind, InlinePlanViewMode, ResolvedTokens, RichText, Role,
     Selectable, SpanChip, TextAlign, TextSpan, TextStyle, UiAction,
 };
 use roger_kit::rich::{highlight_text, MarkdownView};
 use roger_kit::{
-    button, chip_toggle, divider, label, mono_line, paragraph, scroll_area, scroll_axis,
-    scroll_scope, spacer, split_wrapping_row, wrapping_row, ButtonVariant,
+    button, chip_toggle, divider, label, mono_line, paragraph, spacer, split_wrapping_row, wrapping_row, ButtonVariant,
 };
 use roger_layout::{Align, Element, LayoutStyle};
-use roger_protocol::{OrchPlanChangeSummary, PlanChangeKind};
+use roger_protocol::{
+    OrchDecision, OrchDecisionQuestion, OrchPlanChangeSummary, PlanChangeKind,
+};
 use roger_state::features::cards::plan_document::PlanDocumentView;
+use roger_state::PlanStage;
+use roger_state::logic::plan::plan_card::{plan_questions, settled_answer_label};
 use roger_state::logic::plan::plan_diff::{
     diff_markdown_table, word_similarity, DiffTableRowKind, PlanDiffBlock, PlanDiffSection,
     PlanSectionStatus, TableDiff, WordChange,
@@ -113,195 +117,346 @@ fn revision_bar(
     bar
 }
 
-fn section_tabs(
-    ctx: &RenderCtx<'_>,
-    decision_id: &str,
+struct SectionMarks {
+    badge: Option<String>,
+    changed: bool,
+    touched: bool,
+    replying: bool,
+    notes: Vec<String>,
+}
+
+fn section_marks(
     view: &PlanDocumentView,
-    sections: &[&PlanDisplaySection],
-    open: Option<&str>,
+    section: &PlanDisplaySection,
     side_chat_section: Option<&str>,
-) -> Element {
-    let tokens = ctx.tokens;
-    let all = ctx.state.plan_reading(decision_id).all_sections;
-    let scroller = scroll_scope(
-        scroll_area(ctx.ui, "plan-section-tabs", tokens),
-        ctx.ui,
-        decision_id,
-    );
-    let mut list = scroll_axis(scroller, ScrollAxis::Horizontal)
-        .with_role(Role::TabList)
-        .with_label("Plan sections")
-        .with_style(
-            LayoutStyle::row()
-                .grow(1.0)
-                .shrink(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .align(Align::Center)
-                .clip(),
-        )
-        .arrow_navigation(true);
-    if let Some(scroll) = list.interact_mut().scroll.as_mut() {
-        scroll.thumb = Color::TRANSPARENT;
+) -> SectionMarks {
+    let asked = view.decisions_in(&section.id);
+    let replying =
+        view.has_open_reply(&section.id) || side_chat_section == Some(section.id.as_str());
+    let mut notes: Vec<String> = asked
+        .iter()
+        .map(|(at, prompt)| format!("Decision {}: {prompt}", at + 1))
+        .collect();
+    if replying {
+        notes.push("Has open reply".to_string());
     }
-    let revised = view.previous_version.is_some();
-    for (index, section) in sections.iter().enumerate() {
-        let changed = revised && section.status != PlanSectionStatus::Unchanged;
-        let name = section_name(section);
-        let asked = view.decisions_in(&section.id);
-        let badge_text = match asked {
+    SectionMarks {
+        badge: match asked {
             [] => None,
             [(at, _)] => Some(format!("D{}", at + 1)),
             several => Some(format!("{}D", several.len())),
-        };
-        let replying = view.has_open_reply(&section.id)
-            || side_chat_section == Some(section.id.as_str());
-        let inline_touched = !view.chat_ids_for_section(&section.id).is_empty();
-        let active = !all && open == Some(section.id.as_str());
-        let test_id = format!("plan-section-{index}");
-        let hovered = ctx.is_hovered(&test_id);
-        let fg = if active {
-            tokens.text_strong
-        } else if hovered {
-            tokens.text_primary
-        } else {
-            tokens.text_muted
-        };
-        let weight = if active {
-            FontWeight::SemiBold
-        } else {
-            FontWeight::Medium
-        };
-        let mut label_row = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0));
-        if changed {
-            label_row = label_row.child(
-                Element::container(Role::Region)
-                    .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
-                    .with_background(tokens.accent_text)
-                    .with_radius(2.5),
-            );
-        }
-        label_row = label_row.child(Element::text(
-            name,
-            TextStyle {
-                font: FontKind::Sans,
-                size: 11.0,
-                weight,
-                line_height: 1.45,
-                color: fg,
-                align: TextAlign::Left,
-                wrap: false,
+        },
+        changed: view.previous_version.is_some() && section.status != PlanSectionStatus::Unchanged,
+        touched: !view.chat_ids_for_section(&section.id).is_empty(),
+        replying,
+        notes,
+    }
+}
+
+fn mark_dot(color: Color) -> Element {
+    Element::container(Role::Region)
+        .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+        .with_background(color)
+        .with_radius(2.5)
+}
+
+fn detail_row(
+    ctx: &RenderCtx<'_>,
+    decision_id: &str,
+    index: usize,
+    section: &PlanDisplaySection,
+    marks: &SectionMarks,
+    expanded: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let name = section_name(section);
+    let test_id = format!("plan-section-{index}");
+    let lit = ctx.is_hovered(&test_id) || ctx.is_focused(&test_id);
+    let mut accessible = if marks.changed {
+        format!("• {name}")
+    } else {
+        name.to_string()
+    };
+    if let Some(tag) = &marks.badge {
+        accessible.push_str(&format!(" · {tag}"));
+    }
+    if !marks.notes.is_empty() {
+        accessible.push_str(&format!(", {}", marks.notes.join(" · ")));
+    }
+    let mut line = Element::row(Role::Button)
+        .with_test_id(&test_id)
+        .with_label(accessible)
+        .with_selected(expanded)
+        .with_action(
+            CardsAction::TogglePlanSection {
+                decision_id: decision_id.to_string(),
+                section_id: section.id.clone(),
+            }
+            .into(),
+        )
+        .with_focusable(true)
+        .with_focused(ctx.is_focused(&test_id))
+        .with_cursor(CursorKind::Pointer)
+        .with_radius(6.0)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(0.0, 9.0))
+                .gap(7.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(ctx.rotated_icon(
+            format!("plan-section-chev:{decision_id}:{}", section.id),
+            IconKind::ChevronRight,
+            if lit { tokens.text_strong } else { tokens.text_muted },
+            13.0,
+            if expanded {
+                std::f32::consts::FRAC_PI_2
+            } else {
+                0.0
             },
+            100,
+        ))
+        .child(
+            label(
+                name,
+                13.0,
+                FontWeight::Medium,
+                if lit || expanded {
+                    tokens.text_strong
+                } else {
+                    tokens.text_secondary
+                },
+            )
+            .ellipsis(),
+        );
+    if let Some(tag) = &marks.badge {
+        line = line.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().px(4.0).align(Align::Center).shrink(0.0))
+                .with_background(tokens.bg_surface_hover)
+                .with_radius(6.0)
+                .child(mono_line(tag.as_str(), 10.0, tokens.text_secondary)),
+        );
+    }
+    if marks.changed {
+        line = line.child(mark_dot(tokens.accent_text));
+    }
+    if marks.touched {
+        line = line.child(mark_dot(tokens.success));
+    } else if marks.replying {
+        line = line.child(mark_dot(tokens.warning));
+    }
+    if !marks.notes.is_empty() {
+        line = line.with_tooltip(marks.notes.join(" · "));
+    }
+    line
+}
+
+pub(super) fn open_decisions(
+    ctx: &RenderCtx<'_>,
+    decision_id: &str,
+    task_id: &str,
+) -> Option<Element> {
+    let tokens = ctx.tokens;
+    let decision = ctx.state.decision_by_id(decision_id)?;
+    let questions = plan_questions(decision);
+    if questions.is_empty() {
+        return None;
+    }
+    let mut list = Element::column(Role::Region)
+        .with_test_id("plan-open-decisions")
+        .with_label("Open decisions")
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(0.0, 12.0))
+                .gap(6.0)
+                .shrink(0.0),
+        )
+        .child(
+            label("Open decisions", 14.0, FontWeight::SemiBold, tokens.text_strong)
+                .with_letter_spacing_em(-0.012)
+                .with_role(Role::Heading),
+        );
+    let open = match ctx.state.plan_stage(decision) {
+        PlanStage::Question { index, .. } => Some(index),
+        PlanStage::Document | PlanStage::Approve => None,
+    };
+    for (index, question) in questions.into_iter().enumerate() {
+        list = list.child(decision_row(
+            ctx,
+            decision,
+            task_id,
+            index,
+            question,
+            open == Some(index),
         ));
-        if let Some(tag) = badge_text.as_deref() {
-            label_row = label_row.child(
-                Element::row(Role::Region)
-                    .with_style(
-                        LayoutStyle::row()
-                            .px(4.0)
-                            .align(Align::Center)
-                            .shrink(0.0),
-                    )
-                    .with_background(if active {
-                        tokens.accent_soft
-                    } else {
-                        tokens.bg_surface_hover
-                    })
-                    .with_radius(6.0)
-                    .child(Element::text(
-                        tag,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 10.0,
-                            weight: FontWeight::Medium,
-                            line_height: 1.5,
-                            color: if active {
-                                tokens.accent_text
-                            } else {
-                                tokens.text_secondary
-                            },
-                            align: TextAlign::Center,
-                            wrap: false,
-                        },
-                    )),
-            );
-        }
-        if inline_touched {
-            label_row = label_row.child(
-                Element::container(Role::Region)
-                    .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
-                    .with_background(tokens.success)
-                    .with_radius(2.5),
-            );
-        } else if replying {
-            label_row = label_row.child(
-                Element::container(Role::Region)
-                    .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
-                    .with_background(tokens.warning)
-                    .with_radius(2.5),
-            );
-        }
-        let underline = Element::container(Role::Region)
-            .with_style(LayoutStyle::default().w_full().h(2.0).shrink(0.0))
-            .with_background(if active {
-                tokens.accent_color
-            } else {
-                Color::TRANSPARENT
-            });
-        let mut accessible = if changed {
-            format!("• {name}")
+    }
+    Some(list)
+}
+
+fn decision_row(
+    ctx: &RenderCtx<'_>,
+    decision: &OrchDecision,
+    task_id: &str,
+    index: usize,
+    question: &OrchDecisionQuestion,
+    expanded: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let test_id = format!("plan-open-decision-{index}");
+    let lit = ctx.is_hovered(&test_id) || ctx.is_focused(&test_id);
+    let prompt = strip_for_plain_text(&question.prompt);
+    let answers = ctx.state.answers(&decision.id);
+    let answer = answers.get(&question.id);
+    let files = ctx.state.question_attachments(&decision.id, &question.id);
+    let chosen = ctx
+        .state
+        .plan_question_answered(&decision.id, question)
+        .then(|| settled_answer_label(question, answer, &files));
+    let updated = ctx
+        .state
+        .features
+        .cards
+        .plan_view
+        .as_ref()
+        .is_some_and(|view| !view.chat_ids_for_question(&question.id).is_empty());
+
+    let mut title = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(9.0).align(Align::Center))
+        .child(
+            mono_line(
+                format!("D{}", index + 1),
+                11.0,
+                if chosen.is_some() {
+                    tokens.success
+                } else {
+                    tokens.warning
+                },
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        )
+        .child(
+            label(
+                if expanded {
+                    format!("Decision {}", index + 1)
+                } else {
+                    prompt.clone()
+                },
+                13.0,
+                FontWeight::Regular,
+                if chosen.is_some() || expanded {
+                    tokens.text_secondary
+                } else {
+                    tokens.text_primary
+                },
+            )
+            .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0))
+            .ellipsis(),
+        );
+    if updated {
+        title = title.child(mark_dot(tokens.success));
+    }
+    title = title.child(Element::icon(
+        if expanded {
+            IconKind::ChevronUp
         } else {
-            name.to_string()
-        };
-        if let Some(tag) = badge_text.as_deref() {
-            accessible.push_str(&format!(" · {tag}"));
-        }
-        let mut notes: Vec<String> = asked
-            .iter()
-            .map(|(at, prompt)| format!("Decision {}: {prompt}", at + 1))
-            .collect();
-        if replying {
-            notes.push("Has open reply".to_string());
-        }
-        let mut tab = Element::column(Role::Tab)
-            .with_test_id(&test_id)
-            .with_label(if notes.is_empty() {
-                accessible
-            } else {
-                format!("{accessible}, {}", notes.join(" · "))
-            })
-            .with_selected(active)
-            .with_action(select(decision_id, section))
-            .with_focusable(true)
-            .with_cursor(CursorKind::Pointer)
+            IconKind::ChevronDown
+        },
+        tokens.text_muted,
+        12.0,
+    ));
+
+    let accessible = match chosen {
+        _ if expanded => format!("Decision {}", index + 1),
+        Some(chosen) => format!("Decision {}: {prompt} Answer: {chosen}", index + 1),
+        None => format!("Decision {}: {prompt}", index + 1),
+    };
+    let mut head = Element::column(Role::Button)
+        .with_test_id(&test_id)
+        .with_label(accessible)
+        .with_selected(expanded)
+        .with_tooltip(if expanded {
+            "Collapse".to_string()
+        } else {
+            prompt
+        })
+        .with_action(UiAction::SetPlanStep(if expanded { 0 } else { index + 1 }))
+        .with_focusable(true)
+        .with_focused(ctx.is_focused(&test_id))
+        .with_cursor(CursorKind::Pointer)
+        .with_radius(8.0)
+        .with_background(if lit {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(10.0, 7.0))
+                .gap(4.0)
+                .shrink(0.0),
+        )
+        .child(title);
+    if let Some(chosen) = chosen.filter(|_| !expanded) {
+        let mut lines = Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
-                    .padding(Edges::new(9.0, 10.0, 0.0, 10.0))
-                    .gap(7.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
+                    .w_full()
+                    .padding(Edges::new(0.0, 0.0, 0.0, 23.0))
+                    .gap(2.0),
             )
-            .child(label_row)
-            .child(underline);
-        if hovered && !active {
-            tab = tab.with_background(tokens.bg_surface_hover);
+            .child(paragraph(chosen, 13.0, tokens.text_strong, 1.35));
+        if let Some(note) = answer
+            .filter(|answer| !answer.is_custom())
+            .map(|answer| answer.note.trim())
+            .filter(|note| !note.is_empty())
+        {
+            lines = lines.child(paragraph(format!("Note: {note}"), 11.0, tokens.warning, 1.4));
         }
-        if !notes.is_empty() {
-            tab = tab.with_tooltip(notes.join(" · "));
-        }
-        list = list.child(tab);
+        head = head.child(lines);
     }
 
-    let all_hovered = ctx.is_hovered("plan-all-sections");
-    let mut all_btn = Element::row(Role::Button)
-        .with_test_id("plan-all-sections")
-        .with_label("All sections")
+    let mut row = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .with_radius(8.0)
+        .with_border(Border::new(
+            1.0,
+            if lit || expanded {
+                tokens.border_medium
+            } else {
+                tokens.border_subtle
+            },
+        ))
+        .child(head);
+    if expanded {
+        row = row.children(inline_decision_panel(ctx, decision, task_id, question));
+    }
+    row
+}
+
+fn details_head(ctx: &RenderCtx<'_>, decision_id: &str, all: bool) -> Element {
+    let tokens = ctx.tokens;
+    let test_id = "plan-all-sections";
+    let hovered = ctx.is_hovered(test_id);
+    let text = if all { "Collapse all" } else { "Expand all" };
+    let toggle = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(text)
         .with_selected(all)
         .with_action(CardsAction::TogglePlanSections(decision_id.to_string()).into())
         .with_focusable(true)
+        .with_focused(ctx.is_focused(test_id))
         .with_cursor(CursorKind::Pointer)
         .with_radius(6.0)
+        .with_background(if hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
         .with_style(
             LayoutStyle::row()
                 .padding(Edges::xy(8.0, 3.0))
@@ -309,44 +464,26 @@ fn section_tabs(
                 .shrink(0.0),
         )
         .child(label(
-            "All sections",
+            text,
             11.0,
             FontWeight::Medium,
-            if all || all_hovered {
+            if hovered {
                 tokens.text_strong
             } else {
                 tokens.text_muted
             },
         ));
-    if all {
-        all_btn = all_btn.with_background(tokens.bg_surface_active);
-    } else if all_hovered {
-        all_btn = all_btn.with_background(tokens.bg_surface_hover);
-    }
-
-    Element::column(Role::Region)
-        .with_style(LayoutStyle::column().w_full().shrink(0.0))
-        .child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .gap(8.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .child(list)
-                .child(all_btn),
-        )
-        .child(divider(tokens))
-}
-
-fn select(decision_id: &str, section: &PlanDisplaySection) -> UiAction {
-    CardsAction::SelectPlanSection {
-        decision_id: decision_id.to_string(),
-        section_id: section.id.clone(),
-    }
-    .into()
+    let mut head = row()
+        .child(label(
+            "Plan details",
+            11.0,
+            FontWeight::SemiBold,
+            tokens.text_muted,
+        ))
+        .child(spacer())
+        .child(toggle);
+    head.style = head.style.padding(Edges::new(12.0, 0.0, 4.0, 0.0));
+    head
 }
 
 fn decision_links(ctx: &RenderCtx<'_>, view: &PlanDocumentView, section_id: &str) -> Vec<Element> {
@@ -388,135 +525,6 @@ fn decision_links(ctx: &RenderCtx<'_>, view: &PlanDocumentView, section_id: &str
                 .child(Element::icon(IconKind::ArrowRight, fg, 11.0))
         })
         .collect()
-}
-
-fn pager(
-    ctx: &RenderCtx<'_>,
-    decision_id: &str,
-    sections: &[&PlanDisplaySection],
-    at: usize,
-    older: Option<Element>,
-) -> Element {
-    let step = |test_id: &str,
-                fallback: &str,
-                lead: &str,
-                icon_left: Option<IconKind>,
-                icon_right: Option<IconKind>,
-                to: Option<&&PlanDisplaySection>| {
-        let text = to.map_or_else(
-            || fallback.to_string(),
-            |section| format!("{lead}{}", section_name(section)),
-        );
-        let action = select(decision_id, to.copied().unwrap_or(sections[at]));
-        let enabled = to.is_some();
-        let hovered = enabled && ctx.is_hovered(test_id);
-        let focused = enabled && ctx.is_focused(test_id);
-        let tokens = ctx.tokens;
-        let fg = if hovered {
-            tokens.text_strong
-        } else {
-            tokens.text_secondary
-        };
-        let mut button = Element::row(Role::Button)
-            .with_test_id(test_id)
-            .with_label(text.clone())
-            .with_action(action)
-            .with_disabled(!enabled)
-            .with_focusable(enabled)
-            .with_focused(focused)
-            .with_cursor(if enabled {
-                CursorKind::Pointer
-            } else {
-                CursorKind::Default
-            })
-            .with_radius(tokens.radius_sm)
-            .with_style(
-                LayoutStyle::row()
-                    .padding(Edges::xy(8.0, 4.0))
-                    .gap(6.0)
-                    .align(Align::Center)
-                    .min_w(0.0)
-                    .shrink(1.0)
-                    .clip(),
-            );
-        if hovered {
-            button = button.with_background(tokens.bg_surface_hover);
-        }
-        if let Some(icon) = icon_left {
-            button = button.child(Element::icon(icon, fg, 13.0));
-        }
-        button = button.child(
-            Element::text(
-                text,
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 11.0,
-                    weight: FontWeight::Medium,
-                    line_height: 1.45,
-                    color: fg,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            )
-            .ellipsis(),
-        );
-        if let Some(icon) = icon_right {
-            button = button.child(Element::icon(icon, fg, 13.0));
-        }
-        if enabled {
-            button
-        } else {
-            button.with_effects(0.4, 0.0, 0.0)
-        }
-    };
-    let before = at.checked_sub(1).and_then(|at| sections.get(at));
-    Element::column(Role::Region)
-        .with_style(LayoutStyle::column().w_full().shrink(0.0))
-        .with_background(ctx.tokens.bg_surface)
-        .child(divider(ctx.tokens))
-        .child(
-            Element::row(Role::Region)
-                .with_label("Plan section navigation")
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .padding(Edges::xy(6.0, 4.0))
-                        .gap(12.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .child(step(
-                    "plan-section-previous",
-                    "Previous",
-                    "",
-                    Some(IconKind::ArrowLeft),
-                    None,
-                    before,
-                ))
-                .child(spacer())
-                .child(Element::text(
-                    format!("{} / {}", at + 1, sections.len()),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 11.0,
-                        weight: FontWeight::Regular,
-                        line_height: 1.3,
-                        color: ctx.tokens.text_muted,
-                        align: TextAlign::Center,
-                        wrap: false,
-                    },
-                ))
-                .children(older)
-                .child(spacer())
-                .child(step(
-                    "plan-section-next",
-                    "Next",
-                    "Next: ",
-                    None,
-                    Some(IconKind::ArrowRight),
-                    sections.get(at + 1),
-                )),
-        )
 }
 
 fn section_name(section: &PlanDisplaySection) -> &str {
@@ -669,6 +677,7 @@ fn compared(
     view: &PlanDocumentView,
     previous: usize,
     section: &PlanDisplaySection,
+    titled: bool,
 ) -> Element {
     let cell = |title: String, text: Element| {
         Element::column(Role::Region)
@@ -696,7 +705,7 @@ fn compared(
     let before = before.filter(|_| section.status != PlanSectionStatus::Added);
     let after = (section.status != PlanSectionStatus::Removed).then_some(section.body.as_str());
     column()
-        .child(heading(ctx, &view.artifact_id, section))
+        .children(titled.then(|| heading(ctx, &view.artifact_id, section)))
         .child(
         Element::row(Role::Region)
             .with_style(LayoutStyle::row().w_full().gap(8.0).shrink(0.0))
@@ -1575,36 +1584,192 @@ pub(super) fn plan_document_scope(
     ctx: &RenderCtx<'_>,
     card_id: &str,
     decision_id: &str,
-) -> (String, Option<&'static str>) {
-    let reading = ctx.state.plan_reading(decision_id);
-    let view = ctx.state.features.cards.plan_view.as_ref();
-    let section = view.and_then(|view| {
-        let first = ctx.state.plan_default_section(decision_id, view);
-        ctx.state
-            .plan_open_section(decision_id, view)
-            .filter(|open| Some(open) != first.as_ref())
-    });
-    match section {
-        _ if reading.all_sections => (format!("{card_id}:all"), Some("plan-section-tabs")),
+) -> (String, Option<String>) {
+    match ctx.state.plan_reading(decision_id).focus() {
         Some(section) => (
             format!("{card_id}:section:{section}"),
-            reading.chose_section().then_some("plan-section-tabs"),
+            Some(section.to_string()),
         ),
         None => (card_id.to_string(), None),
     }
+}
+
+struct Sheet<'a> {
+    decision_id: &'a str,
+    task_id: &'a str,
+    view: &'a PlanDocumentView,
+    side_chat_section: Option<String>,
+}
+
+fn section_body(ctx: &RenderCtx<'_>, sheet: &Sheet<'_>, section: &PlanDisplaySection) -> Element {
+    let Sheet {
+        decision_id,
+        task_id,
+        view,
+        ..
+    } = *sheet;
+    let inline_overlay = view.inline_overlay();
+    let inline_mode = ctx.state.inline_plan_view(decision_id);
+    let inline_diff = view.inline_section_diff(&section.id);
+    if inline_overlay.is_some() {
+        match inline_mode {
+            InlinePlanViewMode::Base => {
+                let base_body = inline_diff
+                    .and_then(|d| d.previous_body.as_deref())
+                    .unwrap_or(&section.body);
+                markdown(
+                    ctx,
+                    format!("plan-section-base:{}:{}", view.artifact_id, section.id),
+                    task_id,
+                    base_body,
+                )
+            }
+            InlinePlanViewMode::Clean => runnable_markdown(
+                ctx,
+                format!("plan-section:{}:{}", view.artifact_id, section.id),
+                task_id,
+                &section.body,
+            ),
+            InlinePlanViewMode::Diff => match inline_diff
+                .filter(|d| d.status != PlanSectionStatus::Unchanged)
+            {
+                Some(diff) => render_inline_diff_blocks(
+                    ctx,
+                    decision_id,
+                    task_id,
+                    &view.artifact_id,
+                    &section.id,
+                    diff,
+                    view.chat_ids_for_section(&section.id)
+                        .first()
+                        .map(String::as_str),
+                ),
+                None => runnable_markdown(
+                    ctx,
+                    format!("plan-section:{}:{}", view.artifact_id, section.id),
+                    task_id,
+                    &section.body,
+                ),
+            },
+        }
+    } else {
+        runnable_markdown(
+            ctx,
+            format!("plan-section:{}:{}", view.artifact_id, section.id),
+            task_id,
+            &section.body,
+        )
+    }
+}
+
+fn section_frame(
+    ctx: &RenderCtx<'_>,
+    sheet: &Sheet<'_>,
+    section: &PlanDisplaySection,
+    padding: f32,
+) -> Element {
+    let frame = Element::column(Role::Region).with_test_id(&section.id);
+    let style = LayoutStyle::column().gap(9.0).shrink(0.0);
+    if sheet.side_chat_section.as_deref() != Some(section.id.as_str()) {
+        return frame.with_style(style.w_full().padding(Edges::xy(0.0, padding)));
+    }
+    let tint = ctx.tokens.accent_soft;
+    frame
+        .with_style(
+            style
+                .margin(Edges::xy(-22.0, 0.0))
+                .padding(Edges::xy(22.0, padding)),
+        )
+        .with_background(tint.with_alpha(tint.a * 0.32))
+}
+
+fn compared_with(ctx: &RenderCtx<'_>, sheet: &Sheet<'_>) -> Option<usize> {
+    let comparing = ctx.state.plan_reading(sheet.decision_id).comparing;
+    sheet.view.previous_version.filter(|_| comparing)
+}
+
+fn pinned_section(
+    ctx: &RenderCtx<'_>,
+    sheet: &Sheet<'_>,
+    section: &PlanDisplaySection,
+) -> Element {
+    let frame = section_frame(ctx, sheet, section, 12.0);
+    if let Some(previous) = compared_with(ctx, sheet) {
+        return frame.child(compared(ctx, sheet.task_id, sheet.view, previous, section, true));
+    }
+    let mut title = wrapping_row(7.0).child(heading(ctx, &sheet.view.artifact_id, section));
+    let revised = sheet.view.previous_version.is_some();
+    if revised && section.status != PlanSectionStatus::Unchanged {
+        title = title.child(label(
+            "Changed",
+            11.0,
+            FontWeight::Medium,
+            ctx.tokens.accent_text,
+        ));
+    }
+    let mut head = split_wrapping_row(8.0).child(title);
+    head.style.flex_shrink = 0.0;
+    let links = decision_links(ctx, sheet.view, &section.id);
+    if !links.is_empty() {
+        head = head.child(wrapping_row(6.0).children(links));
+    }
+    frame.child(head).child(section_body(ctx, sheet, section))
+}
+
+fn detail_section(
+    ctx: &RenderCtx<'_>,
+    sheet: &Sheet<'_>,
+    index: usize,
+    section: &PlanDisplaySection,
+) -> Element {
+    let expanded = ctx
+        .state
+        .plan_section_expanded(sheet.decision_id, sheet.view, section);
+    let marks = section_marks(sheet.view, section, sheet.side_chat_section.as_deref());
+    let frame = section_frame(ctx, sheet, section, 0.0).child(detail_row(
+        ctx,
+        sheet.decision_id,
+        index,
+        section,
+        &marks,
+        expanded,
+    ));
+    if !expanded {
+        return frame;
+    }
+    let mut content = column();
+    content.style = content.style.padding(Edges::new(0.0, 0.0, 14.0, 20.0));
+    if let Some(previous) = compared_with(ctx, sheet) {
+        return frame.child(content.child(compared(
+            ctx,
+            sheet.task_id,
+            sheet.view,
+            previous,
+            section,
+            false,
+        )));
+    }
+    let links = decision_links(ctx, sheet.view, &section.id);
+    if !links.is_empty() {
+        content = content.child(wrapping_row(6.0).children(links));
+    }
+    frame.child(content.child(section_body(ctx, sheet, section)))
 }
 
 pub(crate) fn plan_sections(
     ctx: &RenderCtx<'_>,
     decision_id: &str,
     task_id: &str,
-    older: Option<Element>,
-) -> Option<(Element, Option<Element>)> {
+) -> Option<Element> {
     let view = ctx.state.features.cards.plan_view.as_ref()?;
     let reading = ctx.state.plan_reading(decision_id);
-    let sections = ctx.state.plan_visible_sections(decision_id, view);
-    let open = ctx.state.plan_open_section(decision_id, view);
-    let side_chat_section = ctx.state.plan_side_chat_section_id(decision_id, view);
+    let details = ctx.state.plan_detail_sections(decision_id, view);
+    let sheet = Sheet {
+        decision_id,
+        task_id,
+        view,
+        side_chat_section: ctx.state.plan_side_chat_section_id(decision_id, view),
+    };
     let previous = view.previous_version;
     let inline_overlay = view.inline_overlay();
     let inline_mode = ctx.state.inline_plan_view(decision_id);
@@ -1638,134 +1803,62 @@ pub(crate) fn plan_sections(
     }
     if let Some(previous) = previous {
         body = body.child(revision_bar(ctx, decision_id, view, previous));
-        if reading.summary_open && view.changed() > 0 {
-            return Some((body.child(summary(ctx, view, previous)), None));
+        let deciding = ctx
+            .state
+            .decision_by_id(decision_id)
+            .is_some_and(|d| matches!(ctx.state.plan_stage(d), PlanStage::Question { .. }));
+        if reading.summary_open && !deciding && view.changed() > 0 {
+            return Some(body.child(summary(ctx, view, previous)));
         }
-        if sections.is_empty() {
-            let unchanged = paragraph(
+        if view.changed() == 0 && ctx.state.plan_shows_changes_only(decision_id, view) {
+            body = body.child(paragraph(
                 format!("No changes since v{previous}."),
                 12.5,
                 ctx.tokens.text_muted,
                 1.45,
-            );
-            return Some((body.child(unchanged), None));
+            ));
         }
     }
-    if sections.len() > 1 {
-        body = body.child(section_tabs(
-            ctx,
-            decision_id,
-            view,
-            &sections,
-            open.as_deref(),
-            side_chat_section.as_deref(),
-        ));
-    }
-    let position = sections
-        .iter()
-        .position(|section| Some(section.id.as_str()) == open.as_deref());
-    let shown = match position {
-        Some(at) if sections.len() > 1 && !reading.all_sections => &sections[at..=at],
-        _ => &sections[..],
+    let pinned = |sections: &[PlanDisplaySection]| -> Vec<Element> {
+        sections
+            .iter()
+            .filter(|section| reading.comparing || section.status != PlanSectionStatus::Removed)
+            .map(|section| pinned_section(ctx, &sheet, section))
+            .collect()
     };
-    let tokens = ctx.tokens;
-    for (idx, section) in shown.iter().enumerate() {
-        let side_highlighted = side_chat_section.as_deref() == Some(section.id.as_str());
-        if idx > 0 && !side_highlighted {
-            body = body.child(divider(tokens));
+    let overview = if reading.overview_open {
+        let shown: Vec<PlanDisplaySection> = ctx
+            .state
+            .plan_overview_sections(decision_id, view)
+            .into_iter()
+            .cloned()
+            .collect();
+        pinned(&shown)
+    } else {
+        Vec::new()
+    };
+    let blocks = overview
+        .into_iter()
+        .chain(pinned(&view.outline.contracts))
+        .chain(open_decisions(ctx, decision_id, task_id))
+        .chain(pinned(&view.outline.risks));
+    for (index, block) in blocks.enumerate() {
+        if index > 0 {
+            body = body.child(divider(ctx.tokens));
         }
-        let content = match previous.filter(|_| reading.comparing) {
-            Some(previous) => compared(ctx, task_id, view, previous, section),
-            None => {
-                let inline_diff = view.inline_section_diff(&section.id);
-                let text = if inline_overlay.is_some() {
-                    match inline_mode {
-                        InlinePlanViewMode::Base => {
-                            let base_body = inline_diff
-                                .and_then(|d| d.previous_body.as_deref())
-                                .unwrap_or(&section.body);
-                            markdown(
-                                ctx,
-                                format!("plan-section-base:{}:{}", view.artifact_id, section.id),
-                                task_id,
-                                base_body,
-                            )
-                        }
-                        InlinePlanViewMode::Clean => runnable_markdown(
-                            ctx,
-                            format!("plan-section:{}:{}", view.artifact_id, section.id),
-                            task_id,
-                            &section.body,
-                        ),
-                        InlinePlanViewMode::Diff => match inline_diff
-                            .filter(|d| d.status != PlanSectionStatus::Unchanged)
-                        {
-                            Some(diff) => render_inline_diff_blocks(
-                                ctx,
-                                decision_id,
-                                task_id,
-                                &view.artifact_id,
-                                &section.id,
-                                diff,
-                                view.chat_ids_for_section(&section.id)
-                                    .first()
-                                    .map(String::as_str),
-                            ),
-                            None => runnable_markdown(
-                                ctx,
-                                format!("plan-section:{}:{}", view.artifact_id, section.id),
-                                task_id,
-                                &section.body,
-                            ),
-                        },
-                    }
-                } else {
-                    runnable_markdown(
-                        ctx,
-                        format!("plan-section:{}:{}", view.artifact_id, section.id),
-                        task_id,
-                        &section.body,
-                    )
-                };
-                let links = decision_links(ctx, view, &section.id);
-                let has_links = !links.is_empty();
-                let mut sec_head = split_wrapping_row(8.0)
-                    .child(heading(ctx, &view.artifact_id, section));
-                sec_head.style.flex_shrink = 0.0;
-                if has_links {
-                    sec_head = sec_head.child(wrapping_row(6.0).children(links));
-                }
-                let mut sec_col = if side_highlighted {
-                    Element::column(Role::Region)
-                        .with_style(
-                            LayoutStyle::column()
-                                .margin(Edges::xy(-22.0, 0.0))
-                                .padding(Edges::xy(22.0, 16.0))
-                                .gap(9.0)
-                                .shrink(0.0),
-                        )
-                        .with_background(tokens.accent_soft.with_alpha(tokens.accent_soft.a * 0.32))
-                } else {
-                    Element::column(Role::Region).with_style(
-                        LayoutStyle::column()
-                            .w_full()
-                            .padding(Edges::xy(0.0, 16.0))
-                            .gap(9.0)
-                            .shrink(0.0),
-                    )
-                };
-                if !section.heading.is_empty() || has_links {
-                    sec_col = sec_col.child(sec_head);
-                }
-                sec_col.child(text)
-            }
-        };
-        body = body.child(content);
+        body = body.child(block);
     }
-    let pager = position
-        .filter(|_| sections.len() > 1 && !reading.all_sections)
-        .map(|at| pager(ctx, decision_id, &sections, at, older));
+    if !details.is_empty() {
+        body = body.child(divider(ctx.tokens));
+        if details.len() > 1 {
+            let all = ctx.state.plan_all_expanded(decision_id, view);
+            body = body.child(details_head(ctx, decision_id, all));
+        }
+        for (index, section) in details.into_iter().enumerate() {
+            body = body.child(detail_section(ctx, &sheet, index, section));
+        }
+    }
     let quotes = ctx.state.plan_highlight_quotes(decision_id);
     highlight_text(&mut body, &quotes, ctx.tokens.warning.with_alpha(0.24));
-    Some((body, pager))
+    Some(body)
 }

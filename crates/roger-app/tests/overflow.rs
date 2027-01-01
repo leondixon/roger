@@ -233,6 +233,14 @@ fn settings_sections_stay_inside_narrow_and_compact_containers() {
         ] {
             app.state_mut()
                 .apply_action(UiAction::OpenSettings(section));
+            if section == SettingsSection::Workers {
+                app.state_mut()
+                    .features
+                    .settings
+                    .draft
+                    .expanded_workers
+                    .insert("omarchy".into());
+            }
             let frame = app.render_frame().unwrap();
             if let Some(card) = frame.ui_tree.find_by_test_id(card_id) {
                 assert_descendants_fit_horizontally(

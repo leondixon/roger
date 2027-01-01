@@ -1692,9 +1692,12 @@ async fn stream_detached_side_chat_turn(
         }
     }
 
-    let cleaned_content = strip_plan_edits(&raw_accumulated);
+    let mut cleaned_content = strip_plan_edits(&raw_accumulated);
     if stream_err.is_none() && cleaned_content.trim().is_empty() && turn_edit_ids.is_empty() {
         stream_err = Some("The agent returned no answer. Try again.".to_string());
+    }
+    if stream_err.is_some() {
+        cleaned_content = super::side_chat_common::cut_off(&cleaned_content);
     }
 
     Ok(DetachedTurnOutput {
@@ -2270,9 +2273,8 @@ pub(super) async fn api_stream_side_chat(
             }
         }
 
-        let effective_err = if client_cancelled { None } else { stream_err };
         let mut cleaned_content = strip_thread_proposals(&strip_plan_edits(&raw_accumulated));
-        if client_cancelled {
+        if client_cancelled || stream_err.is_some() {
             cleaned_content = super::side_chat_common::cut_off(&cleaned_content);
         }
         let should_save =
@@ -2337,12 +2339,6 @@ pub(super) async fn api_stream_side_chat(
                                 }
                             }
                         }
-                        let _ = store::set_plan_side_chat_working(
-                            &state_clone.db,
-                            &chat_id_clone,
-                            false,
-                            effective_err.as_deref(),
-                        );
                         load_side_chat(&state_clone.db, &decision_id_clone, &chat_id_clone).ok()
                     };
                     if let Some(ref chat) = updated_chat {
@@ -2353,62 +2349,29 @@ pub(super) async fn api_stream_side_chat(
                             },
                         );
                     }
-                    if let Some(err) = effective_err {
-                        let _ = state_clone
-                            .acp_manager
-                            .evict_chat_sessions(&session_id_for_evict)
-                            .await;
-                        emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
-                    } else {
-                        emit_sse(
-                            &sse_tx,
-                            "done",
-                            json!({
-                                "message": saved_msg,
-                                "side_chat": updated_chat,
-                            })
-                            .to_string(),
-                        )
-                        .await;
-                    }
+                    emit_sse(
+                        &sse_tx,
+                        "done",
+                        json!({
+                            "message": saved_msg,
+                            "side_chat": updated_chat,
+                        })
+                        .to_string(),
+                    )
+                    .await;
                 }
                 Err(e) => {
-                    let _ = store::set_plan_side_chat_working(
-                        &state_clone.db,
-                        &chat_id_clone,
-                        false,
-                        Some(&e),
-                    );
-                    if let Ok(chat) =
-                        load_side_chat(&state_clone.db, &decision_id_clone, &chat_id_clone)
-                    {
-                        state_clone.orchestrator.publish_event(
-                            &state_clone,
-                            OrchEvent::PlanSideChatUpdated { side_chat: chat },
-                        );
-                    }
                     emit_sse(&sse_tx, "error", json!({ "error": e }).to_string()).await;
                 }
             }
-        } else if !client_cancelled {
+        } else {
+            stream_err.get_or_insert_with(|| "The agent returned no answer. Try again.".to_string());
+        }
+        if let Some(err) = stream_err.filter(|_| !client_cancelled) {
             let _ = state_clone
                 .acp_manager
                 .evict_chat_sessions(&session_id_for_evict)
                 .await;
-            let err = effective_err
-                .unwrap_or_else(|| "The agent returned no answer. Try again.".to_string());
-            let _ = store::set_plan_side_chat_working(
-                &state_clone.db,
-                &chat_id_clone,
-                false,
-                Some(&err),
-            );
-            if let Ok(chat) = load_side_chat(&state_clone.db, &decision_id_clone, &chat_id_clone) {
-                state_clone.orchestrator.publish_event(
-                    &state_clone,
-                    OrchEvent::PlanSideChatUpdated { side_chat: chat },
-                );
-            }
             emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
         }
     });

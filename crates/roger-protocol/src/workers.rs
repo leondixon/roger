@@ -305,6 +305,8 @@ pub struct WorkerTelemetry {
     pub active_task_ids: Vec<String>,
     #[serde(default)]
     pub open_terminals: u32,
+    #[serde(default)]
+    pub running_execs: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<WorkerLoad>,
 }

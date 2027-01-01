@@ -3,8 +3,9 @@ use crate::logic::plan::plan_diff::{
     build_plan_change_payload, diff_plan_documents, find_plan_revision, PlanDiff, PlanDiffSection,
     PlanSectionStatus,
 };
+use crate::logic::plan::plan_outline::{outline_plan_sections, PlanOutline};
 use crate::logic::plan::plan_sections::{
-    find_display_section_by_heading, group_plan_display_sections, pick_default_plan_section_id,
+    find_display_section_by_heading, group_plan_display_sections,
     resolve_question_context_section, PlanContextSection, PlanDisplaySection,
 };
 use crate::logic::plan::plan_side_chats::{active_edit_count, active_side_chat_edits};
@@ -54,6 +55,7 @@ pub struct PlanDocumentView {
     pub version: usize,
     pub previous_version: Option<usize>,
     pub sections: Vec<PlanDisplaySection>,
+    pub outline: PlanOutline,
     changes: Vec<OrchPlanChangeSection>,
     questions: Vec<OrchDecisionQuestion>,
     anchored: HashMap<String, Vec<(usize, String)>>,
@@ -591,18 +593,19 @@ pub struct PlanReading {
     changes_only: Option<bool>,
     pub comparing: bool,
     pub summary_open: bool,
-    section: Option<String>,
-    pub all_sections: bool,
-}
-
-fn default_section(visible: &[PlanDisplaySection], view: &PlanDocumentView) -> Option<String> {
-    let revised = view.previous_version.is_some();
-    pick_default_plan_section_id(visible, revised).map(str::to_string)
+    pub overview_open: bool,
+    expanded: HashMap<String, bool>,
+    focus: Option<String>,
 }
 
 impl PlanReading {
-    pub fn chose_section(&self) -> bool {
-        self.section.is_some()
+    pub fn focus(&self) -> Option<&str> {
+        self.focus.as_deref()
+    }
+
+    fn jump_to(&mut self, section_id: String) {
+        self.expanded.insert(section_id.clone(), true);
+        self.focus = Some(section_id);
     }
 }
 
@@ -629,18 +632,57 @@ impl AppState {
                 .unwrap_or(view.changed() > 0)
     }
 
-    pub fn plan_visible_sections<'a>(
+    pub fn plan_detail_sections<'a>(
         &'a self,
         decision_id: &str,
         view: &'a PlanDocumentView,
     ) -> Vec<&'a PlanDisplaySection> {
         let changes_only = self.plan_shows_changes_only(decision_id, view);
-        let comparing = self.plan_reading(decision_id).comparing;
-        view.sections
-            .iter()
+        let reading = self.plan_reading(decision_id);
+        let side_chat = self.plan_side_chat_section_id(decision_id, view);
+        let overview = view.outline.overview.iter().filter(|section| {
+            reading.comparing
+                || reading.focus.as_ref() == Some(&section.id)
+                || side_chat.as_ref() == Some(&section.id)
+        });
+        overview
+            .chain(&view.outline.details)
             .filter(|section| !changes_only || section.status != PlanSectionStatus::Unchanged)
-            .filter(|section| comparing || section.status != PlanSectionStatus::Removed)
+            .filter(|section| reading.comparing || section.status != PlanSectionStatus::Removed)
             .collect()
+    }
+
+    pub fn plan_overview_sections<'a>(
+        &'a self,
+        decision_id: &str,
+        view: &'a PlanDocumentView,
+    ) -> Vec<&'a PlanDisplaySection> {
+        let shown = self.plan_detail_sections(decision_id, view);
+        view.outline
+            .overview
+            .iter()
+            .filter(|section| !shown.iter().any(|other| other.id == section.id))
+            .filter(|section| section.status != PlanSectionStatus::Removed)
+            .collect()
+    }
+
+    pub fn plan_section_expanded(
+        &self,
+        decision_id: &str,
+        view: &PlanDocumentView,
+        section: &PlanDisplaySection,
+    ) -> bool {
+        let reading = self.plan_reading(decision_id);
+        reading
+            .expanded
+            .get(&section.id)
+            .copied()
+            .unwrap_or_else(|| {
+                view.outline.is_single_section()
+                    || (reading.comparing && section.status != PlanSectionStatus::Unchanged)
+                    || self.plan_side_chat_section_id(decision_id, view).as_ref()
+                        == Some(&section.id)
+            })
     }
 
     pub fn plan_side_chat_section_id(
@@ -701,37 +743,7 @@ impl AppState {
         if status == Some(PlanSectionStatus::Unchanged) {
             reading.changes_only = Some(false);
         }
-        reading.section = Some(section_id);
-        reading.all_sections = false;
-    }
-
-    pub fn plan_open_section(&self, decision_id: &str, view: &PlanDocumentView) -> Option<String> {
-        let visible: Vec<PlanDisplaySection> = self
-            .plan_visible_sections(decision_id, view)
-            .into_iter()
-            .cloned()
-            .collect();
-        let chosen = self.plan_reading(decision_id).section;
-        chosen
-            .filter(|id| visible.iter().any(|section| section.id == *id))
-            .or_else(|| {
-                self.plan_side_chat_section_id(decision_id, view)
-                    .filter(|id| visible.iter().any(|section| section.id == *id))
-            })
-            .or_else(|| default_section(&visible, view))
-    }
-
-    pub fn plan_default_section(
-        &self,
-        decision_id: &str,
-        view: &PlanDocumentView,
-    ) -> Option<String> {
-        let visible: Vec<PlanDisplaySection> = self
-            .plan_visible_sections(decision_id, view)
-            .into_iter()
-            .cloned()
-            .collect();
-        default_section(&visible, view)
+        reading.jump_to(section_id);
     }
 
     pub(crate) fn refresh_plan_view_if_active(&mut self, decision_id: &str) {
@@ -792,6 +804,7 @@ impl AppState {
             Some(title),
         );
         let sections = group_plan_display_sections(&diff.sections);
+        let outline = outline_plan_sections(&diff.sections);
         let anchored = anchored_decisions(&sections, &questions);
         let inline_overlay = build_inline_overlay(&live_chats, &questions, text, title);
         self.features.cards.plan_view = Some(PlanDocumentView {
@@ -803,6 +816,7 @@ impl AppState {
             version: revision.version,
             previous_version: previous.as_ref().and(revision.previous_version),
             sections,
+            outline,
             changes: if previous.is_some() {
                 build_plan_change_payload(&diff)
             } else {
@@ -849,7 +863,10 @@ impl AppState {
         self.plan_step = 0;
         let view = self.features.cards.plan_view.as_ref();
         let target = view.zip(heading).and_then(|(view, heading)| {
-            find_display_section_by_heading(&view.sections, heading).map(|section| {
+            let pinned = view.outline.pinned_by_heading(heading);
+            let section =
+                pinned.or_else(|| find_display_section_by_heading(&view.sections, heading));
+            section.map(|section| {
                 (
                     section.id.clone(),
                     section.status,
@@ -863,8 +880,7 @@ impl AppState {
             if status == PlanSectionStatus::Unchanged {
                 reading.changes_only = Some(false);
             }
-            reading.section = Some(id);
-            reading.all_sections = false;
+            reading.jump_to(id);
             if has_inline_diff {
                 self.features
                     .cards
@@ -961,19 +977,38 @@ impl AppState {
         if status == PlanSectionStatus::Unchanged {
             reading.changes_only = Some(false);
         }
-        reading.section = Some(id);
-        reading.all_sections = false;
+        reading.jump_to(id);
         Some(matched_heading)
     }
 
-    pub(crate) fn select_plan_section(&mut self, decision_id: &str, section_id: String) {
+    pub(crate) fn toggle_plan_section(&mut self, decision_id: &str, section_id: String) {
+        let Some(view) = self.features.cards.plan_view.as_ref() else {
+            return;
+        };
+        let expanded = self
+            .plan_detail_sections(decision_id, view)
+            .into_iter()
+            .find(|section| section.id == section_id)
+            .is_some_and(|section| self.plan_section_expanded(decision_id, view, section));
         let reading = self.plan_reading_mut(decision_id);
-        reading.section = Some(section_id);
-        reading.all_sections = false;
+        reading.expanded.insert(section_id, !expanded);
+    }
+
+    pub fn plan_all_expanded(&self, decision_id: &str, view: &PlanDocumentView) -> bool {
+        self.plan_detail_sections(decision_id, view)
+            .into_iter()
+            .all(|section| self.plan_section_expanded(decision_id, view, section))
     }
 
     pub(crate) fn toggle_plan_sections(&mut self, decision_id: &str) {
-        let reading = self.plan_reading_mut(decision_id);
-        reading.all_sections = !reading.all_sections;
+        let Some(view) = self.features.cards.plan_view.as_ref() else {
+            return;
+        };
+        let expand = !self.plan_all_expanded(decision_id, view);
+        let mut reading = self.plan_reading(decision_id);
+        for section in self.plan_detail_sections(decision_id, view) {
+            reading.expanded.insert(section.id.clone(), expand);
+        }
+        *self.plan_reading_mut(decision_id) = reading;
     }
 }

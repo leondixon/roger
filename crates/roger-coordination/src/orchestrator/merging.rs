@@ -1087,8 +1087,9 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
     let merge_wt_path = match prepare_merge_worktree(state, &task, &repo_dir, &wt_path_str, &wt_branch).await {
         Ok(p) => p,
         Err(msg) => {
-            drop(merge_guard);
             clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
+            drop(merge_guard);
+            drop(active_merge_guard);
             return Attempt::Done(None);
         }
     };
@@ -1146,8 +1147,9 @@ async fn merge_queued_task(state: &AppState, task_id: &str) -> Attempt {
             return Attempt::Done(retry.map(Box::new));
         }
         Err(MergeWorktreeError::BadRequest(msg) | MergeWorktreeError::Internal(msg)) => {
-            drop(merge_guard);
             clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
+            drop(merge_guard);
+            drop(active_merge_guard);
         }
     }
     Attempt::Done(None)

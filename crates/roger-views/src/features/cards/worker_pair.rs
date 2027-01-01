@@ -1,4 +1,6 @@
-use super::shell::{body, footer, head_with_controls, prose, row, CardButton};
+use super::head::{source_badge};
+use super::card_header::{card_header, CardHeader};
+use super::shell::{body, footer, prose, row, CardButton};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -62,18 +64,6 @@ pub fn build_worker_pair_card(
     } else {
         display_name
     };
-    let mut details = vec![
-        label(head_name, 11.0, FontWeight::Medium, tokens.text_primary).ellipsis(),
-    ];
-    if let Some(source) = pair_card
-        .source_title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        details.push(badge(format!("From: {source}"), Tone::Neutral, tokens));
-    }
-
     let mut content = body(ctx, &format!("worker-pair-body-{}", pair_card.id));
 
     match &pair_card.state {
@@ -216,14 +206,15 @@ pub fn build_worker_pair_card(
         )
     };
 
-    base.child(head_with_controls(
-        ctx,
-        "Pair worker",
-        tokens.accent_text,
-        details,
-        None,
-        (index, total),
-    ))
+    base.child({
+        let mut header =
+            CardHeader::new(ctx, deck, "Pair worker", tokens.accent_text, (index, total));
+        header.title = head_name;
+        header
+            .extras
+            .extend(source_badge(pair_card.source_title.as_deref(), tokens));
+        card_header(ctx, header)
+    })
     .child(divider(tokens))
     .child(content)
     .child(divider(tokens))

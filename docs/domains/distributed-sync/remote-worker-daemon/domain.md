@@ -14,6 +14,10 @@ Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../doma
 
 The worker records the last commit the hub took from each thread (`exported_sha`). When the hub says a thread is merged (`worktree:cleanup` with `only_if_exported`, or `remove_if_exported` in the catch-up frame), the worker stores `removal_requested_at` and removes the worktree only if it is clean and the hub has every commit. It retries at start and hourly. A new turn withdraws the request.
 
+## Frame Sizes
+
+Both ends accept frames up to 64 MiB. A kept result is cut to about 8 MiB by leaving out the details of its oldest tool calls; the reply is never cut. One tool call carries at most 4 MiB of files inline. The hub fetches larger ones from `/worker/tasks/{id}/media`, which serves a file outside the thread's folders only while a pending call names it.
+
 ## Events
 
 ### Consumed
@@ -26,8 +30,8 @@ The worker records the last commit the hub took from each thread (`exported_sha`
 
 | Event | Transport | Producer -> Consumer | Payload Summary |
 |---|---|---|---|
-| `WorkerToHubFrame` — telemetry & turns | WS `/worker/session` JSON (v2) | `worker/server.rs` -> `WorkerNodeManager` (`nodes.rs`) | `worker:heartbeat` (3s), `task:progress` (200ms), `task:permission_requested`, `task:turn_finished`, return report and recovered turns (answered by the hub's catch-up frame) |
-| `WorkerToHubFrame` — RPC & MCP | WS `/worker/session` JSON (v2) | `worker/server.rs` -> `WorkerNodeManager` (`nodes.rs`) | `task:{diff,file,image,cleanup}_response`, `worktree:cleanup_response`, `config:sync_response`, `mcp:http_request` (`StagedMediaFile[]`) |
+| `WorkerToHubFrame` — telemetry & turns | WS `/worker/session` JSON (v3) | `worker/server.rs` -> `WorkerNodeManager` (`nodes.rs`) | `worker:heartbeat` (3s), `task:progress` (200ms), `task:permission_requested`, `task:turn_finished`, return report and recovered turns (answered by the hub's catch-up frame) |
+| `WorkerToHubFrame` — RPC & MCP | WS `/worker/session` JSON (v3) | `worker/server.rs` -> `WorkerNodeManager` (`nodes.rs`) | `task:{diff,file,image,cleanup}_response`, `worktree:cleanup_response`, `config:sync_response`, `mcp:http_request` (`StagedMediaFile[]`), `mcp:http_cancel` |
 
 ## Tools on a Worker
 

@@ -12,7 +12,7 @@ Agent-first reference of events, wire frames, streams, and internal buses across
 | **Client WS Inbound** | `ClientWsMessage` JSON `{ "type", "payload" }` on `/api/ws` | UI / Sandbox client -> Backend | `http/ws.rs` -> `acp_manager`, `approval_gate`, `terminals` |
 | **HTTP SSE Streams** | `POST /api/chats/{id}/messages/stream` & side/decision/standalone chat stream endpoints | Backend -> UI | `roger-state` (`SseParser` -> `StreamEvent`) |
 | **ACP JSON-RPC Stdio** | Line-delimited JSON-RPC 2.0 on child `stdin`/`stdout` | Backend / Worker <-> `claude`, `agy`, custom ACP | `AcpSessionManager`, `providers/*`, `mcp/sign_in.rs` |
-| **Hub <-> Worker WS** | `ws(s)://<worker>/worker/session` JSON `{ "type", "payload" }` (`WORKER_PROTOCOL_VERSION = 2`) | Coordinator <-> Worker daemon | `WorkerNodeManager` (`nodes.rs`) <-> `WorkerServerState` (`worker/server.rs`) |
+| **Hub <-> Worker WS** | `ws(s)://<worker>/worker/session` JSON `{ "type", "payload" }` (`WORKER_PROTOCOL_VERSION = 3`) | Coordinator <-> Worker daemon | `WorkerNodeManager` (`nodes.rs`) <-> `WorkerServerState` (`worker/server.rs`) |
 | **Hub <-> Member Sync** | `POST /api/sync/{pull,push,run,repo-updated}` + SQLite `AFTER` triggers (`sync_rows`) | Member Mac <-> Hub Mac | `SyncService` (`sync/member.rs`, `sync/hub_side.rs`, `sync/arrivals.rs`) |
 | **Desktop / Native Loop** | `EventLoopProxy<AppUserEvent>`, `UiAction` -> `BackendEffect`, `BackendEvent`, iframe `postMessage` | OS / User / Dev Supervisor <-> `roger-app` | `NativeApp`, `RogerAppHandler`, `AppState`, `WebHost` |
 
@@ -117,7 +117,7 @@ Defined in `crates/roger-coordination/src/orchestrator/types.rs` and `crates/rog
 - **Hub <-> Member Sync (`sync/wire.rs`, `roger-sync`)**:
   - SQLite triggers on 18 `CATALOG` tables write `sync_rows` -> exchanged via `POST /api/sync/pull` (`PullAsk`/`PullReply` with 25s long-poll + `Asks` + `RepoUpdatedSignal`), `POST /api/sync/push` (`PushAsk`/`PushReply` + `Refusal`), `POST /api/sync/run` (`RunAsk`/`Outcome`), `POST /api/sync/repo-updated`.
 - **Desktop Client & Native Shell (`roger-state`, `roger-core`, `roger-shell`, `roger-app`)**:
-  - `LinkEvent` (`Status`, `Server`, `Resynced`, `ResyncFailed`) -> `AppState::apply_server_event` / `apply_orch_event`.
+  - `LinkEvent` (`Status`, `Server`, `SyncStarted`, `Resynced`, `ResyncFailed`) -> `AppState::apply_server_event` / `apply_orch_event`.
   - `InputEvent` -> `UiAction` (`Feature`, `Run(ApiCommand)`, `Stream(StreamCommand)`, `Native(NativeAction)`, `Ui(UiCommand)`) -> `BackendEffect` / `HubEffect` -> `Answer` (`Finished`, `Streamed`, `StreamEnded`, `Uploaded`).
   - `NativeAppEvent` (`Menu`, `ContextMenu`, `ToggleQuickEntry`, `NotificationClicked`, `Session(NativeEvent::Web(WebEvent))`, `AppUpdate`) & dev `BackendEvent` (`DevStatus`, `DevReload`, `ViewsBuilt`, `ApplyReady`, `RestartApp`).
   - Mockup iframe `postMessage` (`orchestrator/artifacts.rs`): `roger:{ready,variant-changed,pin-click,pin-select,text-selection}` (iframe -> host) and `roger:{set-mode,set-variant,sync-pins,focus-pin,focus-selector,apply-live-html}` (host -> iframe).

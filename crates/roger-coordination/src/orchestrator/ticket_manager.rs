@@ -746,7 +746,11 @@ fn queued_placement(
     local_err: Option<&str>,
 ) -> NodePlacement {
     let placed_here = task.node_id.as_deref().is_none_or(|n| n.trim().is_empty());
-    if was_held && placed_here && !hub_keeps_off(state, task) {
+    let blocked_here = state.db.get_settings().is_ok_and(|s| s.local_no_project_work)
+        && (state.server.is_hub()
+            || task.project_id.as_deref().is_some_and(|p| !p.trim().is_empty()))
+        && !super::machine_runs::is_fixed_to_machine(&state.db, &task.id).unwrap_or(false);
+    if was_held && placed_here && !hub_keeps_off(state, task) && !blocked_here {
         return NodePlacement::Local;
     }
     WorkerNodeManager::select_node_for_task(state, task, project, local_err)
@@ -1075,6 +1079,9 @@ pub async fn refresh_compute_paused_reasons(state: &AppState, reason: &str) {
 }
 
 pub async fn release_next_compute_queued(state: &AppState) -> bool {
+    if state.orchestrator.in_startup_recovery() {
+        return false;
+    }
     let _starts = state.orchestrator.lock_starts().await;
     let settings = state.db.get_settings().unwrap_or_default();
     let mut queued = match store::list_compute_queued_tasks(&state.db) {
@@ -1372,8 +1379,15 @@ pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<
         Some(node_id) => NodePlacement::Remote(node_id.to_string()),
         None => WorkerNodeManager::select_node_for_task(state, &task, project.as_ref(), None),
     };
+    let has_project = task
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let local_blocked = has_project
+        && state.db.get_settings().is_ok_and(|s| s.local_no_project_work);
     // why: Start now skips waiting for capacity, but must not turn a hub wait into a run here.
-    if state.server.is_hub() {
+    if state.server.is_hub() || local_blocked {
         match &placement {
             NodePlacement::WaitForNode { reason, .. } => {
                 return wait_in_line(state, &task.id, reason);
@@ -2023,6 +2037,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_compute_queued_thread_that_cannot_start_does_not_block_those_behind_it() {
+        let f = Fixture::new(4);
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        let repo = f.dir.join("moved-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let project = f
+            .state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Moved".into(),
+                path: Some(repo.to_string_lossy().to_string()),
+                color: "#1884fc".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+        let in_lost_repo = |parent_task_id: Option<String>| {
+            store::create_task(
+                &f.state.db,
+                CreateOrchTaskParams {
+                    title: "Lost repo".into(),
+                    goal: "Work".into(),
+                    project_id: Some(project.id.clone()),
+                    parent_task_id,
+                    agent_id: "mock".into(),
+                    model: "mock-default".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .id
+        };
+        let parent = f.thread();
+        let top = in_lost_repo(None);
+        let sub = in_lost_repo(Some(parent));
+        let healthy = f.thread();
+        for id in [&top, &sub, &healthy] {
+            assert!(admit_or_queue_task(&f.state, id, f.held_open(id), false)
+                .await
+                .unwrap());
+        }
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(false),
+                compute_caps_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+
+        for _ in 0..3 {
+            release_next_compute_queued(&f.state).await;
+        }
+
+        let stopped = f.get(&top);
+        assert_eq!(stopped.status, OrchTaskStatus::Paused, "{stopped:?}");
+        let activity = stopped.current_activity.unwrap();
+        assert!(activity.starts_with("Could not start:"), "{activity}");
+        assert!(activity.contains("moved-repo"), "{activity}");
+        assert_eq!(store::held_prompt(&f.state.db, &top).unwrap(), Some(f.held_open(&top)));
+        let failed = f.get(&sub);
+        assert_eq!(failed.status, OrchTaskStatus::Failed, "{failed:?}");
+        assert!(failed.error.is_some_and(|e| e.contains("moved-repo")));
+        assert_eq!(f.get(&healthy).status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
     async fn pause_running_task_ignores_remote_tasks_and_uses_running_here() {
         let f = Fixture::new(4);
         let (local_only, remote_task) = (f.thread(), f.thread());
@@ -2209,6 +2297,43 @@ mod tests {
         assert_eq!(f.get(&local_only_cap).status, OrchTaskStatus::Queued);
         assert_eq!(f.get(&auto_cap).node_id.as_deref(), Some(node.id.as_str()));
 
+        worker_handle.abort();
+        f.state.db.delete_worker_node(&node.id).unwrap();
+        let worker_dir2 = f.dir.join("worker2");
+        std::fs::create_dir_all(&worker_dir2).unwrap();
+        let wdb2 = crate::db::Database::open(&worker_dir2).unwrap();
+        let mut wsettings2 = wdb2.get_settings().unwrap();
+        wsettings2.compute_caps_enabled = false;
+        wdb2.save_settings(&wsettings2).unwrap();
+        let token2 = "rgw_queue_skip_test_token_9876543210".to_string();
+        let (addr2, worker_handle2) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir2, token2.clone(), true)
+                .await
+                .unwrap();
+        let node2 = f
+            .state
+            .workers
+            .pair_node(
+                &f.state,
+                crate::worker::protocol::WorkerPairReq {
+                    name: "Mini-2".into(),
+                    tailscale_url: format!("http://{addr2}"),
+                    pairing_token: token2,
+                    auto_sync_configs: false,
+                    routing_priority: None,
+                    max_slots_override: Some(2),
+                    projects_root: None,
+                    no_project_work: None,
+                },
+            )
+            .await
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !f.state.workers.has_eligible_capacity(&f.state) {
+            assert!(std::time::Instant::now() < deadline, "worker2 never became eligible");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
         let settings = f
             .state
             .db
@@ -2266,9 +2391,9 @@ mod tests {
         assert!(can_leave_queue(&f.state, &f.get(&auto_compute), adm_err.as_deref()).await);
         assert!(release_next_compute_queued(&f.state).await);
         assert_eq!(f.get(&local_only_compute).status, OrchTaskStatus::Queued);
-        assert_eq!(f.get(&auto_compute).node_id.as_deref(), Some(node.id.as_str()));
+        assert_eq!(f.get(&auto_compute).node_id.as_deref(), Some(node2.id.as_str()));
 
-        worker_handle.abort();
+        worker_handle2.abort();
         f.stop_all().await;
     }
 

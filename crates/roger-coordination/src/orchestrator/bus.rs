@@ -6,7 +6,9 @@ use super::types::{compact_single_line, OrchEvent, OrchTask, OrchTaskStatus, Rou
 use crate::db::Database;
 use crate::events::ServerEvent;
 use crate::state::AppState;
-use crate::models::{AttachedContextItem, Chat, ToolCallRecord};
+use crate::models::{
+    ApprovalRequestRecord, AttachedContextItem, Chat, PermissionRequestEvent, ToolCallRecord,
+};
 use crate::runtime::build_team::{agent_for_model, lead_model};
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
@@ -1245,116 +1247,23 @@ const GATE_INTERRUPTIBLE_STATUSES: &[OrchTaskStatus] = &[
 ];
 
 pub(crate) async fn reconcile_pending_gates(state: &AppState) {
-    let pending_perms = state.acp_manager.list_pending_permissions().await;
-    let pending_approvals = state.approval_gate.list_pending().await;
-    let mut gated_tasks: HashSet<String> = HashSet::new();
-
-    for perm in pending_perms {
-        if !perm.chat_id.starts_with("otask_") {
-            continue;
-        }
-        let task_id = perm.chat_id.clone();
-        gated_tasks.insert(task_id.clone());
-        let Some(task) = store::get_task(&state.db, &task_id).ok().flatten() else {
-            continue;
-        };
-        if is_interrupted_by_gate(&task) {
-            state.orchestrator.clear_queued_merge_state(&task_id).await;
-            if let Ok(updated) = store::transition_task(
-                &state.db,
-                &task_id,
-                GATE_INTERRUPTIBLE_STATUSES,
-                OrchTaskStatus::NeedsApproval,
-                UpdateOrchTaskParams {
-                    current_activity: Some(Some(format!("Waiting for permission: {}", perm.title))),
-                    merge_queued: Some(false),
-                    merge_queued_strategy: Some(None),
-                    ..Default::default()
-                },
-            ) {
-                state
-                    .orchestrator
-                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
-                state.orchestrator.publish_event(
-                    state,
-                    OrchEvent::PermissionRequested {
-                        task_id,
-                        task_title: task.title,
-                        permission: perm,
-                    },
-                );
-            }
-        }
+    for permission in state.acp_manager.list_pending_permissions().await {
+        bridge_permission_request(state, permission).await;
     }
-
-    for approval in pending_approvals {
-        let Some(task_id) = approval
-            .chat_id
-            .clone()
-            .filter(|id| id.starts_with("otask_"))
-        else {
-            continue;
-        };
-        gated_tasks.insert(task_id.clone());
-        let Some(task) = store::get_task(&state.db, &task_id).ok().flatten() else {
-            continue;
-        };
-        if is_interrupted_by_gate(&task) {
-            state.orchestrator.clear_queued_merge_state(&task_id).await;
-            if let Ok(updated) = store::transition_task(
-                &state.db,
-                &task_id,
-                GATE_INTERRUPTIBLE_STATUSES,
-                OrchTaskStatus::NeedsApproval,
-                UpdateOrchTaskParams {
-                    current_activity: Some(Some(format!(
-                        "Waiting for approval: {}",
-                        approval.summary
-                    ))),
-                    merge_queued: Some(false),
-                    merge_queued_strategy: Some(None),
-                    ..Default::default()
-                },
-            ) {
-                state
-                    .orchestrator
-                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
-                state.orchestrator.publish_event(
-                    state,
-                    OrchEvent::ApprovalRequested {
-                        task_id,
-                        task_title: task.title,
-                        approval,
-                    },
-                );
-            }
-        }
+    for approval in state.approval_gate.list_pending().await {
+        bridge_approval_request(state, approval).await;
     }
-
-    if let Ok(tasks) = store::list_tasks(&state.db, Some(OrchTaskStatus::NeedsApproval), None, None) {
-        for task in tasks {
-            if gated_tasks.contains(&task.id) {
-                continue;
-            }
-            let next_status = status_after_gate(state, &task.id).await;
-            if let Ok(updated) = store::transition_task(
-                &state.db,
-                &task.id,
-                &[OrchTaskStatus::NeedsApproval],
-                next_status,
-                UpdateOrchTaskParams {
-                    current_activity: Some(if next_status == OrchTaskStatus::Paused {
-                        Some("Paused after gate resolved".to_string())
-                    } else {
-                        None
-                    }),
-                    ..Default::default()
-                },
-            ) {
-                state
-                    .orchestrator
-                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
-            }
+    let tasks = match store::list_tasks(&state.db, Some(OrchTaskStatus::NeedsApproval), None, None)
+    {
+        Ok(tasks) => tasks,
+        Err(e) => {
+            eprintln!("[orchestrator] cannot check threads waiting for approval: {e}");
+            return;
+        }
+    };
+    for task in tasks {
+        if state.orchestrator.is_task_active(&task.id).await {
+            leave_gate(state, &task, "Paused after gate resolved").await;
         }
     }
 }
@@ -1369,6 +1278,89 @@ async fn status_after_gate(state: &AppState, task_id: &str) -> OrchTaskStatus {
     }
 }
 
+async fn interrupt_for_gate(state: &AppState, task_id: &str, activity: String) -> Option<OrchTask> {
+    if !task_id.starts_with("otask_") {
+        return None;
+    }
+    let task = store::get_task(&state.db, task_id).ok().flatten()?;
+    if is_interrupted_by_gate(&task) {
+        state.orchestrator.clear_queued_merge_state(task_id).await;
+        if let Ok(updated) = store::transition_task(
+            &state.db,
+            task_id,
+            GATE_INTERRUPTIBLE_STATUSES,
+            OrchTaskStatus::NeedsApproval,
+            UpdateOrchTaskParams {
+                current_activity: Some(Some(activity)),
+                merge_queued: Some(false),
+                merge_queued_strategy: Some(None),
+                ..Default::default()
+            },
+        ) {
+            state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+        }
+    }
+    Some(task)
+}
+
+async fn bridge_permission_request(state: &AppState, permission: PermissionRequestEvent) {
+    let activity = format!("Waiting for permission: {}", permission.title);
+    if let Some(task) = interrupt_for_gate(state, &permission.chat_id, activity).await {
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::PermissionRequested {
+                task_id: task.id,
+                task_title: task.title,
+                permission,
+            },
+        );
+    }
+}
+
+async fn bridge_approval_request(state: &AppState, approval: ApprovalRequestRecord) {
+    let Some(chat_id) = approval.chat_id.as_deref() else {
+        return;
+    };
+    let activity = format!("Waiting for approval: {}", approval.summary);
+    if let Some(task) = interrupt_for_gate(state, chat_id, activity).await {
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::ApprovalRequested {
+                task_id: task.id,
+                task_title: task.title,
+                approval,
+            },
+        );
+    }
+}
+
+async fn leave_gate(state: &AppState, task: &OrchTask, paused_activity: &str) {
+    if task.status != OrchTaskStatus::NeedsApproval
+        || has_remaining_pending_gates(state, &task.id).await
+    {
+        return;
+    }
+    let next_status = status_after_gate(state, &task.id).await;
+    if let Ok(updated) = store::transition_task(
+        &state.db,
+        &task.id,
+        &[OrchTaskStatus::NeedsApproval],
+        next_status,
+        UpdateOrchTaskParams {
+            current_activity: Some(
+                (next_status == OrchTaskStatus::Paused).then(|| paused_activity.to_string()),
+            ),
+            ..Default::default()
+        },
+    ) {
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+    }
+}
+
 pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
     wakeups::delete_leftover_sessions(&state.db);
     let bridge_state = state.clone();
@@ -1377,47 +1369,7 @@ pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
         loop {
             match rx.recv().await {
                 Ok(ServerEvent::PermissionRequested(perm)) => {
-                    if !perm.chat_id.starts_with("otask_") {
-                        continue;
-                    }
-                    let task_id = perm.chat_id.clone();
-                    let Some(task) = store::get_task(&bridge_state.db, &task_id).ok().flatten()
-                    else {
-                        continue;
-                    };
-                    if is_interrupted_by_gate(&task) {
-                        bridge_state
-                            .orchestrator
-                            .clear_queued_merge_state(&task_id)
-                            .await;
-                        if let Ok(updated) = store::transition_task(
-                            &bridge_state.db,
-                            &task_id,
-                            GATE_INTERRUPTIBLE_STATUSES,
-                            OrchTaskStatus::NeedsApproval,
-                            UpdateOrchTaskParams {
-                                current_activity: Some(Some(format!(
-                                    "Waiting for permission: {}",
-                                    perm.title
-                                ))),
-                                merge_queued: Some(false),
-                                merge_queued_strategy: Some(None),
-                                ..Default::default()
-                            },
-                        ) {
-                            bridge_state
-                                .orchestrator
-                                .publish_event(&bridge_state, OrchEvent::TaskUpdated { task: updated });
-                        }
-                    }
-                    bridge_state.orchestrator.publish_event(
-                        &bridge_state,
-                        OrchEvent::PermissionRequested {
-                            task_id,
-                            task_title: task.title,
-                            permission: perm,
-                        },
-                    );
+                    bridge_permission_request(&bridge_state, perm).await;
                 }
                 Ok(ServerEvent::PermissionResolved {
                     id,
@@ -1440,75 +1392,10 @@ pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
                             outcome,
                         },
                     );
-                    if task.status == OrchTaskStatus::NeedsApproval
-                        && !has_remaining_pending_gates(&bridge_state, &chat_id).await
-                    {
-                        let next_status = status_after_gate(&bridge_state, &chat_id).await;
-                        if let Ok(updated) = store::transition_task(
-                            &bridge_state.db,
-                            &chat_id,
-                            &[OrchTaskStatus::NeedsApproval],
-                            next_status,
-                            UpdateOrchTaskParams {
-                                current_activity: Some(if next_status == OrchTaskStatus::Paused {
-                                    Some("Paused after permission resolved".to_string())
-                                } else {
-                                    None
-                                }),
-                                ..Default::default()
-                            },
-                        ) {
-                            bridge_state
-                                .orchestrator
-                                .publish_event(&bridge_state, OrchEvent::TaskUpdated { task: updated });
-                        }
-                    }
+                    leave_gate(&bridge_state, &task, "Paused after permission resolved").await;
                 }
                 Ok(ServerEvent::ApprovalRequested(approval)) => {
-                    let Some(task_id) = approval
-                        .chat_id
-                        .clone()
-                        .filter(|id| id.starts_with("otask_"))
-                    else {
-                        continue;
-                    };
-                    let Some(task) = store::get_task(&bridge_state.db, &task_id).ok().flatten()
-                    else {
-                        continue;
-                    };
-                    if is_interrupted_by_gate(&task) {
-                        bridge_state
-                            .orchestrator
-                            .clear_queued_merge_state(&task_id)
-                            .await;
-                        if let Ok(updated) = store::transition_task(
-                            &bridge_state.db,
-                            &task_id,
-                            GATE_INTERRUPTIBLE_STATUSES,
-                            OrchTaskStatus::NeedsApproval,
-                            UpdateOrchTaskParams {
-                                current_activity: Some(Some(format!(
-                                    "Waiting for approval: {}",
-                                    approval.summary
-                                ))),
-                                merge_queued: Some(false),
-                                merge_queued_strategy: Some(None),
-                                ..Default::default()
-                            },
-                        ) {
-                            bridge_state
-                                .orchestrator
-                                .publish_event(&bridge_state, OrchEvent::TaskUpdated { task: updated });
-                        }
-                    }
-                    bridge_state.orchestrator.publish_event(
-                        &bridge_state,
-                        OrchEvent::ApprovalRequested {
-                            task_id,
-                            task_title: task.title,
-                            approval,
-                        },
-                    );
+                    bridge_approval_request(&bridge_state, approval).await;
                 }
                 Ok(ServerEvent::ApprovalResolved(approval)) => {
                     let Some(task_id) = approval
@@ -1524,34 +1411,9 @@ pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
                     };
                     bridge_state.orchestrator.publish_event(
                         &bridge_state,
-                        OrchEvent::ApprovalResolved {
-                            task_id: task_id.clone(),
-                            approval,
-                        },
+                        OrchEvent::ApprovalResolved { task_id, approval },
                     );
-                    if task.status == OrchTaskStatus::NeedsApproval
-                        && !has_remaining_pending_gates(&bridge_state, &task_id).await
-                    {
-                        let next_status = status_after_gate(&bridge_state, &task_id).await;
-                        if let Ok(updated) = store::transition_task(
-                            &bridge_state.db,
-                            &task_id,
-                            &[OrchTaskStatus::NeedsApproval],
-                            next_status,
-                            UpdateOrchTaskParams {
-                                current_activity: Some(if next_status == OrchTaskStatus::Paused {
-                                    Some("Paused after approval resolved".to_string())
-                                } else {
-                                    None
-                                }),
-                                ..Default::default()
-                            },
-                        ) {
-                            bridge_state
-                                .orchestrator
-                                .publish_event(&bridge_state, OrchEvent::TaskUpdated { task: updated });
-                        }
-                    }
+                    leave_gate(&bridge_state, &task, "Paused after approval resolved").await;
                 }
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {

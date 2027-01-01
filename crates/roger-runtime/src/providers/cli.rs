@@ -382,8 +382,10 @@ mod tests {
         }
 
         let npx = find_in_home(&home, "npx").unwrap();
+        // why: `/usr/bin` can hold the machine's own Node, which would run instead.
+        let service_path = home.join("service-bin");
         let out = std::process::Command::new(&npx)
-            .env("PATH", path_with_node_dirs(&home, Some("/usr/bin:/bin".into())))
+            .env("PATH", path_with_node_dirs(&home, Some(service_path.into())))
             .output()
             .unwrap();
         std::fs::remove_dir_all(&home).unwrap();

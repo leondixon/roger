@@ -4,15 +4,14 @@ use super::bus::{has_remaining_pending_gates, SUPERSEDE_RELEASE_TIMEOUT};
 use super::machine_runs;
 use super::media_snapshot;
 use super::routes::{
-    cancel_task_impl, discard_unstarted_task, resolve_task_primary_repo_dir, stop_task_impl,
-    DEFAULT_RESUME_PROMPT,
+    discard_unstarted_task, resolve_task_primary_repo_dir, stop_task_impl, DEFAULT_RESUME_PROMPT,
 };
 use super::runner::{
     continue_task_turn, ensure_task_worktree, inherited_node_unless_excluded,
     require_project_folder, spawn_task_turn,
     spawn_task_turn_with_attachments,
 };
-use super::task_lifecycle::delete_thread;
+use super::task_lifecycle::{cancel_claimed, delete_thread, while_merges_held_off};
 use super::settle::{close_task, has_unmerged_changes};
 use super::turbo;
 use super::update_hold::{HELD_MERGE_ERROR, HELD_MERGE_WAIT};
@@ -429,10 +428,14 @@ async fn start_subthread(
                 && !n.eq_ignore_ascii_case("local")
                 && !n.eq_ignore_ascii_case("auto")
         });
+    let local_blocked = state.db.get_settings().is_ok_and(|s| s.local_no_project_work)
+        && (state.server.is_hub()
+            || task.project_id.as_deref().is_some_and(|p| !p.trim().is_empty()));
     let started = if build_teams::is_writer(&task)
         && !turbo::leads(&state.db, &task)
         && !targets_remote
         && !super::nodes::hub_keeps_off(state, &task)
+        && !local_blocked
     {
         spawn_task_turn(state.clone(), task.id.clone(), prompt).await
     } else {
@@ -1591,27 +1594,37 @@ pub async fn cancel_with_subthreads(
     state: &AppState,
     id: &str,
 ) -> Result<Option<OrchTask>, String> {
-    waits::remove_waits(&state.db, id, None, Finished)?;
-    state.db.with_conn(|conn| {
-        conn.execute(
-            "UPDATE orch_clank_slices SET state = 'handed_back', updated_at = ?2
-             WHERE lead_task_id = ?1 AND state IN ('waiting', 'running', 'merging')",
-            rusqlite::params![id, store::now_rfc3339()],
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-    })?;
+    let Some(task) = store::get_task(&state.db, id)? else {
+        return Ok(None);
+    };
     let subs = open_subthreads(&state.db, id)?;
-    let card = store::pending_results(&state.db, id)?;
-    let cancelled = cancel_task_impl(state, id).await?;
-    if let Some(card) = card {
-        dismiss(state, &card).await?;
-    }
-    for sub in subs {
-        dismiss_questions(state, &sub.id).await?;
-        cancel_task_impl(state, &sub.id).await?;
-    }
-    Ok(cancelled)
+    let mut family = subs.clone();
+    family.push(task);
+    let (ending, id) = (state.clone(), id.to_string());
+    while_merges_held_off(state, family, async move {
+        let state = &ending;
+        waits::remove_waits(&state.db, &id, None, Finished)?;
+        state.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE orch_clank_slices SET state = 'handed_back', updated_at = ?2
+                 WHERE lead_task_id = ?1 AND state IN ('waiting', 'running', 'merging')",
+                rusqlite::params![&id, store::now_rfc3339()],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })?;
+        let card = store::pending_results(&state.db, &id)?;
+        let cancelled = cancel_claimed(state, &id).await?;
+        if let Some(card) = card {
+            dismiss(state, &card).await?;
+        }
+        for sub in subs {
+            dismiss_questions(state, &sub.id).await?;
+            cancel_claimed(state, &sub.id).await?;
+        }
+        Ok(cancelled)
+    })
+    .await
 }
 
 pub async fn delete_with_subthreads(
@@ -1622,23 +1635,28 @@ pub async fn delete_with_subthreads(
         return Ok(None);
     };
     let mut threads = store::list_subthreads(&state.db, id)?;
-    // why: Otherwise the parent would start a turn once its first sub-thread is gone.
-    waits::remove_waits(&state.db, id, None, Finished)?;
     let parent_id = task.parent_task_id.clone();
     threads.push(task);
-    let mut reply = DeleteTaskResponse {
-        deleted: true,
-        id: id.to_string(),
-        ..DeleteTaskResponse::default()
-    };
-    for thread in threads {
-        reply.cleaned_worktree = delete_thread(state, &thread).await?;
-        reply.deleted_ids.push(thread.id);
-    }
-    if let Some(parent_id) = parent_id {
-        on_subthread_deleted(state, &parent_id).await?;
-    }
-    Ok(Some(reply))
+    let (ending, id) = (state.clone(), id.to_string());
+    while_merges_held_off(state, threads.clone(), async move {
+        let state = &ending;
+        // why: Otherwise the parent would start a turn once its first sub-thread is gone.
+        waits::remove_waits(&state.db, &id, None, Finished)?;
+        let mut reply = DeleteTaskResponse {
+            deleted: true,
+            id,
+            ..DeleteTaskResponse::default()
+        };
+        for thread in threads {
+            reply.cleaned_worktree = delete_thread(state, &thread).await?;
+            reply.deleted_ids.push(thread.id);
+        }
+        if let Some(parent_id) = parent_id {
+            on_subthread_deleted(state, &parent_id).await?;
+        }
+        Ok(Some(reply))
+    })
+    .await
 }
 
 pub async fn on_subthread_deleted(state: &AppState, parent_id: &str) -> Result<(), String> {

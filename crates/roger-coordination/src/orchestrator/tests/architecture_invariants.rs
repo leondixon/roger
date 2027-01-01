@@ -4,9 +4,7 @@ use crate::orchestrator::store::{
     self, CreateOrchDecisionParams, CreateOrchTaskParams, TransitionError, UpdateOrchTaskParams,
 };
 use crate::orchestrator::subthreads;
-use crate::orchestrator::task_lifecycle::{
-    cancel_task_impl, delete_thread, reconcile_stale_runtime_tasks,
-};
+use crate::orchestrator::task_lifecycle::{cancel_task_impl, reconcile_stale_runtime_tasks};
 use crate::orchestrator::types::{OrchEvent, OrchTaskStatus};
 use crate::orchestrator::waits;
 use axum::http::StatusCode;
@@ -88,10 +86,12 @@ async fn cancel_and_delete_blocked_while_merge_active_and_raii_guard_releases_on
     assert!(state.orchestrator.claim_active_merge(&task.id).is_none());
 
     let cancel_err = cancel_task_impl(&state, &task.id).await.unwrap_err();
-    assert!(cancel_err.contains("merge"), "got: {cancel_err}");
+    assert!(cancel_err.to_ascii_lowercase().contains("merg"), "got: {cancel_err}");
 
-    let delete_err = delete_thread(&state, &task).await.unwrap_err();
-    assert!(delete_err.contains("merge"), "got: {delete_err}");
+    let delete_err = subthreads::delete_with_subthreads(&state, &task.id)
+        .await
+        .unwrap_err();
+    assert!(delete_err.to_ascii_lowercase().contains("merg"), "got: {delete_err}");
 
     drop(guard);
     assert!(!state.orchestrator.is_merge_active(&task.id).await);
@@ -301,6 +301,7 @@ async fn wakeup_queue_coalesces_by_task_id_and_requeues_failed_batch() {
 async fn reconcile_pending_gates_recovers_needs_approval_after_lag() {
     let (_base, state, _tmp) = spawn_test_server().await;
     let task = create_sample_task(&state.db, "Lag Gate Recovery");
+    let _turn = state.orchestrator.register_active_task(&task.id).await;
     store::update_task(
         &state.db,
         &task.id,
@@ -353,7 +354,7 @@ async fn reconcile_pending_gates_recovers_needs_approval_after_lag() {
 
     reconcile_pending_gates(&state).await;
     let recovered = store::get_task(&state.db, &task.id).unwrap().unwrap();
-    assert_eq!(recovered.status, OrchTaskStatus::Paused);
+    assert_eq!(recovered.status, OrchTaskStatus::Running);
 }
 
 #[tokio::test]

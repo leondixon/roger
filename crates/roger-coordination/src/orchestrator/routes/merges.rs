@@ -162,7 +162,7 @@ async fn detached(work: impl Future<Output = Response> + Send + 'static) -> Resp
     clippy::too_many_arguments,
     reason = "merge_now accepts an optional pre-claimed MergeClaimGuard from ship_testing_task"
 )]
-async fn merge_now(
+pub(in crate::orchestrator) async fn merge_now(
     state: AppState,
     task: OrchTask,
     repo_dir: PathBuf,
@@ -217,13 +217,27 @@ async fn merge_now(
             }
         },
     };
-    let Some(task) = store::get_task(&state.db, &id).ok().flatten() else {
+    // why: cancel and delete take this claim too, so the thread can't be ended from here on.
+    let prior_status = task.status;
+    let task = match store::get_task(&state.db, &id) {
+        Ok(Some(fresh)) => fresh,
+        Ok(None) => {
+            drop(active_merge_guard);
+            drop(merge_guard);
+            return err_resp(StatusCode::NOT_FOUND, "Task not found");
+        }
+        Err(e) => {
+            drop(active_merge_guard);
+            drop(merge_guard);
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
+    };
+    if task.status == OrchTaskStatus::Cancelled && prior_status != OrchTaskStatus::Cancelled {
         drop(active_merge_guard);
         drop(merge_guard);
-        return err_resp(StatusCode::NOT_FOUND, "Task not found");
-    };
-    if task.status == OrchTaskStatus::Cancelled
-        || task.acknowledged_at.is_some()
+        return err_resp(StatusCode::CONFLICT, "Thread was cancelled");
+    }
+    if task.acknowledged_at.is_some()
         || task.status == OrchTaskStatus::NeedsDecision
         || task.merged_at.is_some()
     {

@@ -283,6 +283,9 @@ pub(crate) fn require_project_folder(proj: &Project) -> Result<(), String> {
 pub async fn ensure_task_worktree(state: &AppState, task: &OrchTask) -> Result<Option<OrchTask>, String> {
     // why: a Turbo lead merges on this machine; the machine picked for it is where its slices run.
     if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty())
+        || super::nodes::hub_keeps_off(state, task)
+        || (task.project_id.as_deref().is_some_and(|p| !p.trim().is_empty())
+            && state.db.get_settings().is_ok_and(|s| s.local_no_project_work))
         || task
             .requested_node_id
             .as_deref()
@@ -462,10 +465,10 @@ pub fn build_worker_context_block(task: &OrchTask) -> String {
     }
     lines.push(String::new());
     lines.push("You have the `roger-task-worker` MCP tools (`task_id` defaults to your task automatically):".to_string());
-    lines.push("- `task_request_decision`: Pause and present either a **Document-First Plan Card** (`kind: \"plan\"`, attaching your `spec` artifact + any discrete open questions in `questions[]` — set `section_heading` on each question to match its markdown heading in the `spec` so it anchors inline under that section!) OR a standalone mid-flight **Decision Card** (`kind: \"decision\"` for blockers/trade-offs). Plan `spec` documents should use 4–5 clean top-level `##` sections (`Overview`, `Design`, `Implementation`, `Verification`, plus `Risks` only when needed), using `###` for subsections inside them. Never cram multiple open questions into one combined radio list. If the user tells this thread to take on a Linear issue itself, pass its key as `work_key` so the issue is assigned to this thread.".to_string());
+    lines.push("- `task_request_decision`: Pause and present either a **Document-First Plan Card** (`kind: \"plan\"`, attaching your `spec` artifact + any discrete open questions in `questions[]` — set `section_heading` on each question to match its markdown heading in the `spec` so it anchors inline under that section!) OR a standalone mid-flight **Decision Card** (`kind: \"decision\"` for blockers/trade-offs). Plan `spec` documents should use 4–5 clean top-level `##` sections (`Overview`, `Design`, `Implementation`, `Verification`, plus `Risks` only when needed), using `###` for subsections inside them. Never cram multiple open questions into one combined radio list. Whenever you have open questions or need user choices before proceeding, call `task_request_decision` (putting each question in `questions[]` or `options[]`) — never write open questions as markdown bullets in `task_complete`. If the user tells this thread to take on a Linear issue itself, pass its key as `work_key` so the issue is assigned to this thread.".to_string());
     lines.push("- You can't change your own model or routing, so never tell the user to use the routing chip and then resume. To offer a switch, set `routing` on a `task_request_decision` option, e.g. `{ \"preset\": \"Gemini\" }` (and/or `slot` for difficulty); Roger switches and resumes this thread when the user confirms.".to_string());
     lines.push("- `task_publish_artifact`: Attach or revise an artifact (`spec`, `doc`, `design`, `mockup`, `mermaid`, `script`, `image`, `video`, `diff`, `review_guide`, `test_results`, `url`) on this task. Pass `artifact_id` to publish a new revision in-place.".to_string());
-    lines.push(format!("- `task_complete`: {} Keep wording plain-English and crisp. For read-only Audit/Research completions, also include concrete `suggested_actions` (`{{ label, description, prompt, kind, work_key, project_id }}`): the user ticks one or more and each starts its own thread, so give every item a self-contained `prompt`, the `kind` that fits it (`run` for one simple operation such as pushing a branch, `plan` for real changes, `research` for read-only investigation), and optional `project_id` when targeting a specific repository. Use 2–3 for audit follow-ups. When asked to find work to pick up, ALWAYS finish this way instead of with a Decision Card: one item per candidate (up to 8), with `work_key` set to its Linear issue key. Do NOT call `task_complete` at the end of a read-only planning pass when waiting for Plan approval — use `task_request_decision(kind: \"plan\", ...)` instead.", domain_context::WORKER_COMPLETE_SUMMARY_DOMAIN_GUIDANCE));
+    lines.push(format!("- `task_complete`: {} Keep wording plain-English and crisp. For read-only Audit/Research completions, also include concrete `suggested_actions` (`{{ label, description, prompt, kind, work_key, project_id }}`): the user ticks one or more and each starts its own thread, so give every item a self-contained `prompt`, the `kind` that fits it (`run` for one simple operation such as pushing a branch, `plan` for real changes, `research` for read-only investigation), and optional `project_id` when targeting a specific repository. Use 2–3 for audit follow-ups. When asked to find work to pick up, ALWAYS finish this way instead of with a Decision Card: one item per candidate (up to 8), with `work_key` set to its Linear issue key. Do NOT call `task_complete` when you have open questions for the user or at the end of a read-only planning pass waiting for Plan approval — use `task_request_decision(kind: \"plan\", questions: [...], ...)` or `task_request_decision(kind: \"decision\", ...)` instead so the UI renders interactive options.", domain_context::WORKER_COMPLETE_SUMMARY_DOMAIN_GUIDANCE));
     lines.push("- `task_get_source`: Read linked source research threads, their sub-threads, and full artifacts (`source_task_id`, optional `artifact_id`, `include_subthreads`) when this thread was handed off from research.".to_string());
     lines.push("- `task_block`: Put this thread on hold until other threads are settled, when it cannot continue without their work or the user asks it to wait for them. Pass their ids from **Open Threads** as `blocked_by`, then end your turn. The app hides the card and starts this thread again with their results once each one is merged, closed, cancelled or discarded. Never poll or wait for another thread yourself.".to_string());
     lines.push("- `status_get`: Read what any thread or Linear issue is doing right now, by id or part of a thread title. When text in a card mentions another thread or a Linear issue, write it as `[Name](status:<id>)` (a thread id from **Open Threads** or `status_get`, or `[ABC-123](status:ABC-123)` for an issue), which shows a live status; do not write its status in words beside it, because words go stale. Never use it in Slack or Linear posts, where it shows as a raw link.".to_string());
@@ -1252,6 +1255,13 @@ async fn start_turn(
     if existing.node_id.is_none() && super::nodes::hub_keeps_off(&state, &existing) {
         return Err(super::nodes::HUB_WAITS_FOR_WORKER.to_string());
     }
+    if existing.node_id.is_none()
+        && state.server.is_hub()
+        && state.db.get_settings().is_ok_and(|s| s.local_no_project_work)
+        && !super::machine_runs::is_fixed_to_machine(&state.db, &existing.id).unwrap_or(false)
+    {
+        return Err(super::nodes::HUB_NO_PROJECT_WORK.to_string());
+    }
     if !after_restart {
         refuse_follow_up_on_excluded_machine(&state, &existing)?;
     }
@@ -1694,6 +1704,15 @@ pub(super) fn wait_for_worker(state: &AppState, task: &OrchTask, node_id: &str) 
     }
 }
 
+async fn show_saved_reply(state: &AppState, task_id: &str) {
+    state.orchestrator.clear_live_transcript(task_id).await;
+    if let Ok(Some(task)) = store::get_task(&state.db, task_id) {
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskUpdated { task });
+    }
+}
+
 fn spawn_turn_pipeline(
     state: AppState,
     task: OrchTask,
@@ -1702,15 +1721,18 @@ fn spawn_turn_pipeline(
     cancel_rx: oneshot::Receiver<()>,
     source: TurnSource,
 ) {
-    tokio::spawn(async move {
+    let remote_run_id = match &source {
+        TurnSource::Reattached(run) => Some(run.run_id.clone()),
+        TurnSource::Prompt(_) => task.node_id.is_some().then(|| run_id.clone()),
+    };
+    let (workers, hub, task_id) = (state.workers.clone(), state.clone(), task.id.clone());
+    let accepted_run_id = remote_run_id.clone();
+    let pipeline = tokio::spawn(async move {
         let mut run_guard = run_guard;
         let (effective_prompt, reattached) = match source {
             TurnSource::Prompt(prompt) => (prompt, None),
             TurnSource::Reattached(run) => (String::new(), Some(run)),
         };
-        let remote_run_id = reattached
-            .as_ref()
-            .map_or_else(|| run_id.clone(), |run| run.run_id.clone());
         let messages = store::list_task_messages(&state.db, &task.id).unwrap_or_default();
         let step_anchor_id = messages.last().map(|m| m.id.clone());
         let sent_message = messages.last().filter(|m| m.role == "user").cloned();
@@ -1981,6 +2003,34 @@ fn spawn_turn_pipeline(
             }
         }
 
+        let has_assistant_payload = !accumulated.trim_end().is_empty()
+            || !thoughts.is_empty()
+            || !tool_calls.is_empty();
+        let pause_resume_prompt = build_pause_resume_prompt(&tool_calls);
+        let mut unsaved = Some((thoughts, tool_calls));
+        // why: bringing the branch home can take minutes, and the reply must survive a crash in it.
+        if let Some(remote_run_id) = remote_run_id.as_deref() {
+            if let Some((thoughts, tool_calls)) = unsaved.take().filter(|_| has_assistant_payload) {
+                if state.orchestrator.is_current_run(&task.id, &run_id).await {
+                    let saved = store::add_remote_reply(
+                        &state.db,
+                        &task.id,
+                        remote_run_id,
+                        accumulated.trim_end(),
+                        thoughts,
+                        tool_calls,
+                    );
+                    match saved {
+                        Ok(_) => show_saved_reply(&state, &task.id).await,
+                        Err(e) => {
+                            eprintln!("[orchestrator] cannot save the reply of {}: {e}", task.id);
+                            state.workers.leave_result_with_worker(remote_run_id);
+                        }
+                    }
+                }
+            }
+        }
+
         let outcome = turn_handle.await;
         stream_err = resolve_turn_join_error(outcome, stream_err);
 
@@ -1995,32 +2045,19 @@ fn spawn_turn_pipeline(
             accumulated.push_str(note);
         }
 
-        let pause_resume_prompt = build_pause_resume_prompt(&tool_calls);
         let final_content = accumulated.trim_end().to_string();
-        let has_assistant_payload =
-            !final_content.is_empty() || !thoughts.is_empty() || !tool_calls.is_empty();
+        let has_assistant_payload = has_assistant_payload || !final_content.is_empty();
         // Saved before the task is released so a waiting follow-up lands after it in the thread.
-        if has_assistant_payload && state.orchestrator.is_current_run(&task.id, &run_id).await {
-            let saved = store::add_task_message(
-                &state.db,
-                &task.id,
-                "assistant",
-                &final_content,
-                thoughts,
-                tool_calls,
-            );
-            let awaited = stream_err
-                .as_deref()
-                .is_some_and(super::nodes::is_worker_awaited_error);
-            if let (true, Ok(message)) = (awaited, saved) {
-                if let Err(e) = store::add_remote_run_partial(
+        if let Some((thoughts, tool_calls)) = unsaved.filter(|_| has_assistant_payload) {
+            if state.orchestrator.is_current_run(&task.id, &run_id).await {
+                let _ = store::add_task_message(
                     &state.db,
                     &task.id,
-                    &remote_run_id,
-                    &message.id,
-                ) {
-                    eprintln!("[orchestrator] cannot mark the partial reply of {}: {e}", task.id);
-                }
+                    "assistant",
+                    &final_content,
+                    thoughts,
+                    tool_calls,
+                );
             }
         }
         if let Some(ref note) = dirty_readonly_note {
@@ -2474,4 +2511,15 @@ fn spawn_turn_pipeline(
             }
         }
     });
+    if let Some(run_id) = accepted_run_id {
+        tokio::spawn(async move {
+            match pipeline.await {
+                Ok(()) => workers.accept_saved_result(&hub, &task_id, &run_id).await,
+                Err(e) => {
+                    eprintln!("[orchestrator] the turn of {task_id} broke off: {e}");
+                    workers.leave_result_with_worker(&run_id);
+                }
+            }
+        });
+    }
 }

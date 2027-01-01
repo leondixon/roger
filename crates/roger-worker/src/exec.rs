@@ -61,8 +61,15 @@ impl ExecStore {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn running_count(&self) -> u32 {
+        self.entries()
+            .values()
+            .filter(|e| e.finished_at.is_none())
+            .count() as u32
+    }
+
     pub fn has_running(&self) -> bool {
-        self.entries().values().any(|e| e.finished_at.is_none())
+        self.running_count() > 0
     }
 
     fn repo_turn(&self, slug: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -200,20 +207,29 @@ impl Run {
                     format!("Commit {} is not on this worker", req.head_sha),
                 )
             })?;
-        let tree = self.tree().to_string_lossy().to_string();
-        run_git_with_timeout(
-            &self.checkout,
-            &["worktree", "add", "--detach", &tree, &req.head_sha],
-            GIT_TIMEOUT_SECS,
-        )
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         for (name, contents) in &req.inputs {
             tokio::fs::write(scratch.join(name), contents)
                 .await
                 .map_err(internal)?;
         }
         Ok(())
+    }
+
+    /// why: runs share a target folder and cargo trusts file times, so files checked out before
+    /// another run's build would count as already built.
+    async fn check_out(&self, state: &WorkerServerState, head_sha: &str) -> Result<(), String> {
+        let lock = state
+            .repo_write_lock(&format!("checkout:{}", self.checkout.display()))
+            .await;
+        let _writing = lock.lock().await;
+        let tree = self.tree().to_string_lossy().to_string();
+        run_git_with_timeout(
+            &self.checkout,
+            &["worktree", "add", "--detach", &tree, head_sha],
+            GIT_TIMEOUT_SECS,
+        )
+        .await
+        .map(|_| ())
     }
 }
 
@@ -267,9 +283,11 @@ async fn start(state: WorkerServerState, req: WorkerExecReq) -> Response {
         dir: store.root.join("runs").join(&req.exec_id),
         checkout,
     };
+    state.push_heartbeat_if_connected().await;
     if let Err((status, message)) = run.prepare(&state, &req).await {
         run.remove(&state).await;
         store.entries().remove(&req.exec_id);
+        state.push_heartbeat_if_connected().await;
         return error(status, message);
     }
     let exec_id = req.exec_id.clone();
@@ -307,6 +325,7 @@ pub async fn delete_handler(
     if let Some(task) = entry.task {
         let _ = task.await;
     }
+    state.push_heartbeat_if_connected().await;
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -327,7 +346,14 @@ async fn execute(
     let status = match one_exec {
         Some(_one_exec) => {
             let target_dir = state.execs.root.join("targets").join(&slug);
-            run_script(&target_dir, &run, &req, cancelled).await
+            match run.check_out(&state, &req.head_sha).await {
+                Ok(()) => run_script(&target_dir, &run, &req, cancelled).await,
+                Err(e) => Some(WorkerExecStatus {
+                    state: WorkerExecState::Finished,
+                    output: format!("Failed to check out {}: {e}", req.head_sha),
+                    ..Default::default()
+                }),
+            }
         }
         None => None,
     };
@@ -338,6 +364,7 @@ async fn execute(
             entry.finished_at = Some(Instant::now());
         }
     }
+    state.push_heartbeat_if_connected().await;
 }
 
 fn login_shell() -> (String, &'static [&'static str]) {

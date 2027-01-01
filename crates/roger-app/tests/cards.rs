@@ -897,9 +897,10 @@ fn a_revised_plan_is_compared_with_the_version_last_reviewed() {
         json!([
             { "op": "assert_node", "test_id": "plan-section-0", "label_contains": "Totals" },
             { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Refunds · 2D" },
-            { "op": "click", "test_id": "plan-section-next" },
+            { "op": "assert_absent", "test_id": "plan-decision-0" },
+            { "op": "click", "test_id": "plan-section-1" },
             { "op": "assert_node", "test_id": "plan-decision-0", "label_contains": "Decision 1" },
-            { "op": "click", "test_id": "plan-section-previous" },
+            { "op": "click", "test_id": "plan-section-1" },
             { "op": "assert_absent", "test_id": "plan-decision-0" },
             { "op": "click", "test_id": "plan-show-changes" },
             { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Coins" }
@@ -928,7 +929,7 @@ fn a_revised_plan_is_compared_with_the_version_last_reviewed() {
 }
 
 #[test]
-fn a_plan_shows_the_linear_issue_it_is_for() {
+fn a_plan_links_to_the_linear_issue_it_is_for() {
     let mut state = live();
     three_question_plan(&mut state);
     state.tasks[0].work_key = Some("TILL-12".into());
@@ -944,10 +945,11 @@ fn a_plan_shows_the_linear_issue_it_is_for() {
     run(
         &mut app,
         json!([
-            { "op": "assert_node", "test_id": "plan-ticket-toggle", "label_contains": "TILL-12 Totals drift" },
-            { "op": "assert_node", "test_id": "plan-ticket-open", "label_contains": "Open TILL-12 in Linear" }
+            { "op": "assert_node", "test_id": "card-ticket-open", "label_contains": "Open TILL-12 in Linear" }
         ]),
     );
+    let frame = app.render_frame().unwrap();
+    assert!(!format!("{:?}", frame.paint_list.commands).contains("TILL-12 Totals drift"));
     shots(&mut app, "plan-ticket");
 }
 
@@ -1317,7 +1319,7 @@ fn switching_to_an_unviewed_review_card_resets_scroll_to_top() {
 }
 
 #[test]
-fn switching_to_an_unviewed_plan_card_resets_scroll_to_top_and_keeps_same_plan_scroll() {
+fn switching_to_an_unviewed_plan_card_resets_scroll_to_top() {
     let long_plan = (1..=60)
         .map(|i| format!("Paragraph {i} describing the plan section in full detail.\n"))
         .collect::<Vec<_>>()
@@ -1412,23 +1414,6 @@ fn switching_to_an_unviewed_plan_card_resets_scroll_to_top_and_keeps_same_plan_s
         .y;
     assert!(scrolled_y > 0.0, "expected first plan document to scroll down");
 
-    run(
-        &mut app,
-        json!([
-            { "op": "click", "test_id": "decision-next-step" },
-            { "op": "click", "test_id": "plan-step-back" }
-        ]),
-    );
-    let back_y = app
-        .render_frame()
-        .unwrap()
-        .interaction
-        .scroll("plan-document")
-        .unwrap()
-        .offset
-        .y;
-    assert_eq!(back_y, scrolled_y);
-
     run(&mut app, json!([{ "op": "click", "test_id": "deck-next" }]));
     let next_frame = app.render_frame().unwrap();
     assert_eq!(app.state().selected_deck_index, 1);
@@ -1473,13 +1458,13 @@ fn each_plan_decision_step_shows_its_own_subsection_context() {
     run(
         &mut app,
         json!([
-            { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Design · 3D" },
+            { "op": "assert_node", "test_id": "plan-section-0", "label_contains": "Design · 3D" },
             { "op": "click", "test_id": "decision-next-step" },
             { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Proportion style" },
             { "op": "assert_node", "test_id": "plan-anchored-context-body" }
         ]),
     );
-    let step1_tree = app.dump_tree().unwrap();
+    let step1_tree = anchored_context(&mut app);
     assert!(step1_tree.contains("Height is 1.75 m."), "{step1_tree}");
     assert!(!step1_tree.contains("Rig hierarchy joints"), "{step1_tree}");
     assert!(!step1_tree.contains("stride cadence"), "{step1_tree}");
@@ -1493,7 +1478,7 @@ fn each_plan_decision_step_shows_its_own_subsection_context() {
             { "op": "assert_node", "test_id": "plan-anchored-context-body" }
         ]),
     );
-    let step2_tree = app.dump_tree().unwrap();
+    let step2_tree = anchored_context(&mut app);
     assert!(step2_tree.contains("stride cadence"), "{step2_tree}");
     assert!(!step2_tree.contains("Height is 1.75 m."), "{step2_tree}");
     assert!(!step2_tree.contains("Rig hierarchy joints"), "{step2_tree}");
@@ -1526,7 +1511,7 @@ fn each_plan_decision_step_shows_its_own_subsection_context() {
         &mut app,
         json!([
             { "op": "click", "test_id": "plan-view-in-plan" },
-            { "op": "assert_node", "test_id": "plan-section-1", "selected": true },
+            { "op": "assert_node", "test_id": "plan-section-0", "selected": true },
             { "op": "click", "test_id": "plan-return-to-decision" },
             { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Movement speed and gait" },
             { "op": "click", "test_id": "decision-next-step" },
@@ -1534,7 +1519,7 @@ fn each_plan_decision_step_shows_its_own_subsection_context() {
             { "op": "assert_node", "test_id": "plan-anchored-context-body" }
         ]),
     );
-    let step3_tree = app.dump_tree().unwrap();
+    let step3_tree = anchored_context(&mut app);
     assert!(step3_tree.contains("Forage and build triggers"), "{step3_tree}");
     assert!(!step3_tree.contains("Height is 1.75 m."), "{step3_tree}");
     assert!(!step3_tree.contains("stride cadence"), "{step3_tree}");
@@ -1590,7 +1575,7 @@ fn plan_decision_context_resolves_h4_breadcrumbs_and_parent_narrowing() {
             { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Foot roll" }
         ]),
     );
-    let step1_tree = app.dump_tree().unwrap();
+    let step1_tree = anchored_context(&mut app);
     assert!(step1_tree.contains("Ankle pivot locks heel contact"), "{step1_tree}");
     assert!(!step1_tree.contains("Upper arm twist bone"), "{step1_tree}");
 
@@ -1601,7 +1586,7 @@ fn plan_decision_context_resolves_h4_breadcrumbs_and_parent_narrowing() {
             { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Movement speed and gait" }
         ]),
     );
-    let step2_tree = app.dump_tree().unwrap();
+    let step2_tree = anchored_context(&mut app);
     assert!(step2_tree.contains("Stride cycle tunes walk tempo"), "{step2_tree}");
     assert!(!step2_tree.contains("Combat and gather clips"), "{step2_tree}");
 
@@ -1612,7 +1597,7 @@ fn plan_decision_context_resolves_h4_breadcrumbs_and_parent_narrowing() {
             { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Clip triggers" }
         ]),
     );
-    let step3_tree = app.dump_tree().unwrap();
+    let step3_tree = anchored_context(&mut app);
     assert!(step3_tree.contains("Combat and gather clips"), "{step3_tree}");
     assert!(!step3_tree.contains("Stride cycle tunes walk tempo"), "{step3_tree}");
 }
@@ -1627,7 +1612,7 @@ fn cmd_clicking_a_plan_side_chat_quote_jumps_to_its_section() {
         decision_id: Some("odec_3".into()),
         kind: "spec".into(),
         content: Some(
-            "## Overview\n\nHigh-level overview paragraph.\n\n## Refunds\n\nRound at the end of the sale.\n"
+            "## Design\n\nHigh-level overview paragraph.\n\n## Refunds\n\nRound at the end of the sale.\n"
                 .into(),
         ),
         ..Default::default()
@@ -1751,7 +1736,7 @@ fn cmd_clicking_an_inline_quote_in_a_plan_note_jumps_to_its_section() {
         decision_id: Some("odec_3".into()),
         kind: "spec".into(),
         content: Some(
-            "## Overview\n\nHigh-level overview paragraph.\n\n## Refunds\n\nRound at the end of the sale.\n"
+            "## Design\n\nHigh-level overview paragraph.\n\n## Refunds\n\nRound at the end of the sale.\n"
                 .into(),
         ),
         ..Default::default()
@@ -1796,7 +1781,7 @@ fn cmd_clicking_a_quote_span_in_a_sent_side_chat_message_jumps_to_its_section() 
         task_id: "otask_3".into(),
         title: "Refunds".into(),
         highlight_text: "Overview note".into(),
-        section_heading: Some("Overview".into()),
+        section_heading: Some("Design".into()),
         status: "open".into(),
         messages: vec![OrchDecisionChatMessage {
             id: "m1".into(),
@@ -1812,7 +1797,7 @@ fn cmd_clicking_a_quote_span_in_a_sent_side_chat_message_jumps_to_its_section() 
         decision_id: Some("odec_3".into()),
         kind: "spec".into(),
         content: Some(
-            "## Overview\n\nHigh-level overview paragraph.\n\n## Refunds\n\nRound at the end of the sale.\n"
+            "## Design\n\nHigh-level overview paragraph.\n\n## Refunds\n\nRound at the end of the sale.\n"
                 .into(),
         ),
         ..Default::default()
@@ -1824,7 +1809,8 @@ fn cmd_clicking_a_quote_span_in_a_sent_side_chat_message_jumps_to_its_section() 
         &mut app,
         json!([
             { "op": "click", "test_id": "plan-side-tab-side_1" },
-            { "op": "click", "test_id": "plan-section-0" }
+            { "op": "assert_node", "test_id": "plan-section-0", "selected": true },
+            { "op": "assert_node", "test_id": "plan-section-1", "selected": false }
         ]),
     );
     let frame = app.render_frame().unwrap();
@@ -1908,7 +1894,7 @@ Ship behind a workspace flag.";
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "plan-step-1" },
+            { "op": "click", "test_id": "plan-open-decision-0" },
             { "op": "assert_absent", "test_id": "plan-question-updated-q1" },
             {
                 "op": "assert_node",
@@ -1993,10 +1979,10 @@ Every workspace can join a 7-day opt-in preview.";
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "plan-step-1" },
+            { "op": "click", "test_id": "plan-open-decision-0" },
             { "op": "assert_absent", "test_id": "plan-question-updated-q1" },
             { "op": "assert_absent", "test_id": "plan-question-plan-updated-q1" },
-            { "op": "click", "test_id": "plan-step-2" },
+            { "op": "click", "test_id": "plan-open-decision-1" },
             {
                 "op": "assert_node",
                 "test_id": "plan-question-updated-q2",
@@ -2326,6 +2312,17 @@ Reclaim **~85.0 GB** from `100.87.244.99` via *required* `git worktree prune` in
     );
 }
 
+fn anchored_context(app: &mut TestHarness<impl ViewRenderer>) -> String {
+    let tree = app.dump_tree().unwrap();
+    let depth = |line: &str| line.len() - line.trim_start().len();
+    let mut lines = tree
+        .lines()
+        .skip_while(|line| !line.contains("[id=plan-anchored-context]"));
+    let head = lines.next().expect("the anchored plan section");
+    let inside = lines.take_while(|line| depth(line) > depth(head));
+    std::iter::once(head).chain(inside).collect::<Vec<_>>().join("\n")
+}
+
 fn painted_text(app: &mut TestHarness<impl ViewRenderer>, needle: &str) -> Option<roger_core::Rect> {
     let frame = app.render_frame().unwrap();
     frame.paint_list.commands.iter().find_map(|command| match command {
@@ -2339,157 +2336,68 @@ fn painted_text(app: &mut TestHarness<impl ViewRenderer>, needle: &str) -> Optio
 }
 
 #[test]
-fn the_plan_section_pager_stays_above_the_note_bar_while_the_plan_scrolls() {
+fn a_plan_decision_opens_inline_and_collapses_to_its_answer_once_picked() {
     let mut state = live();
     three_question_plan(&mut state);
-    let lines = "Round once, at the end of the sale.\n\n".repeat(40);
-    let artifact = |id: &str, kind: &str, decision: Option<&str>, content: String| OrchArtifact {
-        id: id.into(),
-        task_id: "otask_3".into(),
-        decision_id: decision.map(Into::into),
-        kind: kind.into(),
-        content: Some(content),
-        ..Default::default()
-    };
-    state.artifacts = vec![
-        artifact(
-            "spec",
-            "spec",
-            Some("odec_3"),
-            format!("## Totals\n\n{lines}Last line of totals.\n\n## Coins\n\nPennies count."),
-        ),
-        artifact("notes", "doc", None, "Earlier notes".into()),
-    ];
-    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
-        id: "side_1".into(),
-        decision_id: "odec_3".into(),
-        task_id: "otask_3".into(),
-        title: "Refunds".into(),
-        status: "open".into(),
-        ..Default::default()
-    }];
-    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
-    let mut app = harness(state.clone());
-
-    for (width, side_chat) in [(1280.0, false), (1100.0, true)] {
-        app = harness(state.clone());
-        app.set_viewport(Size::new(width, 820.0));
-        if side_chat {
-            run(
-                &mut app,
-                json!([{ "op": "click", "test_id": "plan-pill-side_1" }]),
-            );
-        }
-        let body = bounds(&mut app, "plan-document");
-        let dock = bounds(&mut app, "plan-note-dock");
-        assert!(dock.y - body.y > 40.0, "{body:?} {dock:?}");
-        let controls = ["plan-section-previous", "plan-section-next", "stage-more"];
-        let before = controls.map(|id| bounds(&mut app, id));
-        app.scroll("plan-full-screen", 0.0, 100_000.0).unwrap();
-        assert_eq!(controls.map(|id| bounds(&mut app, id)), before);
-        shots(&mut app, &format!("plan-pager-{side_chat}"));
-
-        let last = painted_text(&mut app, "Last line of totals.").unwrap();
-        for control in before {
-            assert!(control.height > 0.0, "{control:?}");
-            assert!(control.y >= dock.y, "{control:?} {dock:?}");
-            assert!(control.y + control.height <= dock.y + dock.height);
-            assert!(last.y + last.height <= control.y, "{last:?} {control:?}");
-        }
-    }
-
-    run(
-        &mut app,
-        json!([
-            { "op": "click", "test_id": "plan-section-next" },
-            { "op": "assert_node", "test_id": "plan-section-previous", "label_contains": "Totals" }
-        ]),
-    );
-    shots(&mut app, "plan-pager-short-section");
-    app.scroll("plan-document", 0.0, 100_000.0).unwrap();
-    let note = bounds(&mut app, "plan-note-dock");
-    let short = painted_text(&mut app, "Pennies count.").unwrap();
-    assert!(short.y + short.height <= bounds(&mut app, "plan-section-next").y);
-    assert!(bounds(&mut app, "plan-section-next").y >= note.y);
-}
-
-fn scrolled(app: &mut TestHarness<impl ViewRenderer>, id: &str) -> f32 {
-    let frame = app.render_frame().unwrap();
-    frame.interaction.scroll(id).unwrap().offset.y
-}
-
-#[test]
-fn plan_steps_open_at_their_top_and_keep_the_place_they_were_left_at() {
-    let mut state = live();
-    three_question_plan(&mut state);
-    let lines = "Round once, at the end of the sale.\n\n".repeat(60);
     state.artifacts = vec![OrchArtifact {
         id: "spec".into(),
         task_id: "otask_3".into(),
         decision_id: Some("odec_3".into()),
         kind: "spec".into(),
-        content: Some(format!(
-            "## Totals\n\n{lines}## Coins\n\n{lines}## Refunds\n\n{lines}"
-        )),
+        content: Some("## Overview\n\nRound till totals once.".into()),
         ..Default::default()
     }];
-    for question in &mut state.decisions[0].questions {
-        question.prompt = "Where should rounding live, and why there?\n\n".repeat(40);
+    let prompts = ["Where should rounding live?", "Keep pennies?", "Round refunds too?"];
+    for (question, prompt) in state.decisions[0].questions.iter_mut().zip(prompts) {
+        question.prompt = prompt.into();
     }
-    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
     let mut app = harness(state);
-    let click = |app: &mut TestHarness<_>, id: &str| {
-        run(app, json!([{ "op": "click", "test_id": id }]));
-    };
-    let assert_at_section_top = |app: &mut TestHarness<_>, heading: &str| {
-        let body = bounds(app, "plan-document");
-        let tabs = bounds(app, "plan-section-tabs");
-        assert!((tabs.y - body.y).abs() < 1.0, "{heading}: {tabs:?} {body:?}");
-        let title = painted_text(app, "Round once").unwrap();
-        assert!(title.y > tabs.y && title.y < body.y + 120.0, "{heading}: {title:?}");
-    };
 
-    assert_eq!(scrolled(&mut app, "plan-document"), 0.0);
-    app.scroll("plan-document", 0.0, 100_000.0).unwrap();
-    let totals = scrolled(&mut app, "plan-document");
-    assert!(totals > 500.0, "{totals}");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "plan-open-decision-0", "selected": false },
+            { "op": "assert_absent", "test_id": "option-odec_3-q1_b" },
+            { "op": "assert_absent", "test_id": "plan-step-1" },
+            { "op": "assert_node", "test_id": "plan-step-4", "label_contains": "Approve" }
+        ]),
+    );
+    shots(&mut app, "plan-decisions-unanswered");
 
-    click(&mut app, "plan-section-next");
-    assert_at_section_top(&mut app, "Coins");
-    shots(&mut app, "plan-step-top");
-    app.scroll("plan-document", 0.0, 300.0).unwrap();
-    let coins = scrolled(&mut app, "plan-document");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-open-decision-0" },
+            { "op": "assert_node", "test_id": "plan-open-decision-0", "selected": true },
+            { "op": "assert_node", "test_id": "option-odec_3-q1_b" },
+            { "op": "assert_node", "test_id": "plan-note-dock" }
+        ]),
+    );
+    shots(&mut app, "plan-decisions-expanded");
 
-    click(&mut app, "plan-section-next");
-    assert_at_section_top(&mut app, "Refunds");
-    app.scroll("plan-document", 0.0, 150.0).unwrap();
-    let refunds = scrolled(&mut app, "plan-document");
-    assert_ne!(refunds, coins);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "option-odec_3-q1_b" },
+            { "op": "assert_absent", "test_id": "option-odec_3-q1_b" },
+            { "op": "assert_node", "test_id": "plan-open-decision-0", "label_contains": "Answer: Change it" }
+        ]),
+    );
+    shots(&mut app, "plan-decisions-answered");
 
-    click(&mut app, "plan-section-previous");
-    assert_eq!(scrolled(&mut app, "plan-document"), coins);
-    click(&mut app, "plan-section-previous");
-    assert_eq!(scrolled(&mut app, "plan-document"), totals);
-    click(&mut app, "plan-section-next");
-    assert_eq!(scrolled(&mut app, "plan-document"), coins);
-
-    click(&mut app, "decision-next-step");
-    assert_eq!(scrolled(&mut app, "plan-decision-body"), 0.0);
-    app.scroll("plan-decision-body", 0.0, 120.0).unwrap();
-    let first = scrolled(&mut app, "plan-decision-body");
-    assert!(first > 0.0);
-    click(&mut app, "decision-next-step");
-    assert_eq!(scrolled(&mut app, "plan-decision-body"), 0.0);
-    app.scroll("plan-decision-body", 0.0, 60.0).unwrap();
-    let second = scrolled(&mut app, "plan-decision-body");
-    assert_ne!(first, second);
-    click(&mut app, "plan-step-back");
-    assert_eq!(scrolled(&mut app, "plan-decision-body"), first);
-    click(&mut app, "decision-next-step");
-    assert_eq!(scrolled(&mut app, "plan-decision-body"), second);
-    click(&mut app, "plan-step-back");
-    click(&mut app, "plan-step-back");
-    assert_eq!(scrolled(&mut app, "plan-document"), coins);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-open-decision-0" },
+            { "op": "click", "test_id": "option-odec_3-q1_a" },
+            { "op": "assert_node", "test_id": "plan-open-decision-0", "label_contains": "Answer: Keep it" },
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "assert_node", "test_id": "plan-open-decision-1", "selected": true },
+            { "op": "click", "test_id": "plan-open-decision-1" },
+            { "op": "assert_node", "test_id": "plan-open-decision-1", "selected": false }
+        ]),
+    );
+    assert_eq!(app.state().plan_step, 0);
 }
 
 fn note_bar_paint(app: &mut TestHarness<impl ViewRenderer>, dock: &str) -> Vec<String> {
@@ -2512,7 +2420,7 @@ fn note_bar_paint(app: &mut TestHarness<impl ViewRenderer>, dock: &str) -> Vec<S
                 && bounds.x + bounds.width <= area.x + area.width + 0.5 =>
             {
                 Some(format!(
-                    "{:.0},{:.0} {:.0}x{:.0} {radii:?} {fill:?} {border:?} {shadow:?}",
+                    "{:.2},{:.2} {:.0}x{:.0} {radii:?} {fill:?} {border:?} {shadow:?}",
                     bounds.x - area.x,
                     bounds.y - area.y,
                     bounds.width,
@@ -2876,4 +2784,225 @@ fn decision_card_terminal_options_show_open_terminal_and_target_task_machine() {
         .selected_deck_card()
         .expect("live terminal card should be selected in Card Deck");
     assert_eq!(selected.id, "terminal_card:tcard-omarchy-1");
+}
+
+fn gift_wrap_plan() -> AppState {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.tasks[0].work_key = Some("TILL-12".into());
+    state.tasks[0].branch =
+        Some("roger/round-till-totals-once-at-the-end-of-the-sale-and-keep-refunds-consistent-57ce97".into());
+    state.linear_issues = vec![LinearAssignedIssue {
+        id: "lin-12".into(),
+        identifier: "TILL-12".into(),
+        title: "Totals drift by a penny".into(),
+        url: "https://linear.app/orchard/issue/TILL-12".into(),
+        ..Default::default()
+    }];
+    let title = "Round till totals once at the end of the sale and keep refunds consistent with the original receipt";
+    state.decisions[0].title = title.into();
+    state.decisions[0].questions[0].section_heading = Some("Design".into());
+    state.artifacts = vec![OrchArtifact {
+        id: "spec".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        content: Some(
+            "## Overview\n\nTotals drift by a penny, as the ticket says.\n\n\
+             ## Design\n\nRounding moves into the sale.\n\n\
+             ### Data Contracts\n\n```sql\nALTER TABLE sales ADD COLUMN rounded_total INTEGER NOT NULL;\n```\n\n\
+             ### Flow\n\nThe basket asks the sale for its total.\n\n\
+             #### Event schema\n\n`sale.closed` carries the rounded total.\n\n\
+             ## Implementation\n\nShip it in two slices.\n\n\
+             ## Verification\n\nReplay last month's receipts.\n\n\
+             ## Risks\n\n- Old receipts cannot be rounded again once the column is filled.\n"
+                .into(),
+        ),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    state
+}
+
+#[test]
+fn a_plan_card_leads_with_contracts_decisions_and_risks() {
+    let mut app = harness(gift_wrap_plan());
+    app.set_viewport(Size::new(1440.0, 900.0));
+    shots(&mut app, "plan-declutter");
+    let tree = app.dump_tree().unwrap();
+    for shown in ["rounded_total", "carries the rounded total", "Where should rounding live?", "Old receipts cannot"] {
+        assert!(tree.contains(shown), "{shown} missing from {tree}");
+    }
+    for hidden in ["as the ticket says", "The basket asks the sale", "two slices", "last month", "per line"] {
+        assert!(!tree.contains(hidden), "{hidden} shown in {tree}");
+    }
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "plan-section-0", "label_contains": "Design", "selected": false },
+            { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Implementation" },
+            { "op": "assert_node", "test_id": "plan-section-2", "label_contains": "Verification" },
+            { "op": "assert_absent", "test_id": "plan-section-3" },
+            { "op": "click", "test_id": "plan-section-0" }
+        ]),
+    );
+    shots(&mut app, "plan-declutter-design");
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("The basket asks the sale"), "{tree}");
+    assert!(!tree.contains("two slices"), "{tree}");
+    assert_eq!(tree.matches("carries the rounded total").count(), 1, "{tree}");
+
+    run(&mut app, json!([{ "op": "click", "test_id": "plan-all-sections" }]));
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("two slices") && tree.contains("last month"), "{tree}");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-all-sections" },
+            { "op": "click", "test_id": "plan-open-decision-1" }
+        ]),
+    );
+    assert_eq!(app.state().plan_step, 2);
+}
+
+#[test]
+fn a_plan_card_overview_toggles_from_the_action_bar() {
+    let mut app = harness(gift_wrap_plan());
+    app.set_viewport(Size::new(1440.0, 900.0));
+    run(&mut app, json!([{ "op": "assert_node", "test_id": "plan-overview", "selected": false }]));
+    shots(&mut app, "plan-overview-collapsed");
+    let tree = app.dump_tree().unwrap();
+    assert!(!tree.contains("as the ticket says"), "{tree}");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-overview" },
+            { "op": "assert_node", "test_id": "plan-overview", "selected": true }
+        ]),
+    );
+    shots(&mut app, "plan-overview-expanded");
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("as the ticket says"), "{tree}");
+    assert!(tree.contains("rounded_total"), "{tree}");
+
+    run(&mut app, json!([{ "op": "click", "test_id": "plan-overview" }]));
+    let tree = app.dump_tree().unwrap();
+    assert!(!tree.contains("as the ticket says"), "{tree}");
+}
+
+#[test]
+fn a_plan_head_keeps_its_whole_title_and_copies_the_branch() {
+    for (width, height) in [(1440.0, 900.0), (1100.0, 820.0), (390.0, 844.0)] {
+        let mut app = harness(gift_wrap_plan());
+        app.set_viewport(Size::new(width, height));
+        if width < 500.0 {
+            run(&mut app, json!([{ "op": "click", "test_id": "compact-tab-cards" }]));
+        }
+        let title = painted_text(&mut app, "Round till totals once").unwrap();
+        let head = bounds(&mut app, "card-head");
+        let branch = bounds(&mut app, "card-branch-copy");
+        let auto = bounds(&mut app, "card-autonomy-toggle");
+        assert!(title.height > 40.0, "{width}: {title:?}");
+        assert!(title.y + title.height <= branch.y, "{width}: {title:?} {branch:?}");
+        assert!(branch.width <= 221.0, "{width}: {branch:?}");
+        assert!(branch.y + branch.height <= head.y + head.height);
+        if width > 500.0 {
+            assert!(auto.y < title.y + title.height && auto.x >= title.x + title.width);
+        }
+        run(&mut app, json!([{ "op": "click", "test_id": "card-branch-copy" }]));
+        let branch = app.state().tasks[0].branch.clone().unwrap();
+        assert!(app.take_effects().into_iter().any(|effect| matches!(
+            effect,
+            BackendEffect::Native(roger_core::NativeAction::CopyText(text)) if text == branch
+        )));
+        run(
+            &mut app,
+            json!([{ "op": "assert_node", "test_id": "card-branch-copy", "label_contains": "Copied" }]),
+        );
+        shots(&mut app, &format!("plan-head-{width}"));
+    }
+}
+
+#[test]
+fn a_revised_plan_still_shows_contracts_that_did_not_change() {
+    let mut state = gift_wrap_plan();
+    let mut old = state.artifacts[0].clone();
+    old.id = "spec_old".into();
+    old.decision_id = Some("odec_2".into());
+    old.created_at = "2026-01-01T00:00:00Z".into();
+    old.content = old.content.map(|text| text.replace("two slices", "one slice"));
+    state.artifacts[0].created_at = "2026-02-01T00:00:00Z".into();
+    state.artifacts.push(old);
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1440.0, 900.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "plan-section-0", "label_contains": "• Implementation" },
+            { "op": "assert_absent", "test_id": "plan-section-1" }
+        ]),
+    );
+    shots(&mut app, "plan-revised");
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("rounded_total") && tree.contains("Old receipts cannot"), "{tree}");
+    run(&mut app, json!([{ "op": "click", "test_id": "plan-compare" }]));
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("one slice") && tree.contains("two slices"), "{tree}");
+}
+
+#[test]
+fn every_kind_of_thread_card_can_change_its_machine_from_the_header() {
+    for (status, name) in [
+        (OrchTaskStatus::Failed, "failed"),
+        (OrchTaskStatus::Running, "building"),
+        (OrchTaskStatus::Queued, "queued"),
+        (OrchTaskStatus::Completed, "review"),
+        (OrchTaskStatus::NeedsApproval, "permission"),
+    ] {
+        let mut state = live();
+        state.workers = vec![roger_protocol::WorkerNodeView {
+            id: "worker_attic".into(),
+            name: "attic".into(),
+            enabled: true,
+            status: roger_protocol::WorkerNodeStatus::Online,
+            ..Default::default()
+        }];
+        state.tasks = vec![OrchTask {
+            id: "otask_7".into(),
+            ticket_number: 7,
+            title: "Fix how the till rounds split bills".into(),
+            status,
+            project_id: Some("p1".into()),
+            branch: Some("roger/till-rounding-for-split-bills".into()),
+            requested_node_id: Some("worker_attic".into()),
+            model: "claude-opus-4-5".into(),
+            ..Default::default()
+        }];
+        if status == OrchTaskStatus::NeedsApproval {
+            permission(&mut state, "otask_7");
+        }
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        if status != OrchTaskStatus::NeedsApproval {
+            state.apply_action(UiAction::OpenThreadCard("otask_7".into()));
+        }
+        let mut app = harness(state);
+        run(
+            &mut app,
+            json!([
+                { "op": "assert_node", "test_id": "card-title" },
+                { "op": "assert_node", "test_id": "card-node-chip", "label_contains": "attic" }
+            ]),
+        );
+        shots(&mut app, &format!("header-{name}"));
+        run(
+            &mut app,
+            json!([
+                { "op": "click", "test_id": "card-node-chip" },
+                { "op": "click", "test_id": "card-node-opt-local" },
+                { "op": "assert_node", "test_id": "card-node-chip", "label_contains": "This " }
+            ]),
+        );
+    }
 }
