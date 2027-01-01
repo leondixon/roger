@@ -9,11 +9,8 @@ use roger_kit::{label, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchTask, OrchTaskStatus};
 use roger_state::features::dock::{can_resume, is_cancellable, section_key};
-use crate::features::routing_badge::{classification_badge, BadgeSize};
-use roger_protocol::RoutingBadgeParts;
-use roger_state::logic::threads::routing_feedback::{
-    format_task_routing_badge, task_routing_badge_parts,
-};
+use crate::features::routing_badge::{slot_chip, BadgeSize};
+use roger_state::logic::threads::routing_feedback::task_routing_badge_parts;
 use roger_state::logic::threads::assignments::{
     is_auto_fix_task, thread_display_title, thread_label, thread_ticket_id,
 };
@@ -413,6 +410,11 @@ fn badges(dock: &Dock<'_, '_>, task: &OrchTask, open_row: bool) -> Vec<Element> 
             badges.push(tag("Paused · Compute", tokens.warning, None));
         }
     }
+    badges
+}
+
+fn machine_tag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    let tokens = ctx.tokens;
     let resolved_node = task
         .node_name
         .as_deref()
@@ -422,15 +424,13 @@ fn badges(dock: &Dock<'_, '_>, task: &OrchTask, open_row: bool) -> Vec<Element> 
                 .node_id
                 .as_deref()
                 .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("local"))?;
-            dock.ctx
-                .state
+            ctx.state
                 .workers
                 .iter()
                 .find(|w| w.id == id)
                 .map(|w| w.name.as_str())
                 .or_else(|| {
-                    dock.ctx
-                        .state
+                    ctx.state
                         .features
                         .settings
                         .hub
@@ -440,16 +440,14 @@ fn badges(dock: &Dock<'_, '_>, task: &OrchTask, open_row: bool) -> Vec<Element> 
                         .map(|w| w.name.as_str())
                 })
         });
-    if let Some(node) = resolved_node {
-        let mut node_tag = tag(
-            node,
-            tokens.text_secondary,
-            Some(&format!("Runs on {node}")),
-        );
-        node_tag.style = node_tag.style.max_w(100.0).min_w(0.0).clip();
-        badges.push(node_tag);
-    }
-    badges
+    let node = resolved_node?;
+    let mut node_tag = tag(
+        node,
+        tokens.text_secondary,
+        Some(&format!("Runs on {node}")),
+    );
+    node_tag.style = node_tag.style.h(14.0).max_w(100.0).min_w(0.0).clip();
+    Some(node_tag)
 }
 
 fn meta(
@@ -490,18 +488,8 @@ fn meta(
             true,
         ));
     }
-    let models = state.features.settings.models.as_ref();
-    let route = format_task_routing_badge(task, models);
-    if route.is_empty() {
-        return None;
-    }
-    let parts = task_routing_badge_parts(task, state.settings.as_ref(), models);
     if section != ThreadDockSection::Working && !needs_card(section) {
-        return Some(DetailSpec::Classification {
-            prefix: None,
-            prefix_color: detail_color,
-            parts,
-        });
+        return None;
     }
     let status = if task.merge_queued {
         describe_thread_status(&OrchTask {
@@ -512,11 +500,7 @@ fn meta(
     } else {
         describe_thread_status(task).label
     };
-    Some(DetailSpec::Classification {
-        prefix: Some(format!("{status} · ")),
-        prefix_color: detail_color,
-        parts,
-    })
+    Some(DetailSpec::Status(status.to_string(), detail_color))
 }
 
 #[derive(Clone, Copy)]
@@ -898,11 +882,7 @@ enum DetailSpec {
         rest: String,
         rest_color: Color,
     },
-    Classification {
-        prefix: Option<String>,
-        prefix_color: Color,
-        parts: RoutingBadgeParts,
-    },
+    Status(String, Color),
 }
 
 struct Line<'a> {
@@ -944,8 +924,7 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                 .gap(4.0)
                 .align(Align::Center)
                 .clip(),
-        )
-        .children(line.badges);
+        );
     if let Some(ticket) = line.ticket {
         let mut ticket_el = text_line(
             format!("{ticket}: "),
@@ -985,65 +964,74 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                 .clip(),
         )
         .child(title_row);
-    if let Some(detail) = line.detail {
-        let flagged = matches!(
-            detail,
-            DetailSpec::Plain(_, _, true) | DetailSpec::Classification { .. }
-        ) && ctx.state.is_model_flagged(&line.task.id);
-        let mut detail_row = Element::row(Role::Region).with_style(
-            LayoutStyle::row()
-                .w_full()
-                .min_w(0.0)
-                .gap(if flagged { 3.0 } else { 0.0 })
-                .align(Align::Center)
-                .clip(),
-        );
-        if flagged {
+    if let Some(mut detail_row) = detail_line(ctx, line.task, line.detail, line.badges) {
+        let progress = progress_count(line.task);
+        let trailing = line.crew_tag.is_some() || line.age.is_some();
+        if progress.is_some() || trailing {
+            detail_row = detail_row.child(spacer());
+        }
+        if let Some(count) = progress {
             detail_row = detail_row.child(
-                Element::icon(IconKind::Flag, tokens.warning, 8.0)
-                    .with_label("Model routing flagged"),
+                Element::row(Role::Region)
+                    .with_test_id(format!("task-progress-{}", line.task.id))
+                    .with_label(format!("{count} steps done"))
+                    .with_style(LayoutStyle::row().h(14.0).align(Align::Center).shrink(0.0))
+                    .child(text_line(
+                        count,
+                        9.5,
+                        FontWeight::Medium,
+                        1.25,
+                        tokens.text_muted,
+                    )),
             );
         }
-        match detail {
-            DetailSpec::Plain(body, color, is_model) => {
-                let ink = if flagged { tokens.spark } else { color };
-                let weight = if is_model {
-                    FontWeight::Medium
-                } else {
-                    FontWeight::Regular
-                };
-                let mut line_el = text_line(body, 9.5, weight, 1.25, ink);
-                if is_model {
-                    line_el = line_el.with_letter_spacing_em(0.01);
-                }
-                detail_row = detail_row.child(line_el.ellipsis());
-            }
-            DetailSpec::Split {
-                prefix,
-                prefix_color,
-                rest,
-                rest_color,
-            } => {
-                detail_row = detail_row
-                    .child(
-                        text_line(prefix, 9.5, FontWeight::Regular, 1.25, prefix_color)
-                            .with_style(LayoutStyle::default().shrink(0.0)),
+        if let Some((bot_name, accent)) = line.crew_tag {
+            let tag = Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(5.0, 1.0))
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(accent.with_alpha(0.16))
+                .with_border(Border::new(1.0, accent.with_alpha(0.55)))
+                .with_radius(3.0)
+                .child(
+                    Element::text(
+                        bot_name.to_uppercase(),
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 9.0,
+                            weight: FontWeight::SemiBold,
+                            line_height: 1.3,
+                            color: accent,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
                     )
-                    .child(text_line(rest, 9.5, FontWeight::Regular, 1.25, rest_color).ellipsis());
+                    .with_letter_spacing_em(0.04),
+                );
+            let mut tag_wrap = Element::column(Role::Region)
+                .with_style(LayoutStyle::column().shrink(0.0))
+                .child(tag);
+            if line.trailing_opacity < 0.999 {
+                tag_wrap = tag_wrap.with_effects(line.trailing_opacity, 0.0, 0.0);
             }
-            DetailSpec::Classification {
-                prefix,
-                prefix_color,
-                parts,
-            } => {
-                if let Some(prefix) = prefix {
-                    detail_row = detail_row.child(
-                        text_line(prefix, 9.5, FontWeight::Regular, 1.25, prefix_color)
-                            .with_style(LayoutStyle::default().shrink(0.0)),
-                    );
-                }
-                detail_row = detail_row.child(classification_badge(&parts, tokens, BadgeSize::Compact));
+            detail_row = detail_row.child(tag_wrap);
+        } else if let Some(age) = line.age {
+            let mut age_wrap = Element::row(Role::Region)
+                .with_style(LayoutStyle::row().h(14.0).align(Align::Center).shrink(0.0))
+                .child(text_line(
+                    age,
+                    10.0,
+                    FontWeight::Regular,
+                    1.35,
+                    tokens.text_muted,
+                ));
+            if line.trailing_opacity < 0.999 {
+                age_wrap = age_wrap.with_effects(line.trailing_opacity, 0.0, 0.0);
             }
+            detail_row = detail_row.child(age_wrap);
         }
         text = text.child(detail_row);
     }
@@ -1067,7 +1055,7 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         ctx.state
             .thread_row_tooltip(line.task, &dock.prefixes, has_card)
     );
-    let mut main = Element::row(Role::ListItem)
+    Element::row(Role::ListItem)
         .with_test_id(id)
         .with_label(line.task.title.clone())
         .with_normal_tracking()
@@ -1089,75 +1077,90 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         )
         .with_radius(tokens.radius_sm)
         .child(indicator_slot)
-        .child(text);
-    if let Some(count) = progress_count(line.task) {
-        main = main.child(
-            Element::row(Role::Region)
-                .with_test_id(format!("task-progress-{}", line.task.id))
-                .with_label(format!("{count} steps done"))
-                .with_style(LayoutStyle::row().h(16.0).align(Align::Center).shrink(0.0))
-                .child(text_line(
-                    count,
-                    9.5,
-                    FontWeight::Medium,
-                    1.25,
-                    tokens.text_muted,
-                )),
+        .child(text)
+}
+
+fn detail_line(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    detail: Option<DetailSpec>,
+    badges: Vec<Element>,
+) -> Option<Element> {
+    let tokens = ctx.tokens;
+    let machine = machine_tag(ctx, task);
+    let slot = task_routing_badge_parts(
+        task,
+        ctx.state.settings.as_ref(),
+        ctx.state.features.settings.models.as_ref(),
+    )
+    .slot;
+    if machine.is_none()
+        && slot.is_none()
+        && detail.is_none()
+        && badges.is_empty()
+        && progress_count(task).is_none()
+    {
+        return None;
+    }
+    let flagged = (slot.is_some()
+        || matches!(
+            detail,
+            Some(DetailSpec::Plain(_, _, true) | DetailSpec::Status(..))
+        ))
+        && ctx.state.is_model_flagged(&task.id);
+    let mut row = Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .align(Align::Center)
+            .clip(),
+    );
+    if flagged {
+        row = row.child(
+            Element::icon(IconKind::Flag, tokens.warning, 8.0).with_label("Model routing flagged"),
         );
     }
-    if let Some((bot_name, accent)) = line.crew_tag {
-        let tag = Element::row(Role::Badge)
-            .with_style(
-                LayoutStyle::row()
-                    .padding(Edges::xy(5.0, 1.0))
-                    .align(Align::Center)
-                    .shrink(0.0),
-            )
-            .with_background(accent.with_alpha(0.16))
-            .with_border(Border::new(1.0, accent.with_alpha(0.55)))
-            .with_radius(3.0)
-            .child(
-                Element::text(
-                    bot_name.to_uppercase(),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 9.0,
-                        weight: FontWeight::SemiBold,
-                        line_height: 1.3,
-                        color: accent,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
-                )
-                .with_letter_spacing_em(0.04),
-            );
-        let mut tag_wrap = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().justify(Justify::Start).shrink(0.0))
-            .child(tag);
-        if line.trailing_opacity < 0.999 {
-            tag_wrap = tag_wrap.with_effects(line.trailing_opacity, 0.0, 0.0);
+    row = row.children(machine);
+    match detail {
+        Some(DetailSpec::Plain(body, color, is_model)) => {
+            let ink = if flagged { tokens.spark } else { color };
+            let weight = if is_model {
+                FontWeight::Medium
+            } else {
+                FontWeight::Regular
+            };
+            let mut line_el = text_line(body, 9.5, weight, 1.25, ink);
+            if is_model {
+                line_el = line_el.with_letter_spacing_em(0.01);
+            }
+            row = row.child(line_el.ellipsis());
         }
-        main = main.child(tag_wrap);
-    } else if let Some(age) = line.age {
-        let mut age_wrap = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().justify(Justify::Start).shrink(0.0))
-            .child(
+        Some(DetailSpec::Status(status, color)) => {
+            row = row.child(text_line(status, 9.5, FontWeight::Regular, 1.25, color).ellipsis());
+        }
+        Some(DetailSpec::Split {
+            prefix,
+            prefix_color,
+            rest,
+            rest_color,
+        }) => {
+            row = row.child(
                 Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().h(16.0).align(Align::Center).shrink(0.0))
-                    .child(text_line(
-                        age,
-                        10.0,
-                        FontWeight::Regular,
-                        1.45,
-                        tokens.text_muted,
-                    )),
+                    .with_style(LayoutStyle::row().shrink(1.0).min_w(0.0).clip())
+                    .child(
+                        text_line(prefix, 9.5, FontWeight::Regular, 1.25, prefix_color)
+                            .with_style(LayoutStyle::default().shrink(0.0)),
+                    )
+                    .child(text_line(rest, 9.5, FontWeight::Regular, 1.25, rest_color).ellipsis()),
             );
-        if line.trailing_opacity < 0.999 {
-            age_wrap = age_wrap.with_effects(line.trailing_opacity, 0.0, 0.0);
         }
-        main = main.child(age_wrap);
+        None => {}
     }
-    main
+    if let Some(slot) = slot {
+        row = row.child(slot_chip(slot, tokens, BadgeSize::Compact));
+    }
+    Some(row.children(badges))
 }
 
 fn progress_count(task: &OrchTask) -> Option<String> {
