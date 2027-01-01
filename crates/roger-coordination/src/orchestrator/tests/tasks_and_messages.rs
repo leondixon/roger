@@ -1,4 +1,8 @@
 use super::fixtures::spawn_test_server;
+use super::super::lifecycle_fixture::{commit_file, fixture, Fixture};
+use super::super::routes::merges::merge_now;
+use super::super::waits::{self, WaitRule};
+use crate::workspace::git_diff::MergeStrategy;
 use super::super::store::{self, CreateOrchArtifactParams, CreateOrchDecisionParams, CreateOrchTaskParams};
 use super::super::workspace_files::read_safe_workspace_text;
 use super::super::types::*;
@@ -766,3 +770,226 @@ async fn live_task_activity_drops_tool_output_only() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+
+async fn end_thread(f: &Fixture, id: &str, how: &str) -> (u16, Value) {
+    let url = format!("{}/api/orchestrator/tasks/{id}", f.base);
+    let request = match how {
+        "delete" => f.client.delete(url),
+        _ => f.client.post(format!("{url}/cancel")),
+    };
+    let resp = request.send().await.unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+fn as_stored(f: &Fixture, ids: &[&str]) -> Vec<(Value, Vec<(String, bool)>)> {
+    ids.iter()
+        .map(|id| {
+            let waits = waits::waits_of(&f.state.db, id, WaitRule::Finished)
+                .unwrap()
+                .into_iter()
+                .map(|w| (w.waits_for_id, w.released_at.is_none()))
+                .collect();
+            (serde_json::to_value(f.get(id)).unwrap(), waits)
+        })
+        .collect()
+}
+
+async fn assert_refused(f: &Fixture, target: &str, family: &[&str]) {
+    let before = as_stored(f, family);
+    for how in ["cancel", "delete"] {
+        let (status, body) = end_thread(f, target, how).await;
+        assert_eq!(status, 409, "{how}: {body}");
+        assert!(body["error"].as_str().unwrap().contains("merging"), "{body}");
+        assert_eq!(as_stored(f, family), before, "{how} changed something");
+    }
+}
+
+async fn assert_claimed(f: &Fixture, ids: &[&str], held: &[&str]) {
+    for id in ids {
+        assert_eq!(
+            f.state.orchestrator.is_merge_active(id).await,
+            held.contains(id),
+            "claim of {}",
+            f.get(id).title
+        );
+    }
+}
+
+fn set_merging(f: &Fixture, id: &str, merging: bool) {
+    f.patch(
+        id,
+        store::UpdateOrchTaskParams {
+            merge_in_progress: Some(merging),
+            ..Default::default()
+        },
+    );
+}
+
+#[tokio::test]
+async fn a_thread_that_is_merging_cannot_be_cancelled_or_deleted() {
+    let f = fixture().await;
+    let (thread, worktree) = f.thread("merging", None).await;
+    let other = f.bare_thread("other", None);
+    waits::add_waits(&f.state.db, &thread.id, std::slice::from_ref(&other.id), WaitRule::Finished)
+        .unwrap();
+    let id = thread.id.as_str();
+
+    assert!(f.state.orchestrator.try_claim_active_merge(id).await);
+    assert_refused(&f, id, &[id]).await;
+    assert_claimed(&f, &[id], &[id]).await;
+    assert!(worktree.is_dir());
+    f.state.orchestrator.release_active_merge(id).await;
+
+    set_merging(&f, id, true);
+    assert_refused(&f, id, &[id]).await;
+    assert_claimed(&f, &[id], &[]).await;
+    assert!(worktree.is_dir());
+    set_merging(&f, id, false);
+
+    let (status, body) = end_thread(&f, id, "cancel").await;
+    assert_eq!(status, 200, "{body}");
+    assert_claimed(&f, &[id], &[]).await;
+    let (status, body) = end_thread(&f, id, "delete").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!f.state.orchestrator.is_merge_active(id).await);
+    assert!(!worktree.exists());
+}
+
+#[tokio::test]
+async fn a_merge_anywhere_in_a_family_of_threads_blocks_cancel_and_delete() {
+    let f = fixture().await;
+    let parent = f.bare_thread("parent", None);
+    let first = f.bare_thread("first", None);
+    let second = f.bare_thread("second", None);
+    for sub in [&first, &second] {
+        store::set_parent_task(&f.state.db, &sub.id, Some(&parent.id)).unwrap();
+    }
+    let subs = [first.id.clone(), second.id.clone()];
+    waits::add_waits(&f.state.db, &parent.id, &subs, WaitRule::Finished).unwrap();
+    let family = [parent.id.as_str(), first.id.as_str(), second.id.as_str()];
+    let [parent, first, second] = family;
+
+    assert!(f.state.orchestrator.try_claim_active_merge(second).await);
+    assert_refused(&f, parent, &family).await;
+    assert_claimed(&f, &family, &[second]).await;
+    f.state.orchestrator.release_active_merge(second).await;
+
+    assert!(f.state.orchestrator.try_claim_active_merge(parent).await);
+    assert_refused(&f, first, &family).await;
+    assert_claimed(&f, &family, &[parent]).await;
+    f.state.orchestrator.release_active_merge(parent).await;
+
+    for (merging, target) in [(parent, first), (second, parent)] {
+        set_merging(&f, merging, true);
+        assert_refused(&f, target, &family).await;
+        assert_claimed(&f, &family, &[]).await;
+        set_merging(&f, merging, false);
+    }
+
+    let (status, body) = end_thread(&f, first, "cancel").await;
+    assert_eq!(status, 200, "{body}");
+    assert_claimed(&f, &family, &[]).await;
+    let (status, body) = end_thread(&f, parent, "cancel").await;
+    assert_eq!(status, 200, "{body}");
+    for id in family {
+        assert_eq!(f.get(id).status, OrchTaskStatus::Cancelled);
+    }
+    assert_claimed(&f, &family, &[]).await;
+    let (status, body) = end_thread(&f, parent, "delete").await;
+    assert_eq!(status, 200, "{body}");
+    for id in family {
+        assert!(store::get_task(&f.state.db, id).unwrap().is_none());
+        assert!(!f.state.orchestrator.is_merge_active(id).await);
+    }
+}
+
+#[tokio::test]
+async fn closing_a_machine_run_waits_for_a_merge_in_its_threads() {
+    let f = fixture().await;
+    let parent = f.bare_thread("run", None);
+    let working = f.bare_thread("working", None);
+    store::set_parent_task(&f.state.db, &working.id, Some(&parent.id)).unwrap();
+    f.set_status(&working.id, OrchTaskStatus::Running);
+    f.patch(
+        &parent.id,
+        store::UpdateOrchTaskParams {
+            machine_run: Some(Some(roger_protocol::MachineRun::default())),
+            ..Default::default()
+        },
+    );
+    waits::add_waits(&f.state.db, &parent.id, std::slice::from_ref(&working.id), WaitRule::Finished)
+        .unwrap();
+    let family = [parent.id.as_str(), working.id.as_str()];
+
+    assert!(f.state.orchestrator.try_claim_active_merge(&working.id).await);
+    let before = as_stored(&f, &family);
+    let (status, body) = f.accept(&parent.id, None).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(as_stored(&f, &family), before);
+    assert_claimed(&f, &family, &[&working.id]).await;
+    f.state.orchestrator.release_active_merge(&working.id).await;
+
+    let (status, body) = f.accept(&parent.id, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(f.get(&working.id).status, OrchTaskStatus::Cancelled);
+    assert_claimed(&f, &family, &[]).await;
+}
+
+#[tokio::test]
+async fn a_merge_that_is_only_queued_can_still_be_cancelled() {
+    let f = fixture().await;
+    let (thread, _) = f.thread("queued", None).await;
+    f.patch(
+        &thread.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Shipping),
+            merge_queued: Some(true),
+            ..Default::default()
+        },
+    );
+
+    let (status, body) = end_thread(&f, &thread.id, "cancel").await;
+    assert_eq!(status, 200, "{body}");
+    let cancelled = f.get(&thread.id);
+    assert_eq!(cancelled.status, OrchTaskStatus::Cancelled);
+    assert!(!cancelled.merge_queued);
+}
+
+#[tokio::test]
+async fn a_merge_does_not_start_for_a_thread_ended_since_it_was_read() {
+    let f = fixture().await;
+    let (thread, worktree) = f.thread("stale", None).await;
+    commit_file(&worktree, "stale.txt", "work\n");
+    f.set_status(&thread.id, OrchTaskStatus::ReadyToShip);
+    let merge = |copy: OrchTask| {
+        let branch = copy.branch.clone().unwrap();
+        merge_now(
+            f.state.clone(),
+            copy,
+            f.repo.clone(),
+            worktree.clone(),
+            branch,
+            MergeStrategy::Default,
+            None,
+        )
+    };
+    let read_before_cancel = f.get(&thread.id);
+    let (status, body) = end_thread(&f, &thread.id, "cancel").await;
+    assert_eq!(status, 200, "{body}");
+
+    let refused = merge(read_before_cancel).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(!f.repo.join("stale.txt").exists());
+    assert_eq!(f.get(&thread.id).status, OrchTaskStatus::Cancelled);
+    assert!(!f.state.orchestrator.is_merge_active(&thread.id).await);
+
+    let read_after_cancel = f.get(&thread.id);
+    assert_eq!(merge(read_after_cancel.clone()).await.status(), StatusCode::OK);
+    assert!(f.repo.join("stale.txt").exists());
+
+    let (status, body) = end_thread(&f, &thread.id, "delete").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(merge(read_after_cancel).await.status(), StatusCode::NOT_FOUND);
+    assert!(!f.state.orchestrator.is_merge_active(&thread.id).await);
+}

@@ -11,7 +11,7 @@ use super::super::runner::{
 use super::super::store::{self, UpdateOrchTaskParams};
 use super::super::subthreads;
 use super::super::task_lifecycle::{
-    spawn_followup_task, SpawnFollowupTaskBody, DEFAULT_RESUME_PROMPT,
+    spawn_followup_task, SpawnFollowupTaskBody, DEFAULT_RESUME_PROMPT, MERGING_REFUSAL,
 };
 use super::super::thread_catch_up::{self, CatchUpError, ThreadCatchUpRequest};
 use super::super::types::{
@@ -120,6 +120,15 @@ fn turn_start_error_status(error: &str) -> StatusCode {
 }
 
 
+fn end_thread_error_status(error: &str) -> StatusCode {
+    if error == MERGING_REFUSAL {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
+
 fn start_now_error_status(err: &str) -> StatusCode {
     let lower = err.to_ascii_lowercase();
     if lower.contains("not found") {
@@ -169,7 +178,7 @@ pub(super) async fn api_delete_task(State(state): State<AppState>, Path(id): Pat
     match subthreads::delete_with_subthreads(&state, &id).await {
         Ok(Some(deleted)) => Json(deleted).into_response(),
         Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_resp(end_thread_error_status(&e), e),
     }
 }
 
@@ -178,7 +187,7 @@ pub(super) async fn api_cancel_task(State(state): State<AppState>, Path(id): Pat
     match subthreads::cancel_with_subthreads(&state, &id).await {
         Ok(Some(task)) => Json(task).into_response(),
         Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_resp(end_thread_error_status(&e), e),
     }
 }
 
