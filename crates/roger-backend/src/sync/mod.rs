@@ -571,6 +571,11 @@ async fn follow(state: &ServerState, link: Link) -> Result<(), String> {
         ..SyncStatus::default()
     };
     *hold(&state.sync.loops) = member::start(state, link);
+    if !had_a_hub {
+        if let Ok(info) = state.hub_info() {
+            state.events.publish(ServerEvent::HubInfoUpdated(info));
+        }
+    }
     Ok(())
 }
 
@@ -653,13 +658,18 @@ impl SyncService {
 pub(crate) async fn leave_hub(state: &ServerState) {
     let _configuring = state.sync.configuring.lock().await;
     stop_loops(&state.sync).await;
-    *hold(&state.sync.link) = None;
+    let had_a_hub = hold(&state.sync.link).take().is_some();
     *hold(&state.sync.hub_id) = None;
     state.sync.set_repo_updates_seen(0);
     hold(&state.sync.seen).clear();
     *hold(&state.sync.cached_workers) = workers::CachedHubWorkers::default();
     *hold(&state.sync.status) = SyncStatus::default();
     take_asks(state, Asks::default());
+    if had_a_hub {
+        if let Ok(info) = state.hub_info() {
+            state.events.publish(ServerEvent::HubInfoUpdated(info));
+        }
+    }
 }
 
 async fn stop_loops(sync: &SyncService) {

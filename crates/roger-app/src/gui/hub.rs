@@ -63,8 +63,10 @@ pub(super) struct HubManager {
     backend_link: BackendLinkState,
     pushed_successfully: bool,
     sync_unsupported: bool,
+    sync_connecting: bool,
     poll_base_interval: Duration,
     poll_max_backoff: Duration,
+    sync_connecting_interval: Duration,
     sync_visible_interval: Duration,
     sync_background_interval: Duration,
     probe_timeout: Duration,
@@ -100,8 +102,10 @@ impl HubManager {
             backend_link: BackendLinkState::Initial,
             pushed_successfully: false,
             sync_unsupported: false,
+            sync_connecting: false,
             poll_base_interval: Duration::from_secs(HUB_CHECK_INTERVAL_SECS),
             poll_max_backoff: Duration::from_secs(HUB_CHECK_MAX_BACKOFF_SECS),
+            sync_connecting_interval: Duration::from_millis(500),
             sync_visible_interval: Duration::from_secs(HUB_SYNC_VISIBLE_INTERVAL_SECS),
             sync_background_interval: Duration::from_secs(HUB_SYNC_BACKGROUND_INTERVAL_SECS),
             probe_timeout: HUB_PROBE_TIMEOUT,
@@ -131,6 +135,7 @@ impl HubManager {
         probe_timeout: Duration,
     ) -> Self {
         let mut manager = Self::new(store, local_client);
+        manager.sync_connecting_interval = sync_visible_interval.min(Duration::from_millis(500));
         manager.sync_visible_interval = sync_visible_interval;
         manager.sync_background_interval = sync_background_interval;
         manager.probe_timeout = probe_timeout;
@@ -176,6 +181,7 @@ impl HubManager {
                 self.connected_address = Some(address.clone());
                 self.pushed_successfully = false;
                 self.sync_unsupported = false;
+                self.sync_connecting = false;
                 if self.local_client.is_some() {
                     self.push_hub_config(runtime, address, Arc::clone(&send));
                     self.start_sync_polling(runtime, false, send);
@@ -248,6 +254,7 @@ impl HubManager {
                 self.poll_generation += 1;
                 self.pushed_successfully = false;
                 self.sync_unsupported = false;
+                self.sync_connecting = false;
                 let generation = self.poll_generation;
                 let saved = self.token.clone();
                 let timeout = self.probe_timeout;
@@ -378,6 +385,7 @@ impl HubManager {
                 self.connected_address = None;
                 self.pushed_successfully = false;
                 self.sync_unsupported = false;
+                self.sync_connecting = false;
                 self.poll_generation += 1;
                 self.test_generation += 1;
                 self.delete_saved_token(runtime);
@@ -525,12 +533,21 @@ impl HubManager {
                     self.pushed_successfully = true;
                 }
                 self.sync_unsupported = false;
+                let connecting = status.state == SyncState::Connecting;
+                if self.sync_connecting != connecting {
+                    self.sync_connecting = connecting;
+                    if self.local_client.is_some() && self.connected_address.is_some() {
+                        self.start_sync_polling(runtime, false, send);
+                    }
+                }
             }
             HubEvent::SyncUnsupported => {
                 self.sync_unsupported = true;
+                self.sync_connecting = false;
                 self.stop_sync_polling();
             }
             HubEvent::SyncRefusedNonLoopback => {
+                self.sync_connecting = false;
                 self.stop_sync_polling();
             }
             HubEvent::TransferAdopted { address, .. } => {
@@ -541,6 +558,7 @@ impl HubManager {
                 self.connected_address = Some(address.clone());
                 self.pushed_successfully = false;
                 self.sync_unsupported = false;
+                self.sync_connecting = false;
                 self.push_hub_config(runtime, address.clone(), Arc::clone(&send));
                 self.start_sync_polling(runtime, false, send);
             }
@@ -564,6 +582,7 @@ impl HubManager {
         };
         self.sync_unsupported = false;
         self.pushed_successfully = false;
+        self.sync_connecting = false;
         self.push_hub_config(runtime, address, Arc::clone(&send));
         self.start_sync_polling(runtime, false, send);
     }
@@ -697,7 +716,9 @@ impl HubManager {
             return;
         };
         let generation = self.poll_generation;
-        let interval = if self.hub_visible {
+        let interval = if self.sync_connecting {
+            self.sync_connecting_interval
+        } else if self.hub_visible {
             self.sync_visible_interval
         } else {
             self.sync_background_interval
@@ -1189,6 +1210,17 @@ mod tests {
                         (
                             "200 OK",
                             r#"{"on":false,"hub_name":null,"state":"off","detail":null,"waiting":0,"last_synced_at":null,"clashes":0,"machines":[]}"#,
+                        )
+                    } else if req.starts_with("PUT /api/sync/hub ") && current == "connecting_then_ok" {
+                        (
+                            "200 OK",
+                            r#"{"on":true,"hub_name":"mini","state":"connecting","detail":null,"waiting":0,"last_synced_at":null,"clashes":0,"machines":[]}"#,
+                        )
+                    } else if req.starts_with("GET /api/sync/status ") && current == "connecting_then_ok" {
+                        *mode.lock().unwrap() = "ok".to_string();
+                        (
+                            "200 OK",
+                            r#"{"on":true,"hub_name":"mini","state":"up_to_date","detail":null,"waiting":0,"last_synced_at":"2026-12-27T10:00:00Z","clashes":0,"machines":[]}"#,
                         )
                     } else if req.starts_with("GET /api/sync/status ") && current == "restarted" {
                         *mode.lock().unwrap() = "ok".to_string();
@@ -2066,5 +2098,60 @@ mod tests {
             assert!(matches!(outcome, HubProbeOutcome::Connected(_)), "{outcome:?}");
             assert_saved(dir.path(), "good-token");
         }
+    }
+
+    #[test]
+    fn connecting_sync_status_polls_promptly_even_when_hub_is_not_visible() {
+        let rt = Runtime::new().unwrap();
+        let local_mode = Arc::new(std::sync::Mutex::new("connecting_then_ok".to_string()));
+        let local_reqs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let local_url = rt.block_on(spawn_mock_local_sync(
+            Arc::clone(&local_mode),
+            Arc::clone(&local_reqs),
+        ));
+
+        let store = Arc::new(MemoryHubTokenStore::default());
+        store.set("saved-hub-token").unwrap();
+        let client = BackendClient::new(local_url, Some("local-secret".into()));
+        let mut manager = HubManager::with_sync_timing(
+            Arc::clone(&store) as Arc<dyn HubTokenStore>,
+            Some(client),
+            Duration::from_millis(40),
+            Duration::from_secs(60),
+            Duration::from_millis(200),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<HubMessage>();
+        let send: Arc<dyn Fn(HubMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx.send(msg);
+        });
+
+        let prefs = HubPrefs {
+            address: Some("http://127.0.0.1:49999".into()),
+            connected: true,
+            hub_name: Some("mini".into()),
+            last_seen_ms: None,
+            dismissed_transfer: None,
+        };
+        manager.start_from_prefs(&rt, &prefs, Arc::clone(&send));
+
+        let mut saw_connecting = false;
+        let mut saw_up_to_date = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !saw_up_to_date {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let msg = rx
+                .recv_timeout(remaining)
+                .expect("expected sync status to settle promptly out of Connecting");
+            manager.after_event(&rt, &msg.event, Arc::clone(&send));
+            if let HubEvent::SyncStatusUpdated { status } = msg.event {
+                if status.state == SyncState::Connecting {
+                    saw_connecting = true;
+                } else if status.state == SyncState::UpToDate {
+                    saw_up_to_date = true;
+                }
+            }
+        }
+        assert!(saw_connecting, "expected initial Connecting status from PUT /api/sync/hub");
+        assert!(saw_up_to_date, "expected prompt follow-up poll to settle to UpToDate");
     }
 }
