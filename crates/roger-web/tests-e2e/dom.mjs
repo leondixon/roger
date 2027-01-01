@@ -50,7 +50,7 @@ const messages = Array.from({ length: 24 }, (_, i) => ({
   task_id: "t1",
   role: i % 2 ? "assistant" : "user",
   content: i % 2
-    ? `Reply ${i}.\n\n- a bullet with \`code\`\n- another **bold** one\n\n\`\`\`rust\nfn main() {}\n\`\`\``
+    ? `Reply ${i}.\n\n- a bullet with \`code\`\n- another **bold** one\n\n<img src=x onerror="window.__xss=1">\n\n\`\`\`rust\nfn main() {}\n\`\`\``
     : `Question ${i}: could you check this?`,
   tool_calls: i % 2 ? [{ id: `c${i}` }] : [],
   created_at: "2027-01-01T00:00:00Z",
@@ -258,13 +258,16 @@ try {
 
   await page.click(".back");
   await until(() => page.locator(".thread-row").count().then((n) => n === 2), "Back returns to the thread list");
+  check(await page.locator("#open-canvas").count() === 0, "the PWA has no canvas toggle");
 
-  await page.click("#open-canvas");
-  await until(() => page.locator("#roger-canvas").count().then((n) => n === 1), "Canvas opens the canvas view for diffs, orbit and terminals");
-  check(page.url().includes("?canvas"), "the canvas view has its own URL");
-  await until(() => page.locator("#open-chat").isVisible(), "the canvas view links back to the chat");
-  await page.click("#open-chat");
-  await until(() => page.locator(".thread-row").count().then((n) => n === 2), "the chat link returns to the DOM app");
+  const xss = await page.evaluate(() => Boolean(window.__xss));
+  check(!xss, "markdown never injects executable HTML");
+
+  const manifest = await (await fetch(`${base}manifest.webmanifest`)).json();
+  check(manifest.start_url === "/m/" && manifest.scope === "/m/" && manifest.display === "standalone", "manifest is installable");
+  const sw = await (await fetch(`${base}sw.js`)).text();
+  check(!sw.includes("__BUILD_ID__") && !sw.includes("__SHELL_FILES__"), "service worker has generated build id and shell list");
+  check(sw.includes("app.js") && !sw.includes(".wasm"), "service worker caches app.js and never caches wasm");
 
   const real = errors.filter((e) => !/WebSocket|Failed to load resource/.test(e));
   check(real.length === 0, `no console errors (${real.join(" | ")})`);
