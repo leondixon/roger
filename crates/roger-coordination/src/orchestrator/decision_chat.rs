@@ -663,6 +663,7 @@ pub async fn api_stream_decision_chat(
             }
         }
 
+        let effective_err = if client_cancelled { None } else { stream_err };
         let mut cleaned = strip_thread_proposals(&raw_accumulated);
         if client_cancelled {
             cleaned = super::side_chat_common::cut_off(&cleaned);
@@ -699,7 +700,13 @@ pub async fn api_stream_decision_chat(
                         }
                         saved.thread_proposals = persisted;
                     }
-                    if let Ok(data) = serde_json::to_string(&saved) {
+                    if let Some(err) = effective_err {
+                        let _ = state_clone
+                            .acp_manager
+                            .evict_chat_sessions(&session_id_for_evict)
+                            .await;
+                        emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
+                    } else if let Ok(data) = serde_json::to_string(&saved) {
                         emit_sse(&sse_tx, "done", data).await;
                     }
                 }
@@ -712,7 +719,7 @@ pub async fn api_stream_decision_chat(
                 .acp_manager
                 .evict_chat_sessions(&session_id_for_evict)
                 .await;
-            let err = stream_err
+            let err = effective_err
                 .unwrap_or_else(|| "The agent returned no answer. Try again.".to_string());
             emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
         }

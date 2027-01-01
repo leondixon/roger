@@ -1047,6 +1047,7 @@ pub(super) async fn api_stream_side_chat(
             }
         }
 
+        let effective_err = if client_cancelled { None } else { stream_err };
         let mut cleaned_content = strip_thread_proposals(&strip_artifact_edits(&raw_accumulated));
         if client_cancelled {
             cleaned_content = super::side_chat_common::cut_off(&cleaned_content);
@@ -1122,16 +1123,24 @@ pub(super) async fn api_stream_side_chat(
                             },
                         );
                     }
-                    emit_sse(
-                        &sse_tx,
-                        "done",
-                        json!({
-                            "message": saved_msg,
-                            "side_chat": updated_chat,
-                        })
-                        .to_string(),
-                    )
-                    .await;
+                    if let Some(err) = effective_err {
+                        let _ = state_clone
+                            .acp_manager
+                            .evict_chat_sessions(&session_id_for_evict)
+                            .await;
+                        emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
+                    } else {
+                        emit_sse(
+                            &sse_tx,
+                            "done",
+                            json!({
+                                "message": saved_msg,
+                                "side_chat": updated_chat,
+                            })
+                            .to_string(),
+                        )
+                        .await;
+                    }
                 }
                 Err(e) => {
                     emit_sse(&sse_tx, "error", json!({ "error": e }).to_string()).await;
@@ -1142,7 +1151,7 @@ pub(super) async fn api_stream_side_chat(
                 .acp_manager
                 .evict_chat_sessions(&session_id_for_evict)
                 .await;
-            let err = stream_err
+            let err = effective_err
                 .unwrap_or_else(|| "The agent returned no answer. Try again.".to_string());
             emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
         }
