@@ -765,8 +765,16 @@ impl WorkerServerState {
         for run_id in &catch_up.accepted {
             self.outbox.remove(run_id);
         }
-        for task_id in &catch_up.cancel {
-            self.cancel_active_turn(task_id).await;
+        for id in &catch_up.cancel {
+            // why: older hubs send run ids here, though the field was read as task ids.
+            let task_id = self
+                .running_turns()
+                .iter()
+                .find(|(task_id, turn)| turn.run_id == *id || *task_id == id)
+                .map(|(task_id, _)| task_id.clone());
+            if let Some(task_id) = task_id {
+                self.cancel_active_turn(&task_id).await;
+            }
         }
         let state = self.clone();
         tokio::spawn(async move {
@@ -911,6 +919,17 @@ impl WorkerServerState {
             ));
         }
         Ok(())
+    }
+
+    /// why: a cancel can arrive after the thread has moved on to a newer turn.
+    async fn cancel_run(&self, task_id: &str, run_id: &str) {
+        let current = self
+            .running_turns()
+            .get(task_id)
+            .is_some_and(|turn| turn.run_id == run_id);
+        if current {
+            self.cancel_active_turn(task_id).await;
+        }
     }
 
     async fn cancel_active_turn(&self, task_id: &str) {
@@ -2415,8 +2434,8 @@ async fn handle_hub_frame(
         HubToWorkerFrame::TaskStartTurn { dispatch, .. } => {
             tokio::spawn(run_remote_turn(state, tx, dispatch));
         }
-        HubToWorkerFrame::TaskCancel { task_id, .. } => {
-            state.cancel_active_turn(&task_id).await;
+        HubToWorkerFrame::TaskCancel { task_id, run_id, .. } => {
+            state.cancel_run(&task_id, &run_id).await;
         }
         HubToWorkerFrame::TaskPermissionRespond {
             request_id,

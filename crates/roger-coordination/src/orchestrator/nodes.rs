@@ -1975,8 +1975,10 @@ impl WorkerNodeManager {
                 }
                 _ => false,
             };
+            // why: workers before protocol 3 read `CatchUp.cancel` as task ids, so it stays empty.
             if !resumed {
-                catch_up.cancel.push(turn.run_id);
+                self.cancel_remote_turn(node_id, &turn.task_id, &turn.run_id, "no longer awaited")
+                    .await;
             }
         }
 
@@ -13033,8 +13035,16 @@ mod returning_worker_tests {
             ..running(&dispatch)
         })
         .await;
+        let cancelled = conn
+            .next_matching(|frame| match frame {
+                HubToWorkerFrame::TaskCancel { task_id, run_id, .. } => Some((task_id, run_id)),
+                HubToWorkerFrame::CatchUp(_) => panic!("the cancel must come before the catch-up"),
+                _ => None,
+            })
+            .await;
+        assert_eq!(cancelled, (id.clone(), dispatch.run_id.clone()));
         let catch_up = conn.catch_up().await;
-        assert_eq!(catch_up.cancel, vec![dispatch.run_id.clone()]);
+        assert!(catch_up.cancel.is_empty());
         assert_eq!(catch_up.remove_worktrees, vec![id.clone()]);
         assert_eq!(hub.task(&id).status, OrchTaskStatus::Cancelled);
     }

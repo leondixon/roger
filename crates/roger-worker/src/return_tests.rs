@@ -327,6 +327,40 @@ async fn catch_up_stops_turns_and_removes_task_worktrees_after_a_restart() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[tokio::test]
+async fn a_cancel_stops_only_the_run_it_names() {
+    let root = temp_root("worker-cancel");
+    let worker = Worker::start(&root.join("data")).await;
+    let (mut socket, _) = worker.connect().await;
+    let asks = |f: &WorkerToHubFrame| matches!(f, WorkerToHubFrame::TaskPermissionRequested { .. });
+    let ends = |f: &WorkerToHubFrame| matches!(f, WorkerToHubFrame::TaskTurnFinished { .. });
+    let cancel = |run_id: &str| HubToWorkerFrame::TaskCancel {
+        task_id: "task".to_string(),
+        run_id: run_id.to_string(),
+        reason: "cancelled".to_string(),
+    };
+    send(&mut socket, start(dispatch("task", "run_new", "ask permission"))).await;
+    frame_where(&mut socket, asks).await;
+
+    send(&mut socket, cancel("run_old")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(worker.state.has_active_task("task").await);
+    send(&mut socket, cancel("run_new")).await;
+    frame_where(&mut socket, ends).await;
+
+    send(&mut socket, start(dispatch("task", "run_last", "ask permission"))).await;
+    frame_where(&mut socket, asks).await;
+    let by_run_id = CatchUp {
+        cancel: vec!["run_last".to_string()],
+        ..Default::default()
+    };
+    send(&mut socket, HubToWorkerFrame::CatchUp(by_run_id)).await;
+    frame_where(&mut socket, ends).await;
+
+    worker.handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 async fn finish_turn(socket: &mut Socket, task_id: &str, branch: &str, base_sha: &str) {
     let mut turn = dispatch(task_id, &format!("run_{task_id}"), "hello");
     turn.project_id = "proj1".to_string();
