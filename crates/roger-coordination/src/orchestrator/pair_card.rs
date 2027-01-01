@@ -813,6 +813,7 @@ fn to_protocol_telemetry(telemetry: WorkerTelemetry) -> ProtoWorkerTelemetry {
         max_slots: telemetry.max_slots,
         active_task_ids: telemetry.active_task_ids,
         open_terminals: telemetry.open_terminals,
+        running_execs: telemetry.running_execs,
         load: telemetry.load,
     }
 }

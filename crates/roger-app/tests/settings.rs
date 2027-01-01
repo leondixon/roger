@@ -280,6 +280,14 @@ fn a_removal_asks_first_and_names_the_item_it_removes() {
     ];
     for (section, button, bar, removal) in cases {
         open_at(app.state_mut(), section);
+        if section == SettingsSection::Workers {
+            app.state_mut()
+                .features
+                .settings
+                .draft
+                .expanded_workers
+                .insert("studio".into());
+        }
         let asked = clicked(&mut app, button);
         assert_ne!(asked, UiAction::from(removal.clone()));
         let frame = app.render_frame().unwrap();
@@ -479,6 +487,12 @@ fn a_worker_on_an_older_build_offers_the_update() {
 
     state.workers[0].status = WorkerNodeStatus::Online;
     state.workers[0].update_available = true;
+    state
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("studio".into());
     let mut app = harness(state);
     run(
         &mut app,
@@ -635,6 +649,12 @@ fn worker_and_hub_mismatches_surface_banner_badge_and_workers_guidance_in_dark_a
     );
     assert!(app.state().settings_open);
     assert_eq!(app.state().settings_section, SettingsSection::Workers);
+    app.state_mut()
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("studio".into());
     run(
         &mut app,
         json!([
@@ -809,6 +829,12 @@ fn protected_manual_build_mismatches_show_profile_paused_banner_and_match_hub_bu
         },
     ];
     open_at(&mut state, SettingsSection::Workers);
+    state
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .extend(["studio".into(), "mini".into()]);
 
     let mut app = harness(state);
     app.set_viewport(Size::new(1280.0, 1400.0));
@@ -860,6 +886,12 @@ fn updating_a_busy_worker_asks_to_wait_or_force() {
         ..Default::default()
     }];
     open_at(&mut state, SettingsSection::Workers);
+    state
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("omarchy".into());
 
     let mut app = harness(state);
     app.set_viewport(Size::new(1280.0, 1400.0));
@@ -882,6 +914,75 @@ fn updating_a_busy_worker_asks_to_wait_or_force() {
         );
         run(&mut app, json!([{ "op": "wait", "seconds": 0.3 }]));
     }
+}
+
+#[test]
+fn updating_a_worker_with_running_check_or_waiting_for_idle_asks_to_wait_or_force() {
+    let mut running_check = seeded();
+    running_check.workers = vec![WorkerNodeView {
+        id: "mini".into(),
+        name: "Mac Mini".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Online,
+        mismatch: Some(WorkerMismatchKind::BuildMismatch),
+        update_available: true,
+        telemetry: WorkerTelemetry {
+            running_execs: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    open_at(&mut running_check, SettingsSection::Workers);
+    running_check
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("mini".into());
+    let mut app = harness(running_check);
+    app.set_viewport(Size::new(1280.0, 1400.0));
+    clicked(&mut app, "worker-upgrade-mini");
+    run(
+        &mut app,
+        json!([
+            { "op": "wait", "seconds": 0.3 },
+            { "op": "assert_node", "test_id": "worker-busy-update-card", "label_contains": "Worker is busy" }
+        ]),
+    );
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("1 check is running"), "{tree}");
+
+    let mut waiting = seeded();
+    waiting.workers = vec![WorkerNodeView {
+        id: "mini".into(),
+        name: "Mac Mini".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Online,
+        mismatch: Some(WorkerMismatchKind::BuildMismatch),
+        update_available: true,
+        update_status: WorkerUpdateStatus {
+            state: WorkerUpdateState::WaitingForIdle,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    open_at(&mut waiting, SettingsSection::Workers);
+    waiting
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("mini".into());
+    let mut app = harness(waiting);
+    app.set_viewport(Size::new(1280.0, 1400.0));
+    clicked(&mut app, "worker-upgrade-mini");
+    run(
+        &mut app,
+        json!([
+            { "op": "wait", "seconds": 0.3 },
+            { "op": "assert_node", "test_id": "worker-busy-update-card", "label_contains": "Worker is busy" }
+        ]),
+    );
 }
 
 #[test]
@@ -924,6 +1025,12 @@ fn offline_worker_hides_build_mismatch_toast_banner_and_badges() {
     open_at(&mut state, SettingsSection::Workers);
 
     let mut app = harness(state);
+    app.state_mut()
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("omarchy".into());
     app.set_viewport(Size::new(1280.0, 900.0));
     run(
         &mut app,
@@ -992,6 +1099,12 @@ fn offline_catching_up_returned_and_failed_workers_read_differently() {
         ),
     ];
     open_at(&mut state, SettingsSection::Workers);
+    state
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .extend(["shed-box".into(), "studio".into(), "laptop".into(), "attic".into()]);
 
     let mut app = harness(state);
     app.set_viewport(Size::new(1280.0, 1500.0));
@@ -1195,6 +1308,12 @@ fn worker_card_controls_stay_inside_the_card_at_the_narrowest_window() {
         ..Default::default()
     };
     open_at(&mut state, SettingsSection::Workers);
+    state
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("studio".into());
     let mut app = harness(state);
     app.set_viewport(Size::new(780.0, 800.0));
 
@@ -1965,4 +2084,134 @@ fn hub_away_auto_prompts_before_starting_on_this_mac_while_explicit_local_works_
         direct_local.is_some() || !app.state().features.composer.queue.is_empty(),
         "explicit local must submit or queue immediately"
     );
+}
+
+#[test]
+fn workers_collapsed_and_expanded_cards_with_hub_toggle() {
+    use roger_state::{HubEvent, HubProbeOutcome};
+
+    let mut state = seeded();
+    state.this_machine.hub = false;
+    state.this_machine.role = MachineRole::Member;
+    state.apply_hub_event(HubEvent::ConnectFinished {
+        address: "http://100.64.1.2:47821".into(),
+        outcome: HubProbeOutcome::Connected(HubInfo {
+            hub: true,
+            name: "Studio Hub".into(),
+            machine_id: "hub-1".into(),
+            version: "0.1.0".into(),
+            commit: Some("abcdef1".into()),
+            no_project_work: false,
+            ..Default::default()
+        }),
+        saved_token: true,
+        at_ms: 1_798_365_900_000,
+    });
+    state.workers = vec![
+        WorkerNodeView {
+            id: "mini".into(),
+            name: "Mac Mini".into(),
+            tailscale_url: "http://100.64.1.10:47822".into(),
+            enabled: true,
+            status: WorkerNodeStatus::Online,
+            config_in_sync: true,
+            no_project_work: false,
+            max_slots_override: Some(4),
+            capabilities: WorkerCapabilities {
+                hostname: Some("mac-mini.local".into()),
+                cpu_model: Some("Apple M4 Pro".into()),
+                supports_terminal: true,
+                ..Default::default()
+            },
+            telemetry: WorkerTelemetry {
+                active_slots: 1,
+                cpu_pct: 22.0,
+                ram_pct: 48.0,
+                ram_used_gb: 23.0,
+                ram_total_gb: 48.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        WorkerNodeView {
+            id: "pi".into(),
+            name: "Raspberry Pi".into(),
+            tailscale_url: "http://100.64.1.11:47822".into(),
+            enabled: true,
+            status: WorkerNodeStatus::Online,
+            config_in_sync: true,
+            no_project_work: true,
+            capabilities: WorkerCapabilities {
+                hostname: Some("pi5.local".into()),
+                cpu_model: Some("ARM Cortex-A76".into()),
+                supports_terminal: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ];
+    open_at(&mut state, SettingsSection::Workers);
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 1400.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-no-project-work" },
+            { "op": "assert_node", "test_id": "local-no-project-work" },
+            { "op": "assert_node", "test_id": "worker-slots-summary-mini", "label_contains": "1/4" },
+            { "op": "assert_node", "test_id": "worker-slots-summary-pi", "label_contains": "0 · Auto" },
+            { "op": "assert_node", "test_id": "worker-no-project-work-mini" },
+            { "op": "assert_node", "test_id": "worker-no-project-work-pi" },
+            { "op": "assert_absent", "test_id": "worker-autosync-mini" },
+            { "op": "assert_absent", "test_id": "worker-autosync-pi" }
+        ]),
+    );
+    let hub_action = clicked(&mut app, "hub-no-project-work");
+    assert_eq!(
+        hub_action,
+        UiAction::Run(Box::new(ApiCommand::from(HubCommand::SetProjectWork {
+            no_project_work: true
+        })))
+    );
+    app.state_mut().apply_response(
+        &ApiCommand::from(HubCommand::SetProjectWork {
+            no_project_work: true,
+        }),
+        ApiResponse::Hub(HubReply::SetProjectWork(Box::new(HubInfo {
+            hub: true,
+            name: "Studio Hub".into(),
+            machine_id: "hub-1".into(),
+            version: "0.1.0".into(),
+            commit: Some("abcdef1".into()),
+            no_project_work: true,
+            ..Default::default()
+        }))),
+    );
+    shots(&mut app, "workers-hub-and-collapsed");
+
+    let top = app
+        .render_frame()
+        .unwrap()
+        .ui_tree
+        .find_by_test_id("workers-list")
+        .unwrap()
+        .bounds
+        .y;
+    run(
+        &mut app,
+        json!([{ "op": "scroll", "test_id": "settings-scroll-workers", "dy": top - 120.0 }]),
+    );
+    shots(&mut app, "workers-collapsed-list");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "worker-toggle-mini" },
+            { "op": "assert_node", "test_id": "worker-autosync-mini" },
+            { "op": "assert_node", "test_id": "worker-metric-running-mini" },
+            { "op": "assert_absent", "test_id": "worker-autosync-pi" }
+        ]),
+    );
+    shots(&mut app, "workers-expanded-list");
 }

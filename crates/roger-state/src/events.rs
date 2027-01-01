@@ -24,6 +24,7 @@ fn replace_if_set(target: &mut String, value: String) {
 
 impl AppState {
     pub fn apply_server_event(&mut self, event: ServerEvent) {
+        self.record_for_loads(&event);
         let fast_progress = matches!(
             &event,
             ServerEvent::OrchestratorEvent(OrchEvent::TaskProgress { .. })
@@ -142,7 +143,9 @@ impl AppState {
                             action: Box::new(UiAction::OpenThreadCard(task.id.clone())),
                         }),
                     );
-                } else if task.parent_task_id.is_none() {
+                } else if task.parent_task_id.is_none()
+                    && !self.features.shell.loads.is_replaying()
+                {
                     let verb = if is_thread_blocked(&task) {
                         "On hold"
                     } else {

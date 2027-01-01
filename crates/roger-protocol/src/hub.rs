@@ -327,3 +327,8 @@ pub struct HubUpdateAsk {
 pub struct HubUpdateSettings {
     pub follow_main: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubProjectWorkReq {
+    pub no_project_work: bool,
+}

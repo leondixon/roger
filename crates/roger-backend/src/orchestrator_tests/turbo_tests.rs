@@ -242,6 +242,7 @@ async fn a_workers_branch_comes_back_into_the_threads_folder_on_this_machine() {
                 project_id: Some(f.project_id.clone()),
                 agent_id: "mock".into(),
                 model: "mock-default".into(),
+                requested_node_id: Some("local".into()),
                 ..Default::default()
             },
         )

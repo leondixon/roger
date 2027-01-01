@@ -1996,6 +1996,7 @@ async fn test_non_sse_chat_send_202_409_ws_broadcast_and_mcp_roundtrip() {
             chat_id.clone(),
             crate::app::ActiveStreamEntry {
                 stream_id: "synthetic-stream".into(),
+                saved_by_quit: false,
                 cancel_tx: Some(tx),
                 snapshot: ActiveStreamSnapshot {
                     chat_id: chat_id.clone(),

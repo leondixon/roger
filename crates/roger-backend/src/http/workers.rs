@@ -1,5 +1,5 @@
 use crate::app::ServerState;
-use crate::coordination::orchestrator::nodes::worker_offline_reason;
+use crate::coordination::orchestrator::nodes::worker_update_conflict_reason;
 use crate::http::err_resp;
 use crate::worker::protocol::{
     PatchWorkerReq, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerSetProjectsRootReq,
@@ -267,7 +267,7 @@ async fn api_test_worker(State(state): State<ServerState>, Path(id): Path<String
 fn update_response(result: Result<WorkerNodeView, String>) -> Response {
     match result {
         Ok(view) => Json(view).into_response(),
-        Err(e) => match worker_offline_reason(&e) {
+        Err(e) => match worker_update_conflict_reason(&e) {
             Some(reason) => err_resp(StatusCode::CONFLICT, reason.to_string()),
             None if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
             None => err_resp(StatusCode::BAD_GATEWAY, e),
@@ -626,6 +626,138 @@ mod tests {
                 "Mac Mini is offline. Update it when it reconnects."
             );
         }
+    }
+
+    #[tokio::test]
+    async fn updating_a_busy_worker_is_a_conflict_not_a_hub_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let busy_worker = Router::new().route(
+            "/worker/update",
+            post(|| async {
+                (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "A thread is running on this worker." })),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, busy_worker).await });
+
+        let dir = std::env::temp_dir().join(format!("roger-worker-busy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = ServerState::new_with_data_dir(
+            Database::open(&dir).unwrap(),
+            crate::runtime::agent_registry::AgentRegistry::open(&dir).unwrap(),
+            dir.clone(),
+            0,
+        );
+        state.hub_identity.hub = true;
+        state.bind_ports();
+        let now = chrono::Utc::now().to_rfc3339();
+        let secret_key = "worker/node_busy/token".to_string();
+        state.mcp.secrets().set(&secret_key, "tok").unwrap();
+        state
+            .db
+            .insert_worker_node(&WorkerNodeRecord {
+                id: "node_busy".into(),
+                worker_id: None,
+                moved_to_hub: None,
+                name: "Mac Mini".into(),
+                tailscale_url: format!("http://{addr}"),
+                token_secret_key: secret_key,
+                enabled: true,
+                no_project_work: false,
+                auto_sync_configs: false,
+                routing_priority: 100,
+                max_slots_override: None,
+                status: WorkerNodeStatus::Online,
+                capabilities: crate::worker::protocol::WorkerCapabilities {
+                    os: Some(std::env::consts::OS.to_string()),
+                    arch: Some(std::env::consts::ARCH.to_string()),
+                    can_self_update: Some(true),
+                    ..Default::default()
+                },
+                telemetry: crate::worker::protocol::WorkerTelemetry {
+                    running_execs: 1,
+                    ..Default::default()
+                },
+                synced_config_hash: None,
+                synced_config_at: None,
+                last_seen_at: None,
+                last_error: None,
+                created_at: now.clone(),
+                updated_at: now,
+            })
+            .unwrap();
+
+        let resp = router()
+            .with_state(state.clone())
+            .oneshot(
+                Request::post("/api/workers/node_busy/update")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["error"],
+            "A check is running on Mac Mini. Update it when the check finishes."
+        );
+
+        state
+            .db
+            .update_worker_node_runtime(
+                "node_busy",
+                WorkerNodeStatus::Online,
+                None,
+                Some(&crate::worker::protocol::WorkerTelemetry::default()),
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+
+        let resp = router()
+            .with_state(state.clone())
+            .oneshot(
+                Request::post("/api/workers/node_busy/update")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            body["error"],
+            "Mac Mini is busy (HTTP 409): A thread is running on this worker."
+        );
+
+        let queued = router()
+            .with_state(state.clone().into())
+            .oneshot(
+                Request::post("/api/workers/node_busy/update-when-idle")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(queued.status(), StatusCode::OK);
+        let view: WorkerNodeView =
+            serde_json::from_slice(&to_bytes(queued.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            view.update_status.state,
+            crate::worker::protocol::WorkerUpdateState::WaitingForIdle
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

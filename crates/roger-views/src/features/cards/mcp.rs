@@ -1,4 +1,5 @@
-use super::shell::{body, footer, head_with_controls, heading, prose, row, CardButton};
+use super::card_header::{card_header, CardHeader};
+use super::shell::{body, footer, heading, prose, row, CardButton};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -50,9 +51,6 @@ pub fn build_mcp_setup_card(
     };
     let view = ctx.state.mcp_view(setup);
 
-    let details = vec![
-        label(card.name, 11.0, FontWeight::Medium, tokens.text_primary).ellipsis(),
-    ];
     let mut content = body(ctx, &format!("mcp-body-{}", setup.id));
     if let Some(asked) = setup.request_text.as_deref().filter(|t| !t.is_empty()) {
         content = content.child(card.note(format!("You asked: “{asked}”")));
@@ -76,14 +74,12 @@ pub fn build_mcp_setup_card(
         ));
     }
 
-    base.child(head_with_controls(
-        ctx,
-        "MCP setup",
-        tokens.accent_text,
-        details,
-        Some(card.trail(view)),
-        (index, total),
-    ))
+    base.child({
+        let mut header =
+            CardHeader::new(ctx, deck, "MCP setup", tokens.accent_text, (index, total));
+        header.controls.push(card.trail(view));
+        card_header(ctx, header)
+    })
     .child(divider(tokens))
     .child(content)
     .child(divider(tokens))

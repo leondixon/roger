@@ -102,6 +102,9 @@ impl AppState {
                 HubReply::UpdateStatus(status) | HubReply::Update(status) | HubReply::FollowMain(status) => {
                     self.features.settings.hub.update = Some(*status);
                 }
+                HubReply::SetProjectWork(info) => {
+                    self.apply_hub_project_work(*info);
+                }
                 HubReply::Devices(list) => self.devices = list.devices,
                 HubReply::PairMac(code) => {
                     self.features.settings.mac_pairing = Some(*code);

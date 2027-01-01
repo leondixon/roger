@@ -216,6 +216,7 @@ async fn wait_for_shutdown(shutdown_state: ServerState, exit_with_launcher: bool
     }
     hub::setup::stop_in_app_listener(&shutdown_state);
     hub::setup::unregister_server(&shutdown_state.hub_identity.machine_id);
+    http::chats::save_replies_before_quitting(&shutdown_state).await;
     shutdown_state.sync.close();
     shutdown_state
         .test_runner

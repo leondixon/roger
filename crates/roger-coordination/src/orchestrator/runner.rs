@@ -283,6 +283,9 @@ pub(crate) fn require_project_folder(proj: &Project) -> Result<(), String> {
 pub async fn ensure_task_worktree(state: &AppState, task: &OrchTask) -> Result<Option<OrchTask>, String> {
     // why: a Turbo lead merges on this machine; the machine picked for it is where its slices run.
     if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty())
+        || super::nodes::hub_keeps_off(state, task)
+        || (task.project_id.as_deref().is_some_and(|p| !p.trim().is_empty())
+            && state.db.get_settings().is_ok_and(|s| s.local_no_project_work))
         || task
             .requested_node_id
             .as_deref()
@@ -1241,6 +1244,13 @@ async fn start_turn(
     }
     if existing.node_id.is_none() && super::nodes::hub_keeps_off(&state, &existing) {
         return Err(super::nodes::HUB_WAITS_FOR_WORKER.to_string());
+    }
+    if existing.node_id.is_none()
+        && state.server.is_hub()
+        && state.db.get_settings().is_ok_and(|s| s.local_no_project_work)
+        && !super::machine_runs::is_fixed_to_machine(&state.db, &existing.id).unwrap_or(false)
+    {
+        return Err(super::nodes::HUB_NO_PROJECT_WORK.to_string());
     }
     if !after_restart {
         refuse_follow_up_on_excluded_machine(&state, &existing)?;

@@ -1,5 +1,6 @@
 use super::plan_replies::{markdown, runnable_markdown};
 use super::plan_side_chats::settled_edits_pill;
+use super::plan_steps::inline_decision_panel;
 use crate::main_view::RenderCtx;
 use roger_core::{
     BlockBreak, Border, CardsAction, Color, CursorKind, DocumentsAction, Edges, FontKind,
@@ -11,9 +12,12 @@ use roger_kit::{
     button, chip_toggle, divider, label, mono_line, paragraph, spacer, split_wrapping_row, wrapping_row, ButtonVariant,
 };
 use roger_layout::{Align, Element, LayoutStyle};
-use roger_protocol::{OrchPlanChangeSummary, PlanChangeKind};
+use roger_protocol::{
+    OrchDecision, OrchDecisionQuestion, OrchPlanChangeSummary, PlanChangeKind,
+};
 use roger_state::features::cards::plan_document::PlanDocumentView;
-use roger_state::logic::plan::plan_card::plan_questions;
+use roger_state::PlanStage;
+use roger_state::logic::plan::plan_card::{plan_questions, settled_answer_label};
 use roger_state::logic::plan::plan_diff::{
     diff_markdown_table, word_similarity, DiffTableRowKind, PlanDiffBlock, PlanDiffSection,
     PlanSectionStatus, TableDiff, WordChange,
@@ -250,7 +254,11 @@ fn detail_row(
     line
 }
 
-fn open_decisions(ctx: &RenderCtx<'_>, decision_id: &str) -> Option<Element> {
+pub(super) fn open_decisions(
+    ctx: &RenderCtx<'_>,
+    decision_id: &str,
+    task_id: &str,
+) -> Option<Element> {
     let tokens = ctx.tokens;
     let decision = ctx.state.decision_by_id(decision_id)?;
     let questions = plan_questions(decision);
@@ -272,54 +280,162 @@ fn open_decisions(ctx: &RenderCtx<'_>, decision_id: &str) -> Option<Element> {
                 .with_letter_spacing_em(-0.012)
                 .with_role(Role::Heading),
         );
+    let open = match ctx.state.plan_stage(decision) {
+        PlanStage::Question { index, .. } => Some(index),
+        PlanStage::Document | PlanStage::Approve => None,
+    };
     for (index, question) in questions.into_iter().enumerate() {
-        let test_id = format!("plan-open-decision-{index}");
-        let lit = ctx.is_hovered(&test_id) || ctx.is_focused(&test_id);
-        let prompt = strip_for_plain_text(&question.prompt);
-        list = list.child(
-            Element::row(Role::Button)
-                .with_test_id(&test_id)
-                .with_label(format!("Decision {}: {prompt}", index + 1))
-                .with_tooltip(prompt.clone())
-                .with_action(UiAction::SetPlanStep(index + 1))
-                .with_focusable(true)
-                .with_focused(ctx.is_focused(&test_id))
-                .with_cursor(CursorKind::Pointer)
-                .with_radius(8.0)
-                .with_border(Border::new(
-                    1.0,
-                    if lit {
-                        tokens.border_medium
-                    } else {
-                        tokens.border_subtle
-                    },
-                ))
-                .with_background(if lit {
-                    tokens.bg_surface_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .padding(Edges::xy(10.0, 7.0))
-                        .gap(9.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .child(
-                    mono_line(format!("D{}", index + 1), 11.0, tokens.warning)
-                        .with_style(LayoutStyle::default().shrink(0.0)),
-                )
-                .child(
-                    label(prompt, 13.0, FontWeight::Regular, tokens.text_primary)
-                        .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0))
-                        .ellipsis(),
-                )
-                .child(Element::icon(IconKind::ArrowRight, tokens.text_muted, 12.0)),
-        );
+        list = list.child(decision_row(
+            ctx,
+            decision,
+            task_id,
+            index,
+            question,
+            open == Some(index),
+        ));
     }
     Some(list)
+}
+
+fn decision_row(
+    ctx: &RenderCtx<'_>,
+    decision: &OrchDecision,
+    task_id: &str,
+    index: usize,
+    question: &OrchDecisionQuestion,
+    expanded: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let test_id = format!("plan-open-decision-{index}");
+    let lit = ctx.is_hovered(&test_id) || ctx.is_focused(&test_id);
+    let prompt = strip_for_plain_text(&question.prompt);
+    let answers = ctx.state.answers(&decision.id);
+    let answer = answers.get(&question.id);
+    let files = ctx.state.question_attachments(&decision.id, &question.id);
+    let chosen = ctx
+        .state
+        .plan_question_answered(&decision.id, question)
+        .then(|| settled_answer_label(question, answer, &files));
+    let updated = ctx
+        .state
+        .features
+        .cards
+        .plan_view
+        .as_ref()
+        .is_some_and(|view| !view.chat_ids_for_question(&question.id).is_empty());
+
+    let mut title = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(9.0).align(Align::Center))
+        .child(
+            mono_line(
+                format!("D{}", index + 1),
+                11.0,
+                if chosen.is_some() {
+                    tokens.success
+                } else {
+                    tokens.warning
+                },
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        )
+        .child(
+            label(
+                if expanded {
+                    format!("Decision {}", index + 1)
+                } else {
+                    prompt.clone()
+                },
+                13.0,
+                FontWeight::Regular,
+                if chosen.is_some() || expanded {
+                    tokens.text_secondary
+                } else {
+                    tokens.text_primary
+                },
+            )
+            .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0))
+            .ellipsis(),
+        );
+    if updated {
+        title = title.child(mark_dot(tokens.success));
+    }
+    title = title.child(Element::icon(
+        if expanded {
+            IconKind::ChevronUp
+        } else {
+            IconKind::ChevronDown
+        },
+        tokens.text_muted,
+        12.0,
+    ));
+
+    let accessible = match chosen {
+        _ if expanded => format!("Decision {}", index + 1),
+        Some(chosen) => format!("Decision {}: {prompt} Answer: {chosen}", index + 1),
+        None => format!("Decision {}: {prompt}", index + 1),
+    };
+    let mut head = Element::column(Role::Button)
+        .with_test_id(&test_id)
+        .with_label(accessible)
+        .with_selected(expanded)
+        .with_tooltip(if expanded {
+            "Collapse".to_string()
+        } else {
+            prompt
+        })
+        .with_action(UiAction::SetPlanStep(if expanded { 0 } else { index + 1 }))
+        .with_focusable(true)
+        .with_focused(ctx.is_focused(&test_id))
+        .with_cursor(CursorKind::Pointer)
+        .with_radius(8.0)
+        .with_background(if lit {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(10.0, 7.0))
+                .gap(4.0)
+                .shrink(0.0),
+        )
+        .child(title);
+    if let Some(chosen) = chosen.filter(|_| !expanded) {
+        let mut lines = Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .padding(Edges::new(0.0, 0.0, 0.0, 23.0))
+                    .gap(2.0),
+            )
+            .child(paragraph(chosen, 13.0, tokens.text_strong, 1.35));
+        if let Some(note) = answer
+            .filter(|answer| !answer.is_custom())
+            .map(|answer| answer.note.trim())
+            .filter(|note| !note.is_empty())
+        {
+            lines = lines.child(paragraph(format!("Note: {note}"), 11.0, tokens.warning, 1.4));
+        }
+        head = head.child(lines);
+    }
+
+    let mut row = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .with_radius(8.0)
+        .with_border(Border::new(
+            1.0,
+            if lit || expanded {
+                tokens.border_medium
+            } else {
+                tokens.border_subtle
+            },
+        ))
+        .child(head);
+    if expanded {
+        row = row.children(inline_decision_panel(ctx, decision, task_id, question));
+    }
+    row
 }
 
 fn details_head(ctx: &RenderCtx<'_>, decision_id: &str, all: bool) -> Element {
@@ -1687,7 +1803,11 @@ pub(crate) fn plan_sections(
     }
     if let Some(previous) = previous {
         body = body.child(revision_bar(ctx, decision_id, view, previous));
-        if reading.summary_open && view.changed() > 0 {
+        let deciding = ctx
+            .state
+            .decision_by_id(decision_id)
+            .is_some_and(|d| matches!(ctx.state.plan_stage(d), PlanStage::Question { .. }));
+        if reading.summary_open && !deciding && view.changed() > 0 {
             return Some(body.child(summary(ctx, view, previous)));
         }
         if view.changed() == 0 && ctx.state.plan_shows_changes_only(decision_id, view) {
@@ -1706,9 +1826,21 @@ pub(crate) fn plan_sections(
             .map(|section| pinned_section(ctx, &sheet, section))
             .collect()
     };
-    let blocks = pinned(&view.outline.contracts)
+    let overview = if reading.overview_open {
+        let shown: Vec<PlanDisplaySection> = ctx
+            .state
+            .plan_overview_sections(decision_id, view)
+            .into_iter()
+            .cloned()
+            .collect();
+        pinned(&shown)
+    } else {
+        Vec::new()
+    };
+    let blocks = overview
         .into_iter()
-        .chain(open_decisions(ctx, decision_id))
+        .chain(pinned(&view.outline.contracts))
+        .chain(open_decisions(ctx, decision_id, task_id))
         .chain(pinned(&view.outline.risks));
     for (index, block) in blocks.enumerate() {
         if index > 0 {

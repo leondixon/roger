@@ -1,6 +1,8 @@
+use roger_state::logic::plan::card_deck::should_show_card_header_title;
 use super::head::{
-    artifacts_footer, request_action_button, request_head, request_mono_pill, RequestButtonTone,
+    artifacts_footer, request_action_button, request_header, request_mono_pill, RequestButtonTone,
 };
+use super::thread::follow_up_dock;
 use crate::features::status_chips::relations_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -485,7 +487,8 @@ pub fn build_permission_card(
                 .clip(),
         )
         .child(badges)
-        .child(
+        .children(
+            should_show_card_header_title(Some(&card.title), Some(&request.title)).then(|| {
             Element::text(
                 request.title.clone(),
                 TextStyle {
@@ -500,7 +503,8 @@ pub fn build_permission_card(
             )
             .with_test_id("perm-title")
             .with_role(Role::Heading)
-            .with_label(format!("Permission request: {}", request.title)),
+            .with_label(format!("Permission request: {}", request.title))
+            }),
         );
     if let Some(preview) = preview(ctx, request) {
         body = body.child(preview);
@@ -520,17 +524,21 @@ pub fn build_permission_card(
     }
 
     let mut card_el = base
-        .child(request_head(
+        .child(request_header(
             ctx,
-            "Permission",
-            task,
+            card,
+            ("Permission", tokens.danger),
             Some(request.chat_id.as_str()),
-            &request.title,
             (active_idx, total),
         ))
         .children(task.and_then(|task| relations_strip(ctx, task, false)))
         .child(divider(tokens))
         .child(body);
+    if let Some(task) = task {
+        card_el = card_el
+            .child(divider(tokens))
+            .child(follow_up_dock(ctx, task));
+    }
     if let Some(footer) = task.and_then(|task| artifacts_footer(ctx, task)) {
         card_el = card_el.child(divider(tokens)).child(footer);
     }

@@ -487,6 +487,28 @@ fn main() {
                     continue;
                 }
 
+                if lower.contains("trigger_partial_failure") {
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": "Partial output before the failure" }
+                        }),
+                    );
+                    if let Some(req_id) = id {
+                        send_json(
+                            &mut out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "error": { "code": -32603, "message": "Simulated failure partway" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+
                 if lower.contains("trigger_transient_error") {
                     if let Some(req_id) = id {
                         send_json(

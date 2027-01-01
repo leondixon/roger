@@ -52,7 +52,7 @@ use roger_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const USAGE_POLL_MS: i64 = 5 * 60_000;
 const AGENT_UPDATES_POLL_MS: i64 = 30 * 60_000;
@@ -118,6 +118,7 @@ pub struct SettingsDraft {
     pub naming_preset: bool,
     pub selected_preset: Option<String>,
     pub pair_without_sync: bool,
+    pub expanded_workers: BTreeSet<String>,
     pub pair_error: Option<FormError>,
     pub github_token_error: Option<String>,
     pub revealed: Vec<String>,
@@ -244,6 +245,12 @@ impl AppState {
             }
             SettingsAction::SetPairAutoSync(sync) => {
                 self.features.settings.draft.pair_without_sync = !sync;
+            }
+            SettingsAction::ToggleWorkerExpanded(id) => {
+                let expanded = &mut self.features.settings.draft.expanded_workers;
+                if !expanded.remove(&id) {
+                    expanded.insert(id);
+                }
             }
             SettingsAction::PairWorker if self.hub_transfer_locked() => {}
             SettingsAction::PairWorker => return self.pair_worker(),

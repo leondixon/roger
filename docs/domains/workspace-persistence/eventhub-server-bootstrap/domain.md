@@ -28,5 +28,5 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 
 | Event | Transport | Producer -> Consumer | Payload Summary |
 |---|---|---|---|
-| `EventHub` fan-out | `tokio::sync::broadcast::channel(512)` (`events.rs`) | All backend producers -> `http/ws.rs`, `orchestrator/bus.rs`, `plan_explainer.rs` | Broadcasts all 27 `ServerEvent` variants (`{ "type", "payload" }` JSON on `/api/ws`; lagged receivers skip) |
+| `EventHub` fan-out | `tokio::sync::broadcast::channel(512)` (`events.rs`) | All backend producers -> `http/ws.rs`, `orchestrator/bus.rs`, `plan_explainer.rs` | Broadcasts all 27 `ServerEvent` variants (`{ "type", "payload" }` JSON on `/api/ws`; a lagged WebSocket is closed, and the approval bridge in `bus.rs` recovers from the pending requests) |
 | Compute Monitor Loop | `tokio::spawn` in `server.rs` (3s tick / `ComputeMonitor::changed_notify`) | `server.rs` -> `EventHub`, `ticket_manager`, `linear_blockers` (45s sweep) | Samples `ComputeSnapshot`, auto-pauses/releases queued tasks, runs autopilot tick, sweeps Linear waits |

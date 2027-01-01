@@ -118,7 +118,7 @@ Defined in `crates/roger-coordination/src/orchestrator/types.rs` and `crates/rog
 - **Hub <-> Member Sync (`sync/wire.rs`, `roger-sync`)**:
   - SQLite triggers on 18 `CATALOG` tables write `sync_rows` -> exchanged via `POST /api/sync/pull` (`PullAsk`/`PullReply` with 25s long-poll + `Asks` + `RepoUpdatedSignal`), `POST /api/sync/push` (`PushAsk`/`PushReply` + `Refusal`), `POST /api/sync/run` (`RunAsk`/`Outcome`), `POST /api/sync/repo-updated`.
 - **Desktop Client & Native Shell (`roger-state`, `roger-core`, `roger-shell`, `roger-app`)**:
-  - `LinkEvent` (`Status`, `Server`, `Resynced`, `ResyncFailed`) -> `AppState::apply_server_event` / `apply_orch_event`.
+  - `LinkEvent` (`Status`, `Server`, `SyncStarted`, `Resynced`, `ResyncFailed`) -> `AppState::apply_server_event` / `apply_orch_event`.
   - `InputEvent` -> `UiAction` (`Feature`, `Run(ApiCommand)`, `Stream(StreamCommand)`, `Native(NativeAction)`, `Ui(UiCommand)`) -> `BackendEffect` / `HubEffect` -> `Answer` (`Finished`, `Streamed`, `StreamEnded`, `Uploaded`).
   - `NativeAppEvent` (`Menu`, `ContextMenu`, `ToggleQuickEntry`, `NotificationClicked`, `Session(NativeEvent::Web(WebEvent))`, `AppUpdate`) & dev `BackendEvent` (`DevStatus`, `DevReload`, `ViewsBuilt`, `ApplyReady`, `RestartApp`).
   - Mockup iframe `postMessage` (`orchestrator/artifacts.rs`): `roger:{ready,variant-changed,pin-click,pin-select,text-selection}` (iframe -> host) and `roger:{set-mode,set-variant,sync-pins,focus-pin,focus-selector,apply-live-html}` (host -> iframe).

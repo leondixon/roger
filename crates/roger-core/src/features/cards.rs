@@ -155,6 +155,7 @@ pub enum CardsAction {
         section_id: String,
     },
     TogglePlanSections(String),
+    TogglePlanOverview(String),
     SubmitNote,
     DismissReply(String),
     SendReply(String),

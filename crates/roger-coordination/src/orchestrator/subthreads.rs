@@ -428,10 +428,14 @@ async fn start_subthread(
                 && !n.eq_ignore_ascii_case("local")
                 && !n.eq_ignore_ascii_case("auto")
         });
+    let local_blocked = state.db.get_settings().is_ok_and(|s| s.local_no_project_work)
+        && (state.server.is_hub()
+            || task.project_id.as_deref().is_some_and(|p| !p.trim().is_empty()));
     let started = if build_teams::is_writer(&task)
         && !turbo::leads(&state.db, &task)
         && !targets_remote
         && !super::nodes::hub_keeps_off(state, &task)
+        && !local_blocked
     {
         spawn_task_turn(state.clone(), task.id.clone(), prompt).await
     } else {

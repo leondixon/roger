@@ -1,11 +1,10 @@
+use super::card_header::{card_header, CardHeader};
 use super::controls::{
     merge_notice, open_work_button, retry_push_button, thread_controls, Notice,
 };
 use super::live::{parent_line, status_line};
-use super::model_flag;
 use super::shell::{
-    body, checkout_progress_section, footer, head, heading, markdown, prose, CardButton,
-};
+    body, checkout_progress_section, footer, markdown, prose, CardButton};
 use super::progress::progress;
 use super::steps::steps;
 use crate::features::composer::{composer, Composer, Stop};
@@ -14,16 +13,13 @@ use crate::features::status_chips::relations_strip;
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Color, DockAction, Edges, FontKind, FontWeight, IconKind, Role, Selectable,
-    TextAlign, TextStyle, UiAction,
+    BlockBreak, Color, DockAction, Edges, FontWeight, IconKind, Role, Selectable, UiAction,
 };
-use roger_kit::{divider, hstack, label, ButtonVariant, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_kit::{divider, ButtonVariant, Tone};
+use roger_layout::{Element, LayoutStyle};
 use roger_protocol::{OrchTask, OrchTaskStatus, StatusRefTone, TaskCommand};
 use roger_state::features::composer::composer_field;
 use roger_state::features::dock::can_resume;
-use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
-use roger_state::logic::threads::status_ref_text::strip_status_refs;
 use roger_state::logic::threads::thread_blocking::is_thread_blocked;
 use roger_state::logic::threads::thread_status::describe_thread_status;
 use roger_state::DeckCard;
@@ -36,81 +32,6 @@ pub(super) fn status_ink(ctx: &RenderCtx<'_>, tone: StatusRefTone) -> Color {
         StatusRefTone::Fail => tokens.danger,
         StatusRefTone::Muted | StatusRefTone::Unknown => tokens.text_muted,
     }
-}
-
-pub(super) fn thread_details(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
-    let tokens = ctx.tokens;
-    let mut details: Vec<Element> = Vec::new();
-    if let Some(key) = assigned_issue_key(task) {
-        details.push(
-            crate::features::status_chips::issue_linked_text(
-                ctx,
-                key,
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 11.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.3,
-                    color: tokens.text_primary,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-                false,
-            )
-            .with_tooltip(format!("This thread is assigned {key}")),
-        );
-    } else if let Some(ticket_id) = internal_ticket_id(task, &ctx.state.ticket_prefixes()) {
-        details.push(
-            Element::text(
-                ticket_id,
-                TextStyle {
-                    font: FontKind::Mono,
-                    size: 11.0,
-                    weight: FontWeight::Medium,
-                    line_height: 1.3,
-                    color: tokens.text_muted,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            )
-            .with_tooltip("Internal ticket"),
-        );
-    }
-    if let Some(branch) = task.branch.as_deref().filter(|b| !b.is_empty()) {
-        details.push(
-            hstack(4.0)
-                .with_style(
-                    LayoutStyle::row()
-                        .gap(4.0)
-                        .align(Align::Center)
-                        .min_w(0.0)
-                        .max_w_full()
-                        .shrink(1.0),
-                )
-                .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                .child(
-                    Element::text(
-                        branch,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 11.0,
-                            weight: FontWeight::Regular,
-                            line_height: 1.3,
-                            color: tokens.text_muted,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
-                    )
-                    .ellipsis(),
-                ),
-        );
-    } else if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-        details.push(label(project, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis());
-    }
-    if let Some(flag) = model_flag(ctx, task) {
-        details.push(flag);
-    }
-    details
 }
 
 pub fn build_thread_card(
@@ -128,15 +49,7 @@ pub fn build_thread_card(
     let status = describe_thread_status(task);
     let ink = status_ink(ctx, status.tone);
 
-    let details = thread_details(ctx, task);
-
-    let mut content = body(ctx, &format!("thread-body-{id}")).child(
-        heading(ctx, &strip_status_refs(&task.title)).with_selectable(Selectable {
-            key: format!("thread-title:{id}"),
-            brk: BlockBreak::Paragraph,
-            ..Selectable::default()
-        }),
-    );
+    let mut content = body(ctx, &format!("thread-body-{id}"));
 
     content = content
         .children(status_line(ctx, task))
@@ -251,12 +164,21 @@ pub fn build_thread_card(
     actions.style.padding = Edges::new(12.0, 22.0, 14.0, 22.0);
 
     base.with_test_id("thread-card")
-        .child(head(ctx, status.label, ink, details, (index, total)))
+        .child(card_header(
+            ctx,
+            CardHeader::new(ctx, card, status.label, ink, (index, total)),
+        ))
         .children(relations_strip(ctx, task, false))
         .child(divider(tokens))
         .child(content)
         .child(divider(tokens))
         .child(actions)
+}
+
+pub(super) fn follow_up_dock(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let mut dock = follow_up(ctx, task);
+    dock.style = dock.style.padding(Edges::new(10.0, 22.0, 10.0, 22.0));
+    dock
 }
 
 fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {

@@ -586,6 +586,12 @@ mod tests {
             (TransferState::Done, "Mac mini is the hub now.", false),
         ] {
             let mut state = state();
+            state
+                .features
+                .settings
+                .draft
+                .expanded_workers
+                .insert("Mac mini".into());
             state.apply_hub_event(status(transfer));
             assert_eq!(find(&state, "hub-transfer-state").unwrap().0, headline);
             assert_eq!(find(&state, "hub-transfer-step-4").unwrap().0, "Copy: running");

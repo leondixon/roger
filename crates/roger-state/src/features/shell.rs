@@ -7,12 +7,14 @@ use crate::logic::threads::restart_resume::{
 use crate::{AppState, BackendEffect};
 
 mod api_keys;
+mod backend_stopped;
 mod catch_up;
 mod commands;
 mod connection;
 mod history;
 mod keys;
 mod lightbox;
+mod loads;
 mod project_form;
 mod quick;
 mod reporter;
@@ -98,6 +100,10 @@ pub struct ShellState {
     #[serde(skip)]
     load: connection::Load,
     #[serde(skip)]
+    pub(crate) loads: loads::Loads,
+    #[serde(skip)]
+    backend_stopped: Option<String>,
+    #[serde(skip)]
     worker_alert: updates::WorkerAlertTray,
     /// why: waits until every resumed thread has had time to report.
     resume_notice_at: Option<i64>,
@@ -115,6 +121,7 @@ impl AppState {
     pub(crate) fn apply_shell(&mut self, action: ShellAction) -> Option<BackendEffect> {
         match action {
             ShellAction::SetCompactTab(tab) => self.set_compact_tab(tab),
+            ShellAction::RestartBackend => return self.restart_backend(),
             ShellAction::OpenNewThread => return self.open_new_thread(),
             ShellAction::CloseNewThread => self.close_new_thread(),
             ShellAction::ToggleNewThreadOptions => {
@@ -225,6 +232,9 @@ impl AppState {
         auto_fix: bool,
         action: Option<ToastAction>,
     ) {
+        if self.features.shell.loads.is_replaying() {
+            return;
+        }
         let message = message.into();
         let (mut auto_fix, mut action) = (auto_fix, action);
         if variant == ToastVariant::Error && needs_setup(&message) {

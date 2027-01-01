@@ -713,7 +713,11 @@ fn queued_placement(
     local_err: Option<&str>,
 ) -> NodePlacement {
     let placed_here = task.node_id.as_deref().is_none_or(|n| n.trim().is_empty());
-    if was_held && placed_here && !hub_keeps_off(state, task) {
+    let blocked_here = state.db.get_settings().is_ok_and(|s| s.local_no_project_work)
+        && (state.server.is_hub()
+            || task.project_id.as_deref().is_some_and(|p| !p.trim().is_empty()))
+        && !super::machine_runs::is_fixed_to_machine(&state.db, &task.id).unwrap_or(false);
+    if was_held && placed_here && !hub_keeps_off(state, task) && !blocked_here {
         return NodePlacement::Local;
     }
     WorkerNodeManager::select_node_for_task(state, task, project, local_err)
@@ -1317,8 +1321,15 @@ pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<
         Some(node_id) => NodePlacement::Remote(node_id.to_string()),
         None => WorkerNodeManager::select_node_for_task(state, &task, project.as_ref(), None),
     };
+    let has_project = task
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let local_blocked = has_project
+        && state.db.get_settings().is_ok_and(|s| s.local_no_project_work);
     // why: Start now skips waiting for capacity, but must not turn a hub wait into a run here.
-    if state.server.is_hub() {
+    if state.server.is_hub() || local_blocked {
         match &placement {
             NodePlacement::WaitForNode { reason, .. } => {
                 return wait_in_line(state, &task.id, reason);
@@ -2227,6 +2238,43 @@ mod tests {
         assert_eq!(f.get(&local_only_cap).status, OrchTaskStatus::Queued);
         assert_eq!(f.get(&auto_cap).node_id.as_deref(), Some(node.id.as_str()));
 
+        worker_handle.abort();
+        f.state.db.delete_worker_node(&node.id).unwrap();
+        let worker_dir2 = f.dir.join("worker2");
+        std::fs::create_dir_all(&worker_dir2).unwrap();
+        let wdb2 = crate::db::Database::open(&worker_dir2).unwrap();
+        let mut wsettings2 = wdb2.get_settings().unwrap();
+        wsettings2.compute_caps_enabled = false;
+        wdb2.save_settings(&wsettings2).unwrap();
+        let token2 = "rgw_queue_skip_test_token_9876543210".to_string();
+        let (addr2, worker_handle2) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir2, token2.clone(), true)
+                .await
+                .unwrap();
+        let node2 = f
+            .state
+            .workers
+            .pair_node(
+                &f.state,
+                crate::worker::protocol::WorkerPairReq {
+                    name: "Mini-2".into(),
+                    tailscale_url: format!("http://{addr2}"),
+                    pairing_token: token2,
+                    auto_sync_configs: false,
+                    routing_priority: None,
+                    max_slots_override: Some(2),
+                    projects_root: None,
+                    no_project_work: None,
+                },
+            )
+            .await
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !f.state.workers.has_eligible_capacity(&f.state) {
+            assert!(std::time::Instant::now() < deadline, "worker2 never became eligible");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
         let settings = f
             .state
             .db
@@ -2284,9 +2332,9 @@ mod tests {
         assert!(can_leave_queue(&f.state, &f.get(&auto_compute), adm_err.as_deref()).await);
         assert!(release_next_compute_queued(&f.state).await);
         assert_eq!(f.get(&local_only_compute).status, OrchTaskStatus::Queued);
-        assert_eq!(f.get(&auto_compute).node_id.as_deref(), Some(node.id.as_str()));
+        assert_eq!(f.get(&auto_compute).node_id.as_deref(), Some(node2.id.as_str()));
 
-        worker_handle.abort();
+        worker_handle2.abort();
         f.stop_all().await;
     }
 }
