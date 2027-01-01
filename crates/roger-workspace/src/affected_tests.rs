@@ -95,7 +95,11 @@ struct Package {
 #[derive(Deserialize)]
 struct Dependency {
     name: String,
+    #[serde(default)]
+    rename: Option<String>,
     path: Option<PathBuf>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -106,7 +110,9 @@ pub struct CrateGraph {
 #[derive(Debug, Clone, Default)]
 struct Member {
     dir: Option<String>,
-    dependents: BTreeSet<String>,
+    normal_dependents: BTreeSet<String>,
+    dev_dependents: BTreeSet<String>,
+    dep_names: BTreeSet<String>,
 }
 
 fn relative_dir(package: &Package, workspace_root: &Path) -> Option<String> {
@@ -133,9 +139,18 @@ impl CrateGraph {
             .packages
             .iter()
             .map(|package| {
+                let mut dep_names = BTreeSet::new();
+                for dependency in &package.dependencies {
+                    dep_names.insert(dependency.name.clone());
+                    if let Some(rename) = &dependency.rename {
+                        dep_names.insert(rename.clone());
+                    }
+                }
                 let member = Member {
                     dir: relative_dir(package, &metadata.workspace_root),
-                    dependents: BTreeSet::new(),
+                    normal_dependents: BTreeSet::new(),
+                    dev_dependents: BTreeSet::new(),
+                    dep_names,
                 };
                 (package.name.clone(), member)
             })
@@ -147,7 +162,11 @@ impl CrateGraph {
                     None => Some(dependency.name.as_str()),
                 };
                 if let Some(member) = target.and_then(|name| crates.get_mut(name)) {
-                    member.dependents.insert(package.name.clone());
+                    if dependency.kind.as_deref() == Some("dev") {
+                        member.dev_dependents.insert(package.name.clone());
+                    } else {
+                        member.normal_dependents.insert(package.name.clone());
+                    }
                 }
             }
         }
@@ -159,21 +178,51 @@ impl CrateGraph {
         changed_files: &[String],
         rules: &GateRules,
     ) -> Result<Vec<String>, String> {
-        let mut affected = BTreeSet::new();
+        self.affected_with_root_manifest(changed_files, rules, None, None)
+    }
+
+    pub fn affected_with_root_manifest(
+        &self,
+        changed_files: &[String],
+        rules: &GateRules,
+        old_root_toml: Option<&str>,
+        new_root_toml: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let mut propagating = BTreeSet::new();
+        let mut direct_only = BTreeSet::new();
         for file in changed_files {
-            affected.extend(self.directly_affected(file, rules)?);
+            if file == "Cargo.toml" {
+                if let (Some(old), Some(new)) = (old_root_toml, new_root_toml) {
+                    propagating.extend(self.affected_by_root_manifest(old, new));
+                    continue;
+                }
+            }
+            match self.directly_affected(file, rules)? {
+                DirectImpact::Propagate(names) => propagating.extend(names),
+                DirectImpact::DirectOnly(name) => {
+                    direct_only.insert(name);
+                }
+            }
         }
-        let mut pending: Vec<String> = affected.iter().cloned().collect();
+        let mut normal_affected = propagating;
+        let mut pending: Vec<String> = normal_affected.iter().cloned().collect();
         while let Some(name) = pending.pop() {
             for dependent in self
                 .crates
                 .get(&name)
                 .into_iter()
-                .flat_map(|m| &m.dependents)
+                .flat_map(|m| &m.normal_dependents)
             {
-                if affected.insert(dependent.clone()) {
+                if normal_affected.insert(dependent.clone()) {
                     pending.push(dependent.clone());
                 }
+            }
+        }
+        let mut affected = direct_only;
+        for name in &normal_affected {
+            affected.insert(name.clone());
+            if let Some(member) = self.crates.get(name) {
+                affected.extend(member.dev_dependents.iter().cloned());
             }
         }
         Ok(affected.into_iter().collect())
@@ -183,12 +232,62 @@ impl CrateGraph {
         self.crates.keys().cloned().collect()
     }
 
-    fn directly_affected(&self, file: &str, rules: &GateRules) -> Result<Vec<String>, String> {
-        if WORKSPACE_WIDE_FILES.contains(&file) || file.starts_with(WORKSPACE_WIDE_DIR) {
-            return Ok(self.all());
+    fn affected_by_root_manifest(&self, old_toml: &str, new_toml: &str) -> Vec<String> {
+        let (Ok(toml::Value::Table(old_table)), Ok(toml::Value::Table(new_table))) =
+            (old_toml.parse::<toml::Value>(), new_toml.parse::<toml::Value>())
+        else {
+            return self.all();
+        };
+        let top_diff = differing_keys(&old_table, &new_table);
+        if top_diff.is_empty() {
+            return Vec::new();
         }
-        if let Some(owner) = self.owner_of(file) {
-            return Ok(vec![owner]);
+        if !top_diff.iter().all(|k| *k == "profile" || *k == "workspace") {
+            return self.all();
+        }
+        if !top_diff.contains(&"workspace") {
+            return Vec::new();
+        }
+        let (Some(toml::Value::Table(old_ws)), Some(toml::Value::Table(new_ws))) =
+            (old_table.get("workspace"), new_table.get("workspace"))
+        else {
+            return self.all();
+        };
+        let ws_diff = differing_keys(old_ws, new_ws);
+        if ws_diff.iter().all(|k| *k == "lints") {
+            return Vec::new();
+        }
+        if !ws_diff.iter().all(|k| *k == "lints" || *k == "dependencies") {
+            return self.all();
+        }
+        let empty = toml::map::Map::new();
+        let old_deps = match old_ws.get("dependencies") {
+            None => &empty,
+            Some(toml::Value::Table(table)) => table,
+            Some(_) => return self.all(),
+        };
+        let new_deps = match new_ws.get("dependencies") {
+            None => &empty,
+            Some(toml::Value::Table(table)) => table,
+            Some(_) => return self.all(),
+        };
+        let changed_deps = differing_keys(old_deps, new_deps);
+        self.crates
+            .iter()
+            .filter(|(_, member)| changed_deps.iter().any(|dep| member.dep_names.contains(*dep)))
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    fn directly_affected(&self, file: &str, rules: &GateRules) -> Result<DirectImpact, String> {
+        if WORKSPACE_WIDE_FILES.contains(&file) || file.starts_with(WORKSPACE_WIDE_DIR) {
+            return Ok(DirectImpact::Propagate(self.all()));
+        }
+        if let Some((owner, rel)) = self.owner_of(file) {
+            if is_direct_only(rel) {
+                return Ok(DirectImpact::DirectOnly(owner));
+            }
+            return Ok(DirectImpact::Propagate(vec![owner]));
         }
         let rule = rules.paths.iter().find(|rule| {
             rule.matches
@@ -205,27 +304,54 @@ impl CrateGraph {
                     "{MERGE_GATE_PATH}: the [[paths]] rule for {file} names \"{unknown}\", which is not a crate in this workspace"
                 ));
             }
-            return Ok(rule.crates.clone());
+            return Ok(DirectImpact::Propagate(rule.crates.clone()));
         }
         let root = self
             .crates
             .iter()
             .find(|(_, member)| member.dir.as_deref() == Some(""));
-        Ok(root.map_or_else(|| self.all(), |(name, _)| vec![name.clone()]))
+        Ok(DirectImpact::Propagate(
+            root.map_or_else(|| self.all(), |(name, _)| vec![name.clone()]),
+        ))
     }
 
-    fn owner_of(&self, file: &str) -> Option<String> {
+    fn owner_of<'a>(&self, file: &'a str) -> Option<(String, &'a str)> {
         self.crates
             .iter()
             .filter_map(|(name, member)| {
                 let dir = member.dir.as_deref().filter(|dir| !dir.is_empty())?;
-                file.strip_prefix(dir)?
-                    .starts_with('/')
-                    .then_some((dir.len(), name))
+                let rel = file.strip_prefix(dir)?.strip_prefix('/')?;
+                Some((dir.len(), name, rel))
             })
-            .max_by_key(|(length, _)| *length)
-            .map(|(_, name)| name.clone())
+            .max_by_key(|(length, _, _)| *length)
+            .map(|(_, name, rel)| (name.clone(), rel))
     }
+}
+
+enum DirectImpact {
+    Propagate(Vec<String>),
+    DirectOnly(String),
+}
+
+fn is_direct_only(rel: &str) -> bool {
+    rel.starts_with("tests/")
+        || rel.starts_with("benches/")
+        || rel.starts_with("examples/")
+        || rel.ends_with(".md")
+}
+
+fn differing_keys<'a>(
+    old: &'a toml::map::Map<String, toml::Value>,
+    new: &'a toml::map::Map<String, toml::Value>,
+) -> Vec<&'a str> {
+    let keys: BTreeSet<&str> = old
+        .keys()
+        .chain(new.keys())
+        .map(String::as_str)
+        .collect();
+    keys.into_iter()
+        .filter(|key| old.get(*key) != new.get(*key))
+        .collect()
 }
 
 fn glob_matches(pattern: &str, path: &str) -> bool {
@@ -392,5 +518,202 @@ mod tests {
         }
         let rules = parse_rules("selector = \"cargo\"").expect("minimal rules");
         assert_eq!(rules.timeout_minutes, DEFAULT_TIMEOUT_MINUTES);
+    }
+
+    #[test]
+    fn root_manifest_diff_narrows_lints_and_dependencies_and_falls_back_for_members() {
+        let metadata = serde_json::json!({
+            "workspace_root": "/repo",
+            "packages": [
+                {
+                    "name": "core",
+                    "manifest_path": "/repo/crates/core/Cargo.toml",
+                    "dependencies": [{ "name": "serde", "path": null, "kind": null }]
+                },
+                {
+                    "name": "app",
+                    "manifest_path": "/repo/crates/app/Cargo.toml",
+                    "dependencies": [{ "name": "core", "path": "/repo/crates/core", "kind": null }]
+                },
+                {
+                    "name": "other",
+                    "manifest_path": "/repo/crates/other/Cargo.toml",
+                    "dependencies": [{ "name": "tokio", "path": null, "kind": null }]
+                }
+            ]
+        });
+        let graph = CrateGraph::from_metadata(&metadata.to_string()).expect("graph");
+        let rules = parse_rules("selector = \"cargo\"").expect("rules");
+        let base_toml = r#"
+[workspace]
+members = ["crates/core", "crates/app", "crates/other"]
+
+[workspace.dependencies]
+serde = "1.0"
+tokio = "1.40"
+
+[workspace.lints.clippy]
+all = "warn"
+"#;
+        let lint_only_toml = r#"
+[workspace]
+members = ["crates/core", "crates/app", "crates/other"]
+
+[workspace.dependencies]
+serde = "1.0"
+tokio = "1.40"
+
+[workspace.lints.clippy]
+all = "deny"
+"#;
+        assert_eq!(
+            graph
+                .affected_with_root_manifest(
+                    &files(&["Cargo.toml"]),
+                    &rules,
+                    Some(base_toml),
+                    Some(lint_only_toml),
+                )
+                .expect("lint only"),
+            Vec::<String>::new()
+        );
+
+        let dep_changed_toml = r#"
+[workspace]
+members = ["crates/core", "crates/app", "crates/other"]
+
+[workspace.dependencies]
+serde = "1.0.219"
+tokio = "1.40"
+
+[workspace.lints.clippy]
+all = "warn"
+"#;
+        assert_eq!(
+            graph
+                .affected_with_root_manifest(
+                    &files(&["Cargo.toml"]),
+                    &rules,
+                    Some(base_toml),
+                    Some(dep_changed_toml),
+                )
+                .expect("dep changed"),
+            ["app", "core"]
+        );
+
+        let unused_dep_toml = r#"
+[workspace]
+members = ["crates/core", "crates/app", "crates/other"]
+
+[workspace.dependencies]
+serde = "1.0"
+tokio = "1.40"
+unused = "0.1"
+
+[workspace.lints.clippy]
+all = "warn"
+"#;
+        assert_eq!(
+            graph
+                .affected_with_root_manifest(
+                    &files(&["Cargo.toml"]),
+                    &rules,
+                    Some(base_toml),
+                    Some(unused_dep_toml),
+                )
+                .expect("unused dep"),
+            Vec::<String>::new()
+        );
+
+        let members_changed_toml = r#"
+[workspace]
+members = ["crates/core", "crates/app", "crates/other", "crates/extra"]
+
+[workspace.dependencies]
+serde = "1.0"
+tokio = "1.40"
+
+[workspace.lints.clippy]
+all = "warn"
+"#;
+        assert_eq!(
+            graph
+                .affected_with_root_manifest(
+                    &files(&["Cargo.toml"]),
+                    &rules,
+                    Some(base_toml),
+                    Some(members_changed_toml),
+                )
+                .expect("members changed"),
+            ["app", "core", "other"]
+        );
+    }
+
+    #[test]
+    fn test_only_files_stay_local_and_dev_dependencies_are_not_transitive() {
+        let metadata = serde_json::json!({
+            "workspace_root": "/repo",
+            "packages": [
+                {
+                    "name": "a",
+                    "manifest_path": "/repo/crates/a/Cargo.toml",
+                    "dependencies": []
+                },
+                {
+                    "name": "b",
+                    "manifest_path": "/repo/crates/b/Cargo.toml",
+                    "dependencies": [
+                        { "name": "a", "path": "/repo/crates/a", "kind": "dev" }
+                    ]
+                },
+                {
+                    "name": "c",
+                    "manifest_path": "/repo/crates/c/Cargo.toml",
+                    "dependencies": [
+                        { "name": "b", "path": "/repo/crates/b", "kind": null }
+                    ]
+                },
+                {
+                    "name": "d",
+                    "manifest_path": "/repo/crates/d/Cargo.toml",
+                    "dependencies": [
+                        { "name": "a", "path": "/repo/crates/a", "kind": null }
+                    ]
+                }
+            ]
+        });
+        let graph = CrateGraph::from_metadata(&metadata.to_string()).expect("graph");
+        let rules = parse_rules("selector = \"cargo\"").expect("rules");
+
+        assert_eq!(
+            graph
+                .affected(&files(&["crates/a/tests/integration.rs"]), &rules)
+                .expect("test file"),
+            ["a"]
+        );
+        assert_eq!(
+            graph
+                .affected(&files(&["crates/a/benches/perf.rs"]), &rules)
+                .expect("bench file"),
+            ["a"]
+        );
+        assert_eq!(
+            graph
+                .affected(&files(&["crates/a/examples/demo.rs"]), &rules)
+                .expect("example file"),
+            ["a"]
+        );
+        assert_eq!(
+            graph
+                .affected(&files(&["crates/a/README.md"]), &rules)
+                .expect("readme file"),
+            ["a"]
+        );
+        assert_eq!(
+            graph
+                .affected(&files(&["crates/a/src/lib.rs"]), &rules)
+                .expect("lib file"),
+            ["a", "b", "d"]
+        );
     }
 }

@@ -8,8 +8,8 @@ use crate::git_diff::{
     worktree_has_uncommitted_files,
 };
 use crate::test_plan::{
-    failed_tests, is_waiting_for_slot, junit_config, nextest_command, parse_crates, prepare_steps,
-    sh_quote, METADATA_COMMAND, NEXTEST_BUILD_FAILED, NEXTEST_TESTS_FAILED,
+    failed_tests, is_waiting_for_slot, junit_config, nextest_filtered_command, parse_crates,
+    prepare_steps, METADATA_COMMAND, NEXTEST_BUILD_FAILED, NEXTEST_TESTS_FAILED,
     NEXTEST_VERSION_COMMAND,
 };
 use std::io::Write;
@@ -230,11 +230,7 @@ impl Tests<'_> {
         std::fs::create_dir_all(&scratch)
             .and_then(|()| std::fs::write(&config, junit_config(&report.to_string_lossy())))
             .map_err(|e| format!("could not write to {}: {e}", scratch.display()))?;
-        let script = format!(
-            "{} --tool-config-file {}",
-            nextest_command(crates),
-            sh_quote(&format!("roger:{}", config.display()))
-        );
+        let script = nextest_filtered_command(crates, &[], &config);
         let status = self.run(&script).await;
         let failed = std::fs::read_to_string(&report)
             .map(|xml| failed_tests(&xml))
@@ -291,6 +287,8 @@ async fn select_crates(
     dir: &Path,
     files: Option<&[String]>,
     rules: &GateRules,
+    old_root_toml: Option<&str>,
+    new_root_toml: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let out = Command::new("sh")
         .args(["-c", METADATA_COMMAND])
@@ -306,7 +304,7 @@ async fn select_crates(
     }
     let graph = parse_crates(&String::from_utf8_lossy(&out.stdout))?;
     match files {
-        Some(files) => graph.affected(files, rules),
+        Some(files) => graph.affected_with_root_manifest(files, rules, old_root_toml, new_root_toml),
         None => Ok(graph.all()),
     }
 }
@@ -316,8 +314,10 @@ async fn test_checkout(
     files: Option<&[String]>,
     rules: &GateRules,
     limit: Duration,
+    old_root_toml: Option<&str>,
+    new_root_toml: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    let crates = select_crates(&checkout.dir, files, rules).await?;
+    let crates = select_crates(&checkout.dir, files, rules, old_root_toml, new_root_toml).await?;
     if crates.is_empty() {
         eprintln!("[roger-gate] No tests are affected.");
         return Ok(crates);
@@ -358,8 +358,27 @@ pub async fn check(repo: &Path, update: &Update, limit: Option<Duration>) -> Res
     };
     let rules = parse_rules(&rules)?;
     let limit = limit.unwrap_or(Duration::from_secs(rules.timeout_minutes * 60));
+    let (old_root_toml, new_root_toml) =
+        if files.as_ref().is_some_and(|list| list.iter().any(|f| f == "Cargo.toml")) {
+            let old = match &update.remote_sha {
+                Some(remote) => read_file_at(repo, remote, "Cargo.toml").await?,
+                None => None,
+            };
+            let new = read_file_at(repo, &update.local_sha, "Cargo.toml").await?;
+            (old, new)
+        } else {
+            (None, None)
+        };
     let checkout = Checkout::open(repo, &update.local_sha).await?;
-    let outcome = test_checkout(&checkout, files.as_deref(), &rules, limit).await;
+    let outcome = test_checkout(
+        &checkout,
+        files.as_deref(),
+        &rules,
+        limit,
+        old_root_toml.as_deref(),
+        new_root_toml.as_deref(),
+    )
+    .await;
     checkout.close().await;
     let crates = outcome?;
     if let Some(remote) = &update.remote_sha {
