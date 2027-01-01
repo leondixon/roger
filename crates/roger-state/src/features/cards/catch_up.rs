@@ -314,6 +314,10 @@ impl AppState {
                 MergeBlockerCode::ChecksUnavailable => {
                     ("Tests could not run — run again", CatchUpNeedTone::Warning)
                 }
+                MergeBlockerCode::BaseBranchBroken => (
+                    "Waiting on main-fix — will re-queue automatically",
+                    CatchUpNeedTone::Warning,
+                ),
                 _ => (
                     "Merge blocked — needs your attention",
                     CatchUpNeedTone::Warning,

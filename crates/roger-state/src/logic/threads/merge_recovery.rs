@@ -164,6 +164,17 @@ pub fn describe_merge_blocker<'a>(
             can_merge_anyway: true,
             ..view
         },
+        MergeBlockerCode::BaseBranchBroken => MergeBlockerView {
+            tone: MergeBlockerTone::Warning,
+            title: format!("{base} has pre-existing test failures"),
+            detail: blocker.summary.clone(),
+            hint: Some(format!(
+                "Held until the {base}-fix thread lands. This branch will re-queue automatically once {base} passes."
+            )),
+            can_fix_checks: false,
+            can_merge_anyway: true,
+            ..view
+        },
         MergeBlockerCode::Unknown => view,
     }
 }
