@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+pub const MERGE_PRIORITY_NORMAL: i32 = 0;
+pub const MERGE_PRIORITY_MAIN_FIX: i32 = 10;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MergeStrategy {
@@ -28,6 +31,7 @@ pub enum MergeBlockerCode {
     ResolutionIncomplete,
     ChecksFailed,
     ChecksUnavailable,
+    BaseBranchBroken,
     #[serde(other)]
     Unknown,
 }
@@ -99,6 +103,8 @@ pub struct MergeCheck {
     pub missing_tool: Option<crate::MissingTool>,
     #[serde(default)]
     pub fix_attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_task_id: Option<String>,
     #[serde(default)]
     pub started_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

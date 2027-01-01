@@ -783,6 +783,7 @@ pub enum MergeBlockerCode {
     ResolutionIncomplete,
     ChecksFailed,
     ChecksUnavailable,
+    BaseBranchBroken,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

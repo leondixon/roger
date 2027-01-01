@@ -33,6 +33,8 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             run_targets_json TEXT NOT NULL DEFAULT '[]',
             merge_queued INTEGER NOT NULL DEFAULT 0,
             merge_queued_strategy TEXT,
+            merge_priority INTEGER NOT NULL DEFAULT 0,
+            merge_queued_at TEXT,
             merge_in_progress INTEGER NOT NULL DEFAULT 0,
             merged_at TEXT,
             acknowledged_at TEXT,
@@ -418,6 +420,21 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_slack_threads_root
             ON slack_threads(channel_id, thread_ts) WHERE channel_kind NOT IN ('dm', 'group_dm');
+
+        CREATE TABLE IF NOT EXISTS repo_base_health (
+            repo_key TEXT NOT NULL,
+            base_branch TEXT NOT NULL,
+            base_sha TEXT NOT NULL,
+            crate_name TEXT NOT NULL,
+            status TEXT NOT NULL,
+            failed_tests_json TEXT NOT NULL DEFAULT '[]',
+            fix_task_id TEXT,
+            checked_at TEXT NOT NULL,
+            PRIMARY KEY (repo_key, base_branch, base_sha, crate_name)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_repo_base_health_lookup
+            ON repo_base_health(repo_key, base_branch, base_sha);
         ",
     )
     .map_err(|e| format!("init orchestrator tables: {e}"))?;
@@ -499,6 +516,17 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             [],
         )
         .map_err(|e| format!("migrate orch_tasks.merge_queued_strategy: {e}"))?;
+    }
+    if !task_cols.iter().any(|c| c == "merge_priority") {
+        conn.execute(
+            "ALTER TABLE orch_tasks ADD COLUMN merge_priority INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_tasks.merge_priority: {e}"))?;
+    }
+    if !task_cols.iter().any(|c| c == "merge_queued_at") {
+        conn.execute("ALTER TABLE orch_tasks ADD COLUMN merge_queued_at TEXT", [])
+            .map_err(|e| format!("migrate orch_tasks.merge_queued_at: {e}"))?;
     }
     if !task_cols.iter().any(|c| c == "merge_in_progress") {
         conn.execute(

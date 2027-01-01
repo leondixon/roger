@@ -365,6 +365,10 @@ pub struct OrchTask {
     #[serde(default)]
     pub merge_queued_strategy: Option<String>,
     #[serde(default)]
+    pub merge_priority: i32,
+    #[serde(default)]
+    pub merge_queued_at: Option<String>,
+    #[serde(default)]
     pub merge_in_progress: bool,
     #[serde(default)]
     pub merged_at: Option<String>,

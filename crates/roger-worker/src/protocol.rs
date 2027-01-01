@@ -457,6 +457,14 @@ pub struct CatchUp {
     pub remove_if_exported: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerExecLane {
+    #[default]
+    Heavy,
+    Metadata,
+}
+
 /// why: `POST /worker/exec` runs a hub's check on a commit, as a hub with no project work cannot.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkerExecReq {
@@ -471,6 +479,8 @@ pub struct WorkerExecReq {
     pub bundle_b64: Option<String>,
     pub script: String,
     pub timeout_secs: u64,
+    #[serde(default)]
+    pub lane: WorkerExecLane,
     /// why: written into `$ROGER_EXEC_SCRATCH` before the script starts.
     #[serde(default)]
     pub inputs: BTreeMap<String, String>,

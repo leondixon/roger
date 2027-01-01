@@ -1,5 +1,6 @@
 mod acp_sessions;
 mod approvals;
+mod base_health;
 mod chats;
 mod devices;
 mod migrations;
@@ -13,6 +14,7 @@ mod work_tables;
 mod worker_nodes;
 
 pub use acp_sessions::PersistedAcpSession;
+pub use base_health::{BaseHealthRecord, BaseHealthStatus};
 pub use devices::DeviceRecord;
 pub use orchestrator_schema::init_orchestrator_tables;
 pub use projects::ProjectWriteError;
