@@ -173,6 +173,7 @@ pub enum ProjectFormAction {
     SetColor(String),
     ToggleWorktree,
     ToggleAutoPush,
+    ToggleAutoMergeBase,
     AddCommand,
     RemoveCommand(u32),
     PromoteCommand(u32),

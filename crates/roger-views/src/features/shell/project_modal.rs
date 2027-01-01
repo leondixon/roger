@@ -313,6 +313,16 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
             values.auto_push_on_merge,
             ProjectFormAction::ToggleAutoPush,
         ))
+        .child(switch_row(
+            ctx,
+            "project-auto-merge-base",
+            IconKind::GitMerge,
+            "Auto-merge base branch",
+            "Automatically merges the latest base branch into active worktree threads when \
+             commits land, keeping them up to date and prompting the agent on conflicts.",
+            values.auto_merge_base,
+            ProjectFormAction::ToggleAutoMergeBase,
+        ))
         .children(origin_sync_section(ctx));
     body = body.child(colours(ctx));
     body

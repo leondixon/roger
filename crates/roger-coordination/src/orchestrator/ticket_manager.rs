@@ -2138,6 +2138,7 @@ mod tests {
                 color: "#1884fc".into(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                auto_merge_base: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,

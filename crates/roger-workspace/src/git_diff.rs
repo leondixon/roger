@@ -2345,6 +2345,105 @@ pub async fn worktree_has_uncommitted_files(worktree_dir: &Path) -> Result<bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeBaseSyncOutcome {
+    UpToDate,
+    FastForwarded { from: String, to: String },
+    Merged { base_sha: String, merge_commit: String },
+    SkippedDirty { base_sha: String },
+    SkippedUnfinishedOp { op: String },
+    SkippedDiverged { base_sha: String },
+    Conflicted { base_sha: String, files: Vec<String> },
+}
+
+pub async fn rev_parse_sha(repo_dir: &Path, rev: &str) -> Result<String, String> {
+    Ok(run_git(repo_dir, &["rev-parse", "--verify", rev])
+        .await?
+        .trim()
+        .to_string())
+}
+
+pub async fn sync_worktree_with_base(
+    repo_dir: &Path,
+    worktree_dir: &Path,
+    base_ref: &str,
+    ff_only: bool,
+) -> Result<WorktreeBaseSyncOutcome, String> {
+    let base_sha = run_git(worktree_dir, &["rev-parse", "--verify", base_ref])
+        .await?
+        .trim()
+        .to_string();
+
+    if contains_commit(worktree_dir, &base_sha).await? {
+        return Ok(WorktreeBaseSyncOutcome::UpToDate);
+    }
+
+    if let Some(op) = unfinished_work(worktree_dir).await? {
+        return Ok(WorktreeBaseSyncOutcome::SkippedUnfinishedOp { op });
+    }
+
+    if worktree_has_uncommitted_files(worktree_dir).await? {
+        return Ok(WorktreeBaseSyncOutcome::SkippedDirty { base_sha });
+    }
+
+    let head_sha = run_git(worktree_dir, &["rev-parse", "HEAD"])
+        .await?
+        .trim()
+        .to_string();
+
+    if is_ancestor(worktree_dir, &head_sha, &base_sha).await {
+        return match run_git_with_timeout(worktree_dir, &["merge", "--ff-only", &base_sha], 20)
+            .await
+        {
+            Ok(_) => Ok(WorktreeBaseSyncOutcome::FastForwarded {
+                from: head_sha,
+                to: base_sha,
+            }),
+            Err(_) => {
+                let _ = run_git(worktree_dir, &["merge", "--abort"]).await;
+                Ok(WorktreeBaseSyncOutcome::Conflicted {
+                    base_sha,
+                    files: Vec::new(),
+                })
+            }
+        };
+    }
+
+    if ff_only {
+        return Ok(WorktreeBaseSyncOutcome::SkippedDiverged { base_sha });
+    }
+
+    let files = find_merge_conflicts(repo_dir, &base_sha, &head_sha).await?;
+    if !files.is_empty() {
+        return Ok(WorktreeBaseSyncOutcome::Conflicted { base_sha, files });
+    }
+
+    match run_git_commit_or_merge(
+        worktree_dir,
+        &["merge", "--no-edit", "--no-verify", &base_sha],
+    )
+    .await
+    {
+        Ok(_) => {
+            let merge_commit = run_git(worktree_dir, &["rev-parse", "HEAD"])
+                .await?
+                .trim()
+                .to_string();
+            Ok(WorktreeBaseSyncOutcome::Merged {
+                base_sha,
+                merge_commit,
+            })
+        }
+        Err(_) => {
+            let _ = run_git(worktree_dir, &["merge", "--abort"]).await;
+            Ok(WorktreeBaseSyncOutcome::Conflicted {
+                base_sha,
+                files: Vec::new(),
+            })
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoChangesCheck {
     pub has_changes: bool,
     pub base_ref: String,
@@ -4841,6 +4940,182 @@ mod tests {
         delete_remote_branch(&hub, "origin", "roger/test-branch")
             .await
             .unwrap();
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    async fn setup_repo_and_worktree(prefix: &str) -> (PathBuf, PathBuf, CreatedWorktree, String) {
+        let base = std::env::temp_dir().join(format!("roger-wt-sync-{prefix}-{}", Uuid::new_v4()));
+        let repo_dir = base.join("repo");
+        let wt_root = base.join("worktrees");
+        init_test_repo(&repo_dir).await;
+        let initial_sha = commit_file(&repo_dir, "shared.txt", "base\n", "initial").await;
+        let wt = create_git_worktree(&repo_dir, &wt_root, "repo", Some("main"), Some(prefix))
+            .await
+            .unwrap();
+        (base, repo_dir, wt, initial_sha)
+    }
+
+    #[tokio::test]
+    async fn test_sync_worktree_with_base_up_to_date() {
+        let (base, repo_dir, wt, _initial_sha) = setup_repo_and_worktree("up-to-date").await;
+
+        let outcome = sync_worktree_with_base(&repo_dir, &wt.path, "main", false)
+            .await
+            .unwrap();
+        assert_eq!(outcome, WorktreeBaseSyncOutcome::UpToDate);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_sync_worktree_with_base_fast_forwarded() {
+        let (base, repo_dir, wt, initial_sha) = setup_repo_and_worktree("ff").await;
+        let main_sha = commit_file(&repo_dir, "main.txt", "from main\n", "main advance").await;
+
+        let outcome = sync_worktree_with_base(&repo_dir, &wt.path, "main", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            WorktreeBaseSyncOutcome::FastForwarded {
+                from: initial_sha,
+                to: main_sha.clone(),
+            }
+        );
+        let wt_head = run_git(&wt.path, &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_eq!(wt_head, main_sha);
+        assert_eq!(
+            fs::read_to_string(wt.path.join("main.txt")).unwrap(),
+            "from main\n"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_sync_worktree_with_base_merged() {
+        let (base, repo_dir, wt, _initial_sha) = setup_repo_and_worktree("merged").await;
+        let main_sha = commit_file(&repo_dir, "main.txt", "from main\n", "main change").await;
+        let wt_sha = commit_file(&wt.path, "wt.txt", "from wt\n", "wt change").await;
+
+        let outcome = sync_worktree_with_base(&repo_dir, &wt.path, "main", false)
+            .await
+            .unwrap();
+        let merge_commit = match outcome {
+            WorktreeBaseSyncOutcome::Merged {
+                base_sha,
+                merge_commit,
+            } => {
+                assert_eq!(base_sha, main_sha);
+                merge_commit
+            }
+            other => panic!("expected Merged, got {other:?}"),
+        };
+
+        let wt_head = run_git(&wt.path, &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_eq!(wt_head, merge_commit);
+        assert!(is_ancestor(&wt.path, &main_sha, &merge_commit).await);
+        assert!(is_ancestor(&wt.path, &wt_sha, &merge_commit).await);
+        assert_eq!(
+            fs::read_to_string(wt.path.join("main.txt")).unwrap(),
+            "from main\n"
+        );
+        assert_eq!(
+            fs::read_to_string(wt.path.join("wt.txt")).unwrap(),
+            "from wt\n"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_sync_worktree_with_base_conflicted() {
+        let (base, repo_dir, wt, _initial_sha) = setup_repo_and_worktree("conflicted").await;
+        let main_sha = commit_file(&repo_dir, "shared.txt", "main version\n", "main edit").await;
+        let wt_sha = commit_file(&wt.path, "shared.txt", "wt version\n", "wt edit").await;
+
+        let outcome = sync_worktree_with_base(&repo_dir, &wt.path, "main", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            WorktreeBaseSyncOutcome::Conflicted {
+                base_sha: main_sha,
+                files: vec!["shared.txt".to_string()],
+            }
+        );
+
+        assert!(!worktree_has_uncommitted_files(&wt.path).await.unwrap());
+        assert!(
+            run_git(&wt.path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])
+                .await
+                .is_err()
+        );
+        let wt_head = run_git(&wt.path, &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_eq!(wt_head, wt_sha);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_sync_worktree_with_base_skipped_dirty() {
+        let (base, repo_dir, wt, initial_sha) = setup_repo_and_worktree("dirty").await;
+        let main_sha = commit_file(&repo_dir, "main.txt", "from main\n", "main change").await;
+        fs::write(wt.path.join("shared.txt"), "uncommitted edit\n").unwrap();
+
+        let outcome = sync_worktree_with_base(&repo_dir, &wt.path, "main", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            WorktreeBaseSyncOutcome::SkippedDirty { base_sha: main_sha }
+        );
+        assert_eq!(
+            fs::read_to_string(wt.path.join("shared.txt")).unwrap(),
+            "uncommitted edit\n"
+        );
+        let wt_head = run_git(&wt.path, &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_eq!(wt_head, initial_sha);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_sync_worktree_with_base_skipped_diverged() {
+        let (base, repo_dir, wt, _initial_sha) = setup_repo_and_worktree("diverged").await;
+        let main_sha = commit_file(&repo_dir, "main.txt", "from main\n", "main change").await;
+        let wt_sha = commit_file(&wt.path, "wt.txt", "from wt\n", "wt change").await;
+
+        let outcome = sync_worktree_with_base(&repo_dir, &wt.path, "main", true)
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            WorktreeBaseSyncOutcome::SkippedDiverged { base_sha: main_sha }
+        );
+        let wt_head = run_git(&wt.path, &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_eq!(wt_head, wt_sha);
 
         let _ = fs::remove_dir_all(&base);
     }
