@@ -316,6 +316,9 @@ impl RogerAppHandler {
                 self.native_requests.push(NativeRequest::Action(action));
             }
             BackendEffect::SavePrefs => self.native_requests.push(NativeRequest::SavePrefs),
+            BackendEffect::RestartBackend => {
+                self.native_requests.push(NativeRequest::RestartBackend);
+            }
             BackendEffect::Hub(effect) => self.native_requests.push(NativeRequest::Hub(effect)),
             effect => match &mut self.link {
                 Some(link) => link.run(effect, &mut self.state),

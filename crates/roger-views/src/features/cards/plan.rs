@@ -9,13 +9,13 @@ use super::hold::hold_buttons;
 use super::note::{
     flat_decision_note_dock, flat_note_dock_layer, flat_step_note,
 };
-use super::plan_document::{plan_document_scope, plan_sections};
+use super::plan_document::{open_decisions, plan_document_scope, plan_sections};
 use super::plan_editor::{plan_edit_button, plan_editor};
 use super::plan_side_chats::{
     beside_side_chat, floating_refinement_pills, plan_side_branch_pill, plan_side_chat_button, side_chat_content_width,
     settled_edits_pill, shown_side_chat, unmerged_bar,
 };
-use super::plan_steps::{build_plan_step_approve, build_plan_step_decision};
+use super::plan_steps::{build_plan_step_approve};
 use crate::features::chats::decision_chat;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -23,7 +23,7 @@ use roger_core::{
     Role, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{
-    button_with_kbd, divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_memory, split_wrapping_row, wrapping_row, ButtonVariant,
+    button_with_kbd, divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_into_view_smooth, scroll_memory, split_wrapping_row, wrapping_row, ButtonVariant,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{ArtifactCommand, OrchDecision};
@@ -64,8 +64,6 @@ pub(super) fn build_plan_card(
         return base.child(decision_chat(ctx, &decision_id));
     }
 
-    let questions = decision.map(plan_questions).unwrap_or_default();
-    let plan_view = ctx.state.features.cards.plan_view.as_ref();
     let stepper = has_stepper.then(|| {
         let sep = || {
             Element::row(Role::Region)
@@ -84,35 +82,21 @@ pub(super) fn build_plan_card(
                 ))
         };
 
-        let mut crumbs = wrapping_row(4.0).child(plan_step_tab(
-            "plan-step-0",
-            "Plan",
-            0,
-            plan_step,
-            false,
-            ctx,
-        ));
-        for step in 1..approve_step {
-            let updated_inline = questions.get(step - 1).is_some_and(|q| {
-                plan_view.is_some_and(|view| !view.chat_ids_for_question(&q.id).is_empty())
-            });
-            crumbs = crumbs.child(sep()).child(plan_step_tab(
-                &format!("plan-step-{step}"),
-                &format!("Decision {step}"),
-                step,
-                plan_step,
-                updated_inline,
+        let shown_step = if plan_step == approve_step {
+            approve_step
+        } else {
+            0
+        };
+        let crumbs = wrapping_row(4.0)
+            .child(plan_step_tab("plan-step-0", "Plan", 0, shown_step, ctx))
+            .child(sep())
+            .child(plan_step_tab(
+                &format!("plan-step-{approve_step}"),
+                "Approve",
+                approve_step,
+                shown_step,
                 ctx,
             ));
-        }
-        crumbs = crumbs.child(sep()).child(plan_step_tab(
-            &format!("plan-step-{approve_step}"),
-            "Approve",
-            approve_step,
-            plan_step,
-            false,
-            ctx,
-        ));
 
         let mut stepper = split_wrapping_row(8.0)
             .with_role(Role::TabList)
@@ -133,7 +117,7 @@ pub(super) fn build_plan_card(
         } else if let Some(pill) = plan_side_branch_pill(ctx, &decision_id) {
             right_items.push(pill);
         }
-        if stage == PlanStage::Document {
+        if stage != PlanStage::Approve {
             right_items.extend(document_actions(ctx, card));
         }
         if !right_items.is_empty() {
@@ -146,8 +130,9 @@ pub(super) fn build_plan_card(
     let is_question_stage = matches!(stage, PlanStage::Question { .. });
 
     let body = match stage {
-        PlanStage::Document => build_plan_step_doc(ctx, card, decision),
-        PlanStage::Question { .. } => build_plan_step_decision(ctx, card, decision),
+        PlanStage::Document | PlanStage::Question { .. } => {
+            build_plan_step_doc(ctx, card, decision)
+        }
         PlanStage::Approve => build_plan_step_approve(ctx, card, decision),
     };
 
@@ -170,7 +155,7 @@ pub(super) fn build_plan_card(
                 note_placeholder
             };
             let submit = if is_other {
-                CardsAction::SubmitNote.into()
+                UiAction::SetPlanStep(0)
             } else {
                 CardsAction::SendQuestionRefinement {
                     decision_id: note_id.to_string(),
@@ -200,9 +185,15 @@ pub(super) fn build_plan_card(
     };
 
     let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len();
-    let next_label = if plan_step + 1 == approve_step {
+    let next_step = decision.map_or(0, |d| ctx.state.plan_next_step(d));
+    let none_answered = decision.is_some_and(|d| {
+        plan_questions(d)
+            .iter()
+            .all(|question| !ctx.state.plan_question_answered(&d.id, question))
+    });
+    let next_label = if next_step == approve_step {
         "Review & Approve"
-    } else if plan_step == 0 {
+    } else if plan_step == 0 && none_answered {
         "Start Decisions"
     } else {
         "Next decision"
@@ -241,7 +232,7 @@ pub(super) fn build_plan_card(
             None,
             Some(IconKind::ArrowRight),
             key_hint(ctx, Some("⌘1")),
-            UiAction::SetPlanStep(plan_step + 1),
+            UiAction::SetPlanStep(next_step),
             ctx.is_hovered("decision-next-step"),
             ctx.is_focused("decision-next-step"),
             tokens,
@@ -260,7 +251,7 @@ pub(super) fn build_plan_card(
         ctx.is_focused("deck-dismiss"),
         tokens,
     ));
-    if has_stepper && plan_step > 0 {
+    if has_stepper && stage == PlanStage::Approve {
         footer_left = footer_left.child(button_with_kbd(
             "plan-step-back",
             "Back",
@@ -268,7 +259,7 @@ pub(super) fn build_plan_card(
             Some(IconKind::ArrowLeft),
             None,
             None,
-            UiAction::SetPlanStep(plan_step - 1),
+            UiAction::SetPlanStep(0),
             ctx.is_hovered("plan-step-back"),
             ctx.is_focused("plan-step-back"),
             tokens,
@@ -431,7 +422,6 @@ fn plan_step_tab(
     text: &str,
     step: usize,
     current_step: usize,
-    updated_inline: bool,
     ctx: &RenderCtx<'_>,
 ) -> Element {
     let tokens = ctx.tokens;
@@ -478,15 +468,6 @@ fn plan_step_tab(
             wrap: false,
         },
     ));
-    if updated_inline {
-        label_row = label_row.child(
-            Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
-                .with_background(tokens.success)
-                .with_radius(2.5),
-        );
-    }
-
     Element::column(Role::Tab)
         .with_test_id(test_id)
         .with_label(text)
@@ -601,7 +582,17 @@ fn build_plan_step_doc(
         return body.child(editor);
     }
 
-    if let Some(sections) = plan_sections(ctx, decision_id, &card.task_id) {
+    if let Some(PlanStage::Question { index, .. }) = decision.map(|d| ctx.state.plan_stage(d)) {
+        body = scroll_into_view_smooth(body, format!("plan-open-decision-{index}"));
+    }
+
+    let sections = plan_sections(ctx, decision_id, &card.task_id);
+    let unsectioned_decisions = sections
+        .is_none()
+        .then(|| open_decisions(ctx, decision_id, &card.task_id))
+        .flatten();
+
+    if let Some(sections) = sections {
         body = body.child(sections);
     } else if let Some(md) = spec_content {
         let key = format!("plan-spec-{decision_id}");
@@ -676,6 +667,8 @@ fn build_plan_step_doc(
                 .child(markdown.view(summary, tokens)),
         );
     }
+
+    body = body.children(unsectioned_decisions);
 
     if let Some(artifacts) = decision.and_then(|dec| {
         build_plan_artifact_stage_content(ctx, dec, &card.task_id, true)
