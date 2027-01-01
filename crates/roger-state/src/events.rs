@@ -226,7 +226,7 @@ impl AppState {
                 let inspector = &mut self.features.inspector;
                 if let Some(call) = tool_call {
                     let calls = inspector.tool_calls.entry(task_id.clone()).or_default();
-                    upsert_by_id(calls, call, |call| &call.id);
+                    roger_protocol::upsert_tool_call_record(calls, call);
                     if calls.len() > MAX_LIVE_TOOL_CALLS {
                         let excess = calls.len() - MAX_LIVE_TOOL_CALLS;
                         calls.drain(..excess);
