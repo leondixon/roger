@@ -895,7 +895,7 @@ impl SettingsSection {
             Self::Agents => "Agents",
             Self::McpServers => "MCP Servers",
             Self::Providers => "Models & Providers",
-            Self::Workers => "Workers",
+            Self::Workers => "Machines",
             Self::Integrations => "Integrations",
         }
     }
