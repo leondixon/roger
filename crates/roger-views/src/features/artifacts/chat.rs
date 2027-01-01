@@ -2,7 +2,7 @@ use super::attachments::attachment_strip;
 use super::editing::action;
 use super::markdown;
 use crate::features::chats::{
-    brand_logo, interrupted, side_chat_effort_controls, thread_proposal_list,
+    brand_logo, interrupted, side_chat_effort_controls, thread_proposal_list, typing_indicator,
 };
 use crate::features::cards::{side_chat_footer_style, ComposerSurface};
 use crate::features::composer::{composer, Composer, Stop};
@@ -1545,13 +1545,12 @@ fn messages(
                     thought
                         .filter(|thought| !thought.is_empty())
                         .map(|text| text.chars().take(100).collect())
-                })
-                .unwrap_or_else(|| "Thinking…".to_string());
-            list = list.child(
-                wrapped(status, tokens.size_xs, tokens.text_muted)
-                    .with_style(LayoutStyle::default().w_full().min_w(0.0).shrink(0.0))
-                    .with_test_id("artifact-chat-status"),
-            );
+                });
+            list = list.child(typing_indicator(
+                ctx,
+                "artifact-chat-status",
+                status.as_deref(),
+            ));
         }
     }
     for edit in edits.unlinked {
@@ -1592,7 +1591,7 @@ fn messages(
         }
         list = list.child(row);
     }
-    list
+    list.selection_region(format!("artifact-side:{}", chat.id))
 }
 
 fn intro(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideChat) -> Element {

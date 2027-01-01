@@ -5,7 +5,7 @@ use super::shell::{side_chat_tab_bar, SideChatTab};
 use super::plan_replies::{edit_blocks, markdown, runnable_markdown};
 use crate::features::chats::{
     brand_logo, side_chat_effort_controls, side_chat_model_popover, thread_proposal_list,
-    transcript, Entry, Kind, Transcript, TRANSCRIPT_SIDE,
+    transcript, typing_indicator, Entry, Kind, Transcript, TRANSCRIPT_SIDE,
 };
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::icon_button;
@@ -855,16 +855,28 @@ fn edit_cards(
     Some(column)
 }
 
+fn has_after_messages(
+    chat: &OrchPlanSideChat,
+    unlinked_edits: &[&OrchPlanSideChatEdit],
+    has_live: bool,
+) -> bool {
+    (chat.working && !has_live)
+        || (chat.error.is_some() && !chat.working)
+        || !unlinked_edits.is_empty()
+        || chat.conflict_note.is_some()
+}
+
 fn after_messages(
     ctx: &RenderCtx<'_>,
     chat: &OrchPlanSideChat,
     unlinked_edits: &[&OrchPlanSideChatEdit],
+    show_working: bool,
 ) -> Option<Element> {
     let tokens = ctx.tokens;
     let mut column = Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().gap(12.0).shrink(0.0));
     let mut has_any = false;
-    if chat.working {
+    if chat.working && show_working {
         has_any = true;
         let progress = ctx.state.plan_side_chat_progress(&chat.id);
         let preview = progress.map_or("", |p| p.preview.as_str());
@@ -878,24 +890,8 @@ fn after_messages(
         }
         let activity = progress
             .and_then(|p| p.activity.as_deref())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(if preview.is_empty() {
-                "Thinking…"
-            } else {
-                "Writing…"
-            });
-        column = column.child(
-            Element::row(Role::Status)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .gap(6.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .child(Element::icon(IconKind::Loader2, tokens.accent_text, 12.0))
-                .child(paragraph(activity, 12.0, tokens.text_muted, 1.4)),
-        );
+            .filter(|s| !s.trim().is_empty());
+        column = column.child(typing_indicator(ctx, "plan-side-working", activity));
     }
     if let Some(error) = chat.error.as_deref().filter(|_| !chat.working) {
         has_any = true;
@@ -1070,9 +1066,6 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             }
             intro = intro.child(chips);
         }
-        if let Some(trailing) = after_messages(ctx, chat, &grouped.unlinked) {
-            intro = intro.child(trailing);
-        }
         intro
     } else {
         spacer()
@@ -1099,19 +1092,9 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         .get(&target.key())
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let has_trailing = (count > 0 || live.is_some())
-        && (chat.working
-            || chat.error.is_some()
-            || !grouped.unlinked.is_empty()
-            || chat.conflict_note.is_some());
-    let has_live_below = !live_proposals.is_empty() || has_trailing;
-    let live_below = || {
-        let proposals = thread_proposal_list(ctx, live_proposals);
-        let trailing = has_trailing
-            .then(|| after_messages(ctx, chat, &grouped.unlinked))
-            .flatten();
-        stack_optional(proposals, trailing, 10.0)
-    };
+    let live_below = || thread_proposal_list(ctx, live_proposals);
+    let show_trailing = has_after_messages(chat, &grouped.unlinked, live.is_some());
+    let trailing = || after_messages(ctx, chat, &grouped.unlinked, live.is_none());
     body.child(transcript(
         ctx,
         Transcript {
@@ -1125,7 +1108,8 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             retry,
             empty,
             below: Some(&below),
-            live_below: has_live_below.then_some(&live_below),
+            live_below: (!live_proposals.is_empty()).then_some(&live_below),
+            trailing: show_trailing.then_some(&trailing),
         },
     ))
 }

@@ -254,6 +254,38 @@ pub fn quote_actions(ctx: &RenderCtx<'_>, passage: &str) -> Vec<Element> {
     quote_buttons(ctx, follow_up.as_deref(), passage, region.as_deref(), None)
 }
 
+fn side_chat_field(ctx: &RenderCtx<'_>, region: &str) -> Option<String> {
+    if let Some(chat_id) = region.strip_prefix("plan-side:") {
+        let exists = ctx
+            .state
+            .features
+            .chats
+            .plan_side_chats
+            .iter()
+            .any(|chat| chat.id == chat_id);
+        return exists.then(|| {
+            chat_field(&StreamTarget::PlanSideChat {
+                chat_id: chat_id.to_string(),
+            })
+        });
+    }
+    if let Some(chat_id) = region.strip_prefix("artifact-side:") {
+        let open = ctx
+            .state
+            .features
+            .chats
+            .artifact_side_chats
+            .iter()
+            .any(|chat| chat.id == chat_id && chat.status == "open");
+        return open.then(|| {
+            chat_field(&StreamTarget::ArtifactSideChat {
+                chat_id: chat_id.to_string(),
+            })
+        });
+    }
+    None
+}
+
 pub fn selection_toolbar(ctx: &RenderCtx<'_>) -> Option<Element> {
     if ctx.state.features.define.active.is_some() {
         return None;
@@ -264,35 +296,47 @@ pub fn selection_toolbar(ctx: &RenderCtx<'_>) -> Option<Element> {
         return None;
     }
     let region = selected.region.as_str();
-    let targets = if ctx.state.inspector_task_id.is_some() {
-        inspector_targets(ctx, region)
-    } else {
-        card_targets(ctx, region)
-    };
-    let mut buttons = if let Some(targets) = targets {
-        let side_chat = targets.side_chat.map(|source| match source {
-            SideChatSource::Plan(decision_id) => ChatsAction::SideChatOnPassage {
-                decision_id,
-                text: text.to_string(),
-            }
-            .into(),
-            SideChatSource::Chat(chat_id) => ChatsAction::SideChatFromChat {
-                chat_id,
-                text: text.to_string(),
-            }
-            .into(),
-        });
-        quote_buttons(
+    let mut buttons = if let Some(field) = side_chat_field(ctx, region) {
+        vec![small_button(
             ctx,
-            targets.follow_up.as_deref(),
-            text,
-            Some(region),
-            side_chat,
+            "selection-quote",
+            "Quote",
+            ButtonVariant::Ghost,
+            Some(IconKind::Quote),
+            quote(ctx, &field, text, Some(region)),
         )
-    } else if !region.starts_with("artifact-passage-") {
-        Vec::new()
+        .with_tooltip("Quote (⌘⇧Q)")]
     } else {
-        return None;
+        let targets = if ctx.state.inspector_task_id.is_some() {
+            inspector_targets(ctx, region)
+        } else {
+            card_targets(ctx, region)
+        };
+        if let Some(targets) = targets {
+            let side_chat = targets.side_chat.map(|source| match source {
+                SideChatSource::Plan(decision_id) => ChatsAction::SideChatOnPassage {
+                    decision_id,
+                    text: text.to_string(),
+                }
+                .into(),
+                SideChatSource::Chat(chat_id) => ChatsAction::SideChatFromChat {
+                    chat_id,
+                    text: text.to_string(),
+                }
+                .into(),
+            });
+            quote_buttons(
+                ctx,
+                targets.follow_up.as_deref(),
+                text,
+                Some(region),
+                side_chat,
+            )
+        } else if !region.starts_with("artifact-passage-") {
+            Vec::new()
+        } else {
+            return None;
+        }
     };
     if let Some(define) = crate::features::define::define_button(ctx, selected) {
         buttons.push(define);

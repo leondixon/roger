@@ -65,6 +65,7 @@ fn render_full(
                 empty: Element::text("Nothing yet", TextStyle::default()).with_test_id("empty"),
                 below: None,
                 live_below: None,
+                trailing: None,
             },
         );
         let root = Element::column(Role::Window)
@@ -354,4 +355,53 @@ fn working_and_streaming_text_wrap_within_the_transcript_width() {
         })
         .expect("interrupted paint command");
     assert!(interrupted_cmd.wrap, "interrupted notice must wrap");
+}
+
+#[test]
+fn typing_dots_animate_while_replying_and_hide_when_done_errored_or_stopped() {
+    let entries = [said("m1", true, "Can you summarize this?")];
+
+    let mut waiting = render(Kind::Chat, &entries, Some(json!({})));
+    assert!(waiting.ui_tree.find_by_test_id("chat-working").is_some());
+    assert!(waiting.ui_tree.find_by_test_id("chat-typing-dots").is_some());
+    let phases: Vec<f32> = waiting
+        .interaction
+        .live
+        .iter()
+        .filter_map(|live| match live.motion {
+            roger_core::LiveMotion::Pulse(wave) => Some(wave.phase),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(phases.len(), 3, "expected 3 pulsing typing dots: {phases:?}");
+    assert_ne!(phases[0], phases[1]);
+    assert_ne!(phases[1], phases[2]);
+
+    let before = waiting.paint_list.clone();
+    waiting.repaint_live(0.35);
+    assert_ne!(before, waiting.paint_list, "typing dots should animate in place");
+
+    let streaming = render(Kind::Chat, &entries, Some(json!({"text": "Sure, here is"})));
+    assert!(streaming.ui_tree.find_by_test_id("chat-working").is_some());
+    assert!(streaming.ui_tree.find_by_test_id("chat-typing-dots").is_some());
+
+    let done = render(
+        Kind::Chat,
+        &[said("m1", true, "Can you summarize this?"), said("m2", false, "All done.")],
+        None,
+    );
+    assert!(done.ui_tree.find_by_test_id("chat-working").is_none());
+    assert!(done.ui_tree.find_by_test_id("chat-typing-dots").is_none());
+
+    let errored = render_full(Kind::Chat, &entries, &[], &[], None, Some("Network failed"));
+    assert!(errored.ui_tree.find_by_test_id("chat-working").is_none());
+    assert!(errored.ui_tree.find_by_test_id("chat-typing-dots").is_none());
+
+    let stopped = render(
+        Kind::Chat,
+        &entries,
+        Some(json!({"text": "Partial", "interrupted": true})),
+    );
+    assert!(stopped.ui_tree.find_by_test_id("chat-working").is_none());
+    assert!(stopped.ui_tree.find_by_test_id("chat-typing-dots").is_none());
 }
