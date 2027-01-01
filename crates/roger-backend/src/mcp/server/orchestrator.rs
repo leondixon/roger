@@ -70,7 +70,7 @@ pub struct OrchestratorMcpQuery {
 
 const REPLACES_DECISION_HELP: &str = "ID of this thread's waiting decision or plan card that this one corrects. The old card is closed when this one is shown.";
 const ARTIFACT_LINK_HELP: &str = "Link the words that mention an attached artifact as `[the events board](artifact:<ref>)`.";
-const TASK_COMPLETE_TOOL_DESC: &str = "Mark this task complete with a plain-English, domain-first outcome summary for the Review Card (Capabilities Added, Data Contracts when changed, and a compact `> [!TIP]` Why / Mental model note — attach structured `test_results` artifacts for test/check pills instead of a verbose Verification bullet list, omit empty sections, and skip file-by-file edit lists). task_id defaults to the caller's task.";
+const TASK_COMPLETE_TOOL_DESC: &str = "Mark this task complete with a plain-English, domain-first outcome summary for the Review Card (Capabilities Added, Data Contracts when changed, and a compact `> [!TIP]` Why / Mental model note — attach structured `test_results` artifacts for test/check pills instead of a verbose Verification bullet list, omit empty sections, and skip file-by-file edit lists). Never call this when you have open questions for the user or are waiting for Plan approval — call task_request_decision instead. task_id defaults to the caller's task.";
 
 fn ref_schema() -> Value {
     json!({
@@ -911,7 +911,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "task_request_decision",
-            "Pause this task and present a Stacked Plan Card (kind='plan', with a spec artifact and discrete open questions[]), a standalone mid-flight Decision Card (kind='decision'), or the one card with all sub-thread results (kind='results'). task_id defaults to the caller's task.",
+            "Pause this task and present a Stacked Plan Card (kind='plan', with a spec artifact and discrete open questions[]), a standalone mid-flight Decision Card (kind='decision'), or the one card with all sub-thread results (kind='results'). Always use this instead of task_complete whenever you have open questions or need user choices before proceeding. task_id defaults to the caller's task.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1300,6 +1300,170 @@ fn routing_warnings<'a>(
             )
         })
         .collect())
+}
+
+fn normalize_heading_label(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let body = if trimmed.starts_with('#') {
+        trimmed.trim_start_matches('#').trim()
+    } else if !is_list_item(trimmed)
+        && ((trimmed.starts_with("**") && trimmed.ends_with("**"))
+            || (trimmed.starts_with("**") && trimmed.ends_with(":**"))
+            || (trimmed.starts_with("**") && trimmed.ends_with("**:"))
+            || trimmed.ends_with(':'))
+    {
+        trimmed
+    } else {
+        return None;
+    };
+    let cleaned = body
+        .trim_matches(['*', '_', ':', '#', ' ', '\t'])
+        .to_ascii_lowercase();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn is_open_questions_heading(normalized: &str) -> bool {
+    const EXACT: [&str; 2] = ["question", "questions"];
+    const PHRASES: [&str; 11] = [
+        "open question",
+        "clarifying question",
+        "questions for",
+        "questions to ",
+        "questions before",
+        "decision needed",
+        "decisions needed",
+        "needs your decision",
+        "need your input",
+        "before proceeding",
+        "before building",
+    ];
+    EXACT.contains(&normalized) || PHRASES.iter().any(|p| normalized.contains(p))
+}
+
+fn is_list_item(trimmed: &str) -> bool {
+    if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
+        return true;
+    }
+    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 {
+        let rest = &trimmed[digits..];
+        return rest.starts_with(". ") || rest.starts_with(") ");
+    }
+    false
+}
+
+fn line_ends_with_question_mark(trimmed: &str) -> bool {
+    trimmed
+        .trim_end_matches(['*', '_', '"', '\'', ')', ']', ' ', '\t'])
+        .ends_with('?')
+}
+
+fn summary_has_open_questions(summary: &str, has_changes: bool) -> bool {
+    let mut in_fence = false;
+    let mut in_questions_section = false;
+    let mut trailing_question_bullets = 0usize;
+
+    for raw_line in summary.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() {
+            continue;
+        }
+        if let Some(heading) = normalize_heading_label(trimmed) {
+            if is_open_questions_heading(&heading) {
+                in_questions_section = true;
+                continue;
+            }
+            if trimmed.starts_with('#') {
+                in_questions_section = false;
+                continue;
+            }
+        }
+        if in_questions_section && trimmed.contains('?') {
+            return true;
+        }
+        if !has_changes && is_list_item(trimmed) && line_ends_with_question_mark(trimmed) {
+            trailing_question_bullets += 1;
+            if trailing_question_bullets >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn should_refuse_planning_task_complete(
+    task: &OrchTask,
+    has_changes: bool,
+    has_suggested_actions: bool,
+    has_spec_artifact: bool,
+) -> bool {
+    if task.parent_task_id.is_some()
+        || has_changes
+        || task.work_stage != "planning"
+        || task.status == OrchTaskStatus::NeedsDecision
+    {
+        return false;
+    }
+    if has_spec_artifact {
+        return true;
+    }
+    if has_suggested_actions {
+        return false;
+    }
+    !matches!(
+        task.work_type
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("plan_redteam")
+    )
+}
+
+fn check_task_complete_not_asking_questions(
+    task: &OrchTask,
+    summary: &str,
+    has_changes: bool,
+    has_suggested_actions: bool,
+    has_spec_artifact: bool,
+) -> Result<(), String> {
+    if task.parent_task_id.is_some() {
+        return Ok(());
+    }
+    if summary_has_open_questions(summary, has_changes) {
+        if has_changes {
+            return Err(
+                "Your summary contains open questions for the user. Do not ask questions in `task_complete` (which renders a Review card without interactive options). Call `task_request_decision` (`kind: \"decision\"` with structured `options[]` or `questions[]`) to settle them first, or remove the open questions if no decision is needed."
+                    .to_string(),
+            );
+        }
+        return Err(
+            "Your summary contains open questions for the user. Do not ask questions in `task_complete` (which renders a Review card without interactive options). Call `task_request_decision` instead — use `kind: \"plan\"` with a `spec` artifact and discrete `questions[]` for a plan, or `kind: \"decision\"` with `options[]` / `questions[]` for standalone questions."
+                .to_string(),
+        );
+    }
+    if should_refuse_planning_task_complete(
+        task,
+        has_changes,
+        has_suggested_actions,
+        has_spec_artifact,
+    ) {
+        return Err(
+            "This thread is in planning with no approved plan or code changes. Present your plan with `task_request_decision` (`kind: \"plan\"`, attaching a `spec` artifact and any discrete open `questions[]`) instead of `task_complete`."
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 fn parse_ids_input(args: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
@@ -3329,11 +3493,6 @@ async fn execute_tool(
             if let Err(e) = check_card_links(&state.db, &task.id, &args, &art_inputs) {
                 return ToolOutput::err(e);
             }
-            let artifacts =
-                match persist_inline_artifacts(state, &task.id, &task.title, None, art_inputs) {
-                    Ok(a) => a,
-                    Err(e) => return ToolOutput::err(e),
-                };
             let suggested_actions = match parse_suggested_actions_input(&args) {
                 Ok(a) => a,
                 Err(e) => return ToolOutput::err(e),
@@ -3346,6 +3505,27 @@ async fn execute_tool(
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Task completed".to_string());
+            let has_changes = has_unmerged_changes(state, &task).await;
+            let has_suggested_actions = suggested_actions
+                .as_ref()
+                .is_some_and(|items| !items.is_empty());
+            let has_spec_artifact = art_inputs
+                .iter()
+                .any(|a| normalize_artifact_kind(&a.kind).as_deref() == Ok("spec"));
+            if let Err(e) = check_task_complete_not_asking_questions(
+                &task,
+                &summary,
+                has_changes,
+                has_suggested_actions,
+                has_spec_artifact,
+            ) {
+                return ToolOutput::err(e);
+            }
+            let artifacts =
+                match persist_inline_artifacts(state, &task.id, &task.title, None, art_inputs) {
+                    Ok(a) => a,
+                    Err(e) => return ToolOutput::err(e),
+                };
             if task.is_turbo_lead() {
                 match crate::coordination::orchestrator::turbo::missing_slices_note(state, &task)
                     .await
@@ -3355,15 +3535,13 @@ async fn execute_tool(
                     Err(e) => return ToolOutput::err(e),
                 }
             }
-            // With its turn still open the worker's final checks are running. Research that
-            // changed nothing has nothing to check.
             let turn_open = state.orchestrator.is_task_active(&task.id).await;
             let shell_loop_active =
                 task.has_active_loop() && task.loop_mode() == LoopMode::ShellCheck;
             let nothing_to_test = turn_open
                 && !shell_loop_active
                 && task.work_stage == "research"
-                && !has_unmerged_changes(state, &task).await;
+                && !has_changes;
             let status = if nothing_to_test {
                 OrchTaskStatus::Completed
             } else {
