@@ -2161,6 +2161,136 @@ fn fixing_the_classification_is_still_reachable_from_the_chip() {
     assert!(requests(&mut app).is_empty());
 }
 
+fn thread_card_state(task_id: &str) -> AppState {
+    let mut state = loaded();
+    for task in &mut state.tasks {
+        task.routing_slot = Some(RoutingSlot::Medium);
+    }
+    state.features.settings.models = Some(IntegrationsModelsResponse {
+        claude_code: ProviderModelsGroup {
+            available: true,
+            ..Default::default()
+        },
+        antigravity: ProviderModelsGroup {
+            available: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    state.apply_action(UiAction::OpenThreadCard(task_id.into()));
+    state.take_effects();
+    state
+}
+
+#[test]
+fn a_running_thread_card_header_switches_models_mid_flight() {
+    let mut app = harness(thread_card_state("t1"));
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "card-model-flag", "label_contains": "claude-sonnet" },
+            { "op": "click", "test_id": "card-model-flag" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "model-active-preset", "label_contains": "Active preset" },
+            { "op": "assert_node", "test_id": "model-current", "checked": true }
+        ]),
+    );
+    shots(&mut app, "card-model-menu");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": gemini().0 },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "model-apply-next", "label_contains": "After this turn" },
+            { "op": "assert_node", "test_id": "model-apply-now", "label_contains": "Stop and switch now" }
+        ]),
+    );
+    shots(&mut app, "card-model-menu-apply");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "model-back" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "model-current" },
+            { "op": "click", "test_id": gemini().0 },
+            { "op": "wait", "seconds": 1 },
+            { "op": "click", "test_id": "model-apply-now" }
+        ]),
+    );
+    let command = TaskCommand::SwitchModel {
+        task_id: "t1".into(),
+        body: SwitchTaskModelBody {
+            agent_id: Some("agy".into()),
+            model: Some(gemini().1),
+            when: ModelSwitchWhen::Now,
+            continue_last: true,
+        },
+    };
+    assert_eq!(requests(&mut app), [command.clone().into()]);
+
+    let mut updated = app.state().task_by_id("t1").unwrap().clone();
+    updated.agent_id = "agy".into();
+    updated.model = gemini().1;
+    let reply = SwitchTaskModelResponse {
+        task: updated,
+        change: Some(switched("c1", true, RECENT)),
+    };
+    app.state_mut().apply_response(
+        &command.into(),
+        ApiResponse::Task(TaskReply::SwitchModel(Box::new(reply))),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "card-model-flag", "label_contains": "Neon" },
+            { "op": "assert_node", "test_id": "card-model-pinned" }
+        ]),
+    );
+}
+
+#[test]
+fn a_running_thread_card_header_queues_next_turn_and_shows_next_badge() {
+    let mut app = harness(thread_card_state("t1"));
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "card-model-flag" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "click", "test_id": gemini().0 },
+            { "op": "wait", "seconds": 1 },
+            { "op": "click", "test_id": "model-apply-next" }
+        ]),
+    );
+    let command = TaskCommand::SwitchModel {
+        task_id: "t1".into(),
+        body: SwitchTaskModelBody {
+            agent_id: Some("agy".into()),
+            model: Some(gemini().1),
+            when: ModelSwitchWhen::NextTurn,
+            continue_last: false,
+        },
+    };
+    assert_eq!(requests(&mut app), [command.clone().into()]);
+
+    let task = app.state().task_by_id("t1").unwrap().clone();
+    let reply = SwitchTaskModelResponse {
+        task,
+        change: Some(switched("c1", false, RECENT)),
+    };
+    app.state_mut().apply_response(
+        &command.into(),
+        ApiResponse::Task(TaskReply::SwitchModel(Box::new(reply))),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "card-model-next", "label_contains": "next:" }
+        ]),
+    );
+}
+
 fn with_outdated_worker(active_slots: usize) -> AppState {
     let mut state = with_usage_and_load();
     state.workers[0].update_available = true;

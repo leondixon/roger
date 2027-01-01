@@ -37,6 +37,11 @@ pub enum DockAction {
     FlagSubmit,
     CloseFlag,
     ModelMenu(String),
+    CardModelMenu {
+        task_id: String,
+        menu_id: String,
+        anchor_id: String,
+    },
     ModelMenuBack,
     PickModel {
         task_id: String,

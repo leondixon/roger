@@ -1651,6 +1651,9 @@ fn the_model_on_a_review_card_opens_the_wrong_model_dialog_for_that_thread() {
             { "op": "assert_absent", "test_id": "dock-flag" },
             { "op": "click", "test_id": "card-model-flag" },
             { "op": "wait", "seconds": 0.4 },
+            { "op": "assert_node", "test_id": "model-fix" },
+            { "op": "click", "test_id": "model-fix" },
+            { "op": "wait", "seconds": 0.4 },
             { "op": "assert_node", "test_id": "dock-flag-submit" }
         ]),
     );

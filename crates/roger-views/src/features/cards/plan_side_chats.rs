@@ -20,7 +20,8 @@ use roger_kit::{
 };
 use roger_layout::{Align, Dim, Element, ElementKind, Justify, LayoutStyle};
 use roger_protocol::{
-    OrchDecision, OrchPlanSideChat, PatchSideChatModelBody, PlanCommand, StreamTarget,
+    OrchDecision, OrchPlanSideChat, OrchPlanSideChatEdit, PatchSideChatModelBody, PlanCommand,
+    StreamTarget,
 };
 use roger_state::fields::chat_field;
 use roger_state::logic::integrations::models::{
@@ -28,7 +29,8 @@ use roger_state::logic::integrations::models::{
     resolve_side_chat_effort_picker, resolve_side_chat_model_display, strip_effort_label_suffix,
 };
 use roger_state::logic::plan::plan_side_chats::{
-    active_edit_count, resolve_effective_plan, side_chats_for_decision, EffectivePlan,
+    active_edit_count, group_edits_by_message, resolve_effective_plan, side_chats_for_decision,
+    EffectivePlan,
 };
 use roger_state::DeckCard;
 use roger_text::md::{self, Block, Inline, MdOptions};
@@ -716,140 +718,166 @@ fn row(padding_y: f32) -> Element {
     )
 }
 
-fn edits(ctx: &RenderCtx<'_>, mut body: Element, chat: &OrchPlanSideChat) -> Element {
+fn edit_card(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, edit: &OrchPlanSideChatEdit) -> Element {
     let tokens = ctx.tokens;
-    for edit in &chat.edits {
-        let test_id = format!("plan-side-undo-{}", edit.id);
-        let text = if edit.undone { "Redo" } else { "Undo" };
-        let toggle = PlanCommand::UndoSideChatEdit {
-            decision_id: chat.decision_id.clone(),
-            chat_id: chat.id.clone(),
-            edit_id: edit.id.clone(),
-            undone: !edit.undone,
-        };
-        let icon = if edit.undone {
-            IconKind::Redo2
-        } else {
-            IconKind::Undo2
-        };
-        let dot_color = if edit.undone {
-            tokens.text_muted.with_alpha(0.45)
-        } else if chat.applied_live {
-            tokens.success
-        } else {
-            tokens.spark
-        };
-        let section_heading = edit
-            .spec_edits
-            .first()
-            .and_then(|e| e.section_heading.as_deref())
-            .or(chat.section_heading.as_deref());
-        let mut head = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .gap(8.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            )
-            .child(
-                Element::container(Role::Region)
-                    .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
-                    .with_background(dot_color)
-                    .with_radius(2.5),
-            )
-            .child(
-                paragraph(
-                    edit.summary.as_str(),
-                    11.5,
-                    if edit.undone {
-                        tokens.text_muted
-                    } else {
-                        tokens.text_primary
-                    },
-                    1.35,
-                )
-                .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
-            )
-            .child(action_button(
-                ctx,
-                &test_id,
-                text,
-                ButtonVariant::Ghost,
-                Some(icon),
-                UiAction::run(toggle),
-                chat.status != "open",
-            ));
-        if chat.applied_live {
-            if let Some(heading) = section_heading.filter(|h| !h.trim().is_empty()) {
-                let jump_id = format!("plan-side-edit-jump-{}", edit.id);
-                let jump_hovered = ctx.is_hovered(&jump_id);
-                let fg = if jump_hovered {
-                    tokens.text_strong
-                } else {
+    let card_id = format!("plan-side-edit-{}", edit.id);
+    let test_id = format!("plan-side-undo-{}", edit.id);
+    let text = if edit.undone { "Redo" } else { "Undo" };
+    let toggle = PlanCommand::UndoSideChatEdit {
+        decision_id: chat.decision_id.clone(),
+        chat_id: chat.id.clone(),
+        edit_id: edit.id.clone(),
+        undone: !edit.undone,
+    };
+    let icon = if edit.undone {
+        IconKind::Redo2
+    } else {
+        IconKind::Undo2
+    };
+    let dot_color = if edit.undone {
+        tokens.text_muted.with_alpha(0.45)
+    } else if chat.applied_live {
+        tokens.success
+    } else {
+        tokens.spark
+    };
+    let section_heading = edit
+        .spec_edits
+        .first()
+        .and_then(|e| e.section_heading.as_deref())
+        .or(chat.section_heading.as_deref());
+    let mut head = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                .with_background(dot_color)
+                .with_radius(2.5),
+        )
+        .child(
+            paragraph(
+                edit.summary.as_str(),
+                11.5,
+                if edit.undone {
                     tokens.text_muted
-                };
-                head = head.child(
-                    Element::row(Role::Button)
-                        .with_test_id(&jump_id)
-                        .with_label(format!("Jump to {heading}"))
-                        .with_tooltip(format!("View {heading} in plan"))
-                        .with_action(
-                            CardsAction::ViewInPlan {
-                                decision_id: chat.decision_id.clone(),
-                                heading: Some(heading.to_string()),
-                            }
-                            .into(),
-                        )
-                        .with_focusable(true)
-                        .with_focused(ctx.is_focused(&jump_id))
-                        .with_cursor(CursorKind::Pointer)
-                        .with_style(
-                            LayoutStyle::row()
-                                .padding(Edges::xy(4.0, 2.0))
-                                .align(Align::Center)
-                                .shrink(0.0),
-                        )
-                        .with_radius(4.0)
-                        .child(Element::icon(IconKind::ArrowUpRight, fg, 12.0)),
-                );
-            }
-        }
-        let mut card = Element::column(Role::Region)
-            .with_label(format!("Edit: {}", edit.summary))
-            .with_style(
-                LayoutStyle::column()
-                    .w_full()
-                    .padding(Edges::xy(10.0, 7.0))
-                    .gap(6.0)
-                    .shrink(0.0),
+                } else {
+                    tokens.text_primary
+                },
+                1.35,
             )
-            .with_background(tokens.bg_elevated)
-            .with_border(Border::new(1.0, tokens.border_subtle))
-            .with_radius(8.0)
-            .child(head);
-        if !chat.applied_live && !edit.undone {
-            for block in edit_blocks(ctx, &edit.spec_edits) {
-                card = card.child(block);
-            }
+            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+        )
+        .child(action_button(
+            ctx,
+            &test_id,
+            text,
+            ButtonVariant::Ghost,
+            Some(icon),
+            UiAction::run(toggle),
+            chat.status != "open",
+        ));
+    if chat.applied_live {
+        if let Some(heading) = section_heading.filter(|h| !h.trim().is_empty()) {
+            let jump_id = format!("plan-side-edit-jump-{}", edit.id);
+            let jump_hovered = ctx.is_hovered(&jump_id);
+            let fg = if jump_hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_muted
+            };
+            head = head.child(
+                Element::row(Role::Button)
+                    .with_test_id(&jump_id)
+                    .with_label(format!("Jump to {heading}"))
+                    .with_tooltip(format!("View {heading} in plan"))
+                    .with_action(
+                        CardsAction::ViewInPlan {
+                            decision_id: chat.decision_id.clone(),
+                            heading: Some(heading.to_string()),
+                        }
+                        .into(),
+                    )
+                    .with_focusable(true)
+                    .with_focused(ctx.is_focused(&jump_id))
+                    .with_cursor(CursorKind::Pointer)
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(Edges::xy(4.0, 2.0))
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_radius(4.0)
+                    .child(Element::icon(IconKind::ArrowUpRight, fg, 12.0)),
+            );
         }
-        body = body.child(card);
     }
-    body
+    let mut card = Element::column(Role::Region)
+        .with_test_id(card_id)
+        .with_label(format!("Edit: {}", edit.summary))
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(10.0, 7.0))
+                .gap(6.0)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(8.0)
+        .child(head);
+    if !chat.applied_live && !edit.undone {
+        for block in edit_blocks(ctx, &edit.spec_edits) {
+            card = card.child(block);
+        }
+    }
+    card
 }
 
-fn has_after_messages(chat: &OrchPlanSideChat, has_live: bool) -> bool {
+fn edit_cards(
+    ctx: &RenderCtx<'_>,
+    chat: &OrchPlanSideChat,
+    edits: &[&OrchPlanSideChatEdit],
+) -> Option<Element> {
+    if edits.is_empty() {
+        return None;
+    }
+    let mut column = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0));
+    for edit in edits {
+        column = column.child(edit_card(ctx, chat, edit));
+    }
+    Some(column)
+}
+
+fn has_after_messages(
+    chat: &OrchPlanSideChat,
+    unlinked_edits: &[&OrchPlanSideChatEdit],
+    has_live: bool,
+) -> bool {
     (chat.working && !has_live)
         || (chat.error.is_some() && !chat.working)
-        || !chat.edits.is_empty()
+        || !unlinked_edits.is_empty()
         || chat.conflict_note.is_some()
 }
 
-fn after_messages(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, show_working: bool) -> Element {
+fn after_messages(
+    ctx: &RenderCtx<'_>,
+    chat: &OrchPlanSideChat,
+    unlinked_edits: &[&OrchPlanSideChatEdit],
+    show_working: bool,
+) -> Option<Element> {
     let tokens = ctx.tokens;
     let mut column = Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().gap(12.0).shrink(0.0));
+    let mut has_any = false;
     if chat.working && show_working {
+        has_any = true;
         let progress = ctx.state.plan_side_chat_progress(&chat.id);
         let preview = progress.map_or("", |p| p.preview.as_str());
         if !preview.is_empty() {
@@ -866,6 +894,7 @@ fn after_messages(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, show_working: bo
         column = column.child(typing_indicator(ctx, "plan-side-working", activity));
     }
     if let Some(error) = chat.error.as_deref().filter(|_| !chat.working) {
+        has_any = true;
         let retry = PlanCommand::RetrySideChat {
             decision_id: chat.decision_id.clone(),
             chat_id: chat.id.clone(),
@@ -896,10 +925,28 @@ fn after_messages(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, show_working: bo
                 )),
         );
     }
-    let body = edits(ctx, column, chat);
-    match chat.conflict_note.as_deref() {
-        Some(note) => body.child(paragraph(note, 12.0, tokens.warning, 1.4)),
-        None => body,
+    if let Some(cards) = edit_cards(ctx, chat, unlinked_edits) {
+        has_any = true;
+        column = column.child(cards);
+    }
+    if let Some(note) = chat.conflict_note.as_deref() {
+        has_any = true;
+        column = column.child(paragraph(note, 12.0, tokens.warning, 1.4));
+    }
+    has_any.then_some(column)
+}
+
+fn stack_optional(first: Option<Element>, second: Option<Element>, gap: f32) -> Option<Element> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().gap(gap).shrink(0.0))
+                .child(a)
+                .child(b),
+        ),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
     }
 }
 
@@ -908,6 +955,8 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     let target = StreamTarget::PlanSideChat {
         chat_id: chat.id.clone(),
     };
+    let grouped = group_edits_by_message(chat);
+    let live = ctx.state.shown_reply(&target);
     let entries: Vec<Entry<'_>> = chat
         .messages
         .iter()
@@ -921,9 +970,13 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         .collect();
     let count = entries.len();
     let below = |at: usize| {
-        chat.messages
-            .get(at)
-            .and_then(|message| thread_proposal_list(ctx, &message.thread_proposals))
+        let message = chat.messages.get(at)?;
+        let edits = grouped
+            .by_message_id
+            .get(message.id.as_str())
+            .and_then(|list| edit_cards(ctx, chat, list));
+        let proposals = thread_proposal_list(ctx, &message.thread_proposals);
+        stack_optional(edits, proposals, 10.0)
     };
     let empty = if count == 0 {
         let mut intro = Element::column(Role::Region)
@@ -1040,9 +1093,8 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let live_below = || thread_proposal_list(ctx, live_proposals);
-    let live = ctx.state.shown_reply(&target);
-    let show_trailing = has_after_messages(chat, live.is_some());
-    let trailing = || Some(after_messages(ctx, chat, live.is_none()));
+    let show_trailing = has_after_messages(chat, &grouped.unlinked, live.is_some());
+    let trailing = || after_messages(ctx, chat, &grouped.unlinked, live.is_none());
     body.child(transcript(
         ctx,
         Transcript {
