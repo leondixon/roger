@@ -10,7 +10,7 @@ use super::head::{
 };
 use super::hold::hold_bar;
 use super::mcp::build_mcp_setup_card;
-use super::note::make_card_text_selectable;
+use super::note::{make_card_text_selectable, make_selectable};
 use super::permission::build_permission_card;
 use super::plan::build_plan_card;
 use super::plan_side_chats::{shown_side_chat, side_chat_content_width, STACK_BELOW};
@@ -28,8 +28,8 @@ use super::workspace_repo::build_workspace_repo_card;
 use crate::features::status_chips::status_chip;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CanvasMode, CanvasStyle, ChatPane, Color, CursorKind, Ease, Edges, FontKind,
-    CompactTab, FontWeight, IconKind, ResolvedTokens, Role, ScrollAxis, Shadow, ShellAction,
+    Border, CanvasMode, CanvasStyle, ChatPane, Color, CursorKind, DocumentsAction, Ease, Edges, FontKind,
+    CompactTab, FontWeight, IconKind, MdEvent, NativeAction, ResolvedTokens, Role, ScrollAxis, Shadow, ShellAction,
     TextAlign, TextStyle, ThreadsDockView, UiAction,
 };
 use roger_kit::{
@@ -917,7 +917,13 @@ pub(super) fn build_card_head(
         } else {
             measure_head_text(&ticket, FontKind::Mono.normal(), 11.0, FontWeight::Medium)
         };
-        let ticket_el = if is_issue_key {
+        let issue_url = ctx
+            .state
+            .issue_link(&ticket)
+            .filter(|_| is_issue_key && card.kind == DeckCardKind::Plan);
+        let ticket_el = if let Some(url) = issue_url {
+            issue_link(ctx, ticket, url)
+        } else if is_issue_key {
             crate::features::status_chips::issue_linked_text(
                 ctx,
                 &ticket,
@@ -975,10 +981,10 @@ pub(super) fn build_card_head(
         ));
     }
 
-    if let Some(branch) = task
+    let branch = task
         .and_then(|t| t.branch.as_deref())
-        .filter(|s| !s.is_empty())
-    {
+        .filter(|s| !s.is_empty());
+    if let Some(branch) = branch.filter(|_| card.kind != DeckCardKind::Plan) {
         let width =
             15.0 + measure_head_text(branch, FontKind::Mono.normal(), 11.0, FontWeight::Regular);
         items.push(HeadItem::new(
@@ -1086,6 +1092,19 @@ pub(super) fn build_card_head(
             tokens,
         ), &card.task_id));
 
+    if card.kind == DeckCardKind::Plan {
+        let meta = ticket_item
+            .into_iter()
+            .chain(auto_fix_item)
+            .chain(source_items)
+            .chain(title_item)
+            .chain(items)
+            .chain(branch.map(|branch| branch_copy(ctx, &card.task_id, branch)))
+            .collect();
+        return plan_head(ctx, card, kind_item.element, right.child(pos_el), meta)
+            .children(task.and_then(|t| super::head::node_menu(ctx, t)));
+    }
+
     if ctx.is_compact() {
         let lead = std::iter::once(kind_item)
             .chain(ticket_item)
@@ -1098,26 +1117,6 @@ pub(super) fn build_card_head(
             .map(|item| item.element)
             .collect();
         let title = title_item.map(|item| item.element);
-        let title = if has_stepper {
-            let mut title = title.unwrap_or_else(roger_kit::spacer);
-            title.style.flex_grow = 1.0;
-            title.style.flex_shrink = 1.0;
-            title.style.max_width = Dim::Percent(100.0);
-            title.style.min_width = Dim::Px(0.0);
-            Some(
-                Element::row(Role::Region)
-                    .with_style(
-                        LayoutStyle::row()
-                            .w_full()
-                            .align(Align::Center)
-                            .gap(8.0),
-                    )
-                    .child(title)
-                    .child(pos_el),
-            )
-        } else {
-            title
-        };
         let head = compact_head(ctx, "card-head", &card.id, lead, vec![right], title, chips);
         return head.children(task.and_then(|t| super::head::node_menu(ctx, t)));
     }
@@ -1159,6 +1158,167 @@ pub(super) fn build_card_head(
         .child(left)
         .child(right)
         .children(task.and_then(|t| super::head::node_menu(ctx, t)))
+}
+
+const BRANCH_MAX_WIDTH: f32 = 220.0;
+
+fn issue_link(ctx: &RenderCtx<'_>, key: String, url: String) -> Element {
+    let tokens = ctx.tokens;
+    let test_id = "plan-ticket-open";
+    let lit = ctx.is_hovered(test_id) || ctx.is_focused(test_id);
+    let color = if lit {
+        tokens.accent_text
+    } else {
+        tokens.text_primary
+    };
+    Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(format!("Open {key} in Linear"))
+        .with_tooltip(format!("Open {key} in Linear"))
+        .with_action(UiAction::Native(NativeAction::OpenExternal(url)))
+        .with_focusable(true)
+        .with_focused(ctx.is_focused(test_id))
+        .with_cursor(CursorKind::Pointer)
+        .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
+        .child(Element::text(
+            key,
+            head_text_style(FontKind::Sans, FontWeight::SemiBold, color),
+        ))
+}
+
+fn branch_copy(ctx: &RenderCtx<'_>, task_id: &str, branch: &str) -> HeadItem {
+    let tokens = ctx.tokens;
+    let test_id = "plan-branch-copy";
+    let document = format!("plan-branch:{task_id}");
+    let copied = ctx.state.is_copied(&document);
+    let lit = ctx.is_hovered(test_id) || ctx.is_focused(test_id);
+    let (icon, text, color) = if copied {
+        (IconKind::Check, "Copied", tokens.success)
+    } else if lit {
+        (IconKind::GitBranch, branch, tokens.text_primary)
+    } else {
+        (IconKind::GitBranch, branch, tokens.text_muted)
+    };
+    let width = (15.0
+        + measure_head_text(text, FontKind::Mono.normal(), 11.0, FontWeight::Regular))
+    .ceil()
+    .min(BRANCH_MAX_WIDTH);
+    let mut style = LayoutStyle::row()
+        .gap(4.0)
+        .align(Align::Center)
+        .min_w(0.0)
+        .shrink(1.0)
+        .clip();
+    style.max_width = Dim::Px(BRANCH_MAX_WIDTH);
+    let element = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(if copied {
+            "Copied".to_string()
+        } else {
+            format!("Copy branch {branch}")
+        })
+        .with_tooltip(branch)
+        .with_action(
+            DocumentsAction::Event {
+                document: document.clone(),
+                task_id: None,
+                chat_id: None,
+                event: MdEvent::CopyCode {
+                    block: document,
+                    code: branch.to_string(),
+                },
+            }
+            .into(),
+        )
+        .with_focusable(true)
+        .with_focused(ctx.is_focused(test_id))
+        .with_cursor(CursorKind::Pointer)
+        .with_style(style)
+        .child(Element::icon(icon, color, 11.0))
+        .child(
+            Element::text(
+                text,
+                head_text_style(FontKind::Mono, FontWeight::Regular, color),
+            )
+            .ellipsis(),
+        );
+    HeadItem::new(element, width)
+}
+
+fn plan_head(
+    ctx: &RenderCtx<'_>,
+    card: &DeckCard,
+    status: Element,
+    controls: Element,
+    meta: Vec<HeadItem>,
+) -> Element {
+    let title = make_selectable(
+        Element::text(
+            card.title.clone(),
+            TextStyle {
+                font: FontKind::Sans,
+                size: 17.0,
+                weight: FontWeight::SemiBold,
+                line_height: 1.32,
+                color: ctx.tokens.text_strong,
+                align: TextAlign::Left,
+                wrap: true,
+            },
+        )
+        .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0))
+        .with_letter_spacing_em(-0.018)
+        .with_role(Role::Heading),
+        format!("plan-title-{}", card.id),
+    );
+    if ctx.is_compact() {
+        let chips = meta.into_iter().map(|item| item.element).collect();
+        return compact_head(
+            ctx,
+            "card-head",
+            &card.id,
+            vec![status],
+            vec![controls],
+            Some(title),
+            chips,
+        );
+    }
+    let (wide, compare_wide) = card_widths(ctx, card);
+    let meta = wrap_head_items(
+        meta,
+        deck_card_inner_width(ctx, wide, compare_wide),
+        ctx.tokens,
+    );
+    let top = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .align(Align::Start)
+                .gap(16.0)
+                .shrink(0.0),
+        )
+        .child(title)
+        .child(
+            hstack(12.0)
+                .with_style(LayoutStyle::row().gap(12.0).align(Align::Center).shrink(0.0))
+                .child(status)
+                .child(controls),
+        );
+    Element::column(Role::Region)
+        .with_test_id("card-head")
+        .with_normal_tracking()
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(22.0, 12.0))
+                .gap(5.0)
+                .shrink(0.0),
+        )
+        .child(top)
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().shrink(0.0))
+                .child(meta),
+        )
 }
 
 pub(super) fn card_relations(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {

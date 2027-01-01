@@ -201,15 +201,12 @@ fn jumping_to_a_plan_quote_switches_section_highlights_and_scrolls() {
         .plan_view
         .as_ref()
         .expect("plan view loaded");
-    let open = state.plan_open_section("d1", view).expect("open section");
-    let refunds_id = view
+    let refunds = view
         .sections
         .iter()
         .find(|s| s.heading == "Refunds")
-        .expect("refunds section")
-        .id
-        .clone();
-    assert_eq!(open, refunds_id);
+        .expect("refunds section");
+    assert!(state.plan_section_expanded("d1", view, refunds));
     assert_eq!(
         state.features.chats.highlighted_quote.as_deref(),
         Some("Round at the end of the sale.")

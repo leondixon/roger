@@ -262,6 +262,15 @@ impl AppState {
             .or_else(|| issue_url(reference, self.features.linear.workspace.as_ref()))
     }
 
+    pub fn issue_link(&self, key: &str) -> Option<String> {
+        let mut assigned = self.linear_issues.iter();
+        assigned
+            .find(|issue| issue.identifier.eq_ignore_ascii_case(key))
+            .map(|issue| issue.url.clone())
+            .filter(|url| !url.is_empty())
+            .or_else(|| self.reference_url(key))
+    }
+
     pub fn linear_relations(&self, issue_key: &str) -> BlockingRelations<'_> {
         let key = issue_key.trim().to_uppercase();
         let answered = self

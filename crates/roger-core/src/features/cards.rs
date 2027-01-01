@@ -140,7 +140,6 @@ pub enum CardsAction {
     AskClose(String),
     KeepOpen,
     OpenDeckCard(usize),
-    ToggleTicketContext(String),
     OpenCatchUp(String),
     CloseCatchUp(String),
     RefreshCatchUp(String),
@@ -151,7 +150,7 @@ pub enum CardsAction {
     TogglePlanChanges(String),
     TogglePlanCompare(String),
     TogglePlanSummary(String),
-    SelectPlanSection {
+    TogglePlanSection {
         decision_id: String,
         section_id: String,
     },

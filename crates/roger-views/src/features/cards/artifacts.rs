@@ -73,7 +73,6 @@ pub fn build_plan_artifact_stage_content(
     decision: &OrchDecision,
     task_id: &str,
     on_document_step: bool,
-    older_pinned: bool,
 ) -> Option<Element> {
     let spec = ctx.state.plan_artifact(&decision.id, task_id);
     let document = spec.filter(|spec| ctx.state.artifact_text(&spec.id).is_some());
@@ -83,7 +82,6 @@ pub fn build_plan_artifact_stage_content(
             ctx,
             decision,
             document.map(|spec| spec.id.as_str()),
-            older_pinned,
         ),
     }
 }
@@ -94,23 +92,14 @@ pub fn build_plan_artifact_stage(
     task_id: &str,
     on_document_step: bool,
 ) -> Option<Element> {
-    build_plan_artifact_stage_content(ctx, decision, task_id, on_document_step, false).map(padded)
+    build_plan_artifact_stage_content(ctx, decision, task_id, on_document_step).map(padded)
 }
 
 pub fn build_decision_artifact_stage(
     ctx: &RenderCtx<'_>,
     decision: &OrchDecision,
 ) -> Option<Element> {
-    pills_of_decision_stage(ctx, decision, None, false).map(padded)
-}
-
-pub(super) fn plan_older_button(ctx: &RenderCtx<'_>, decision: &OrchDecision) -> Option<Element> {
-    let shown = ctx
-        .state
-        .card_artifacts(&decision.task_id, Some(&decision.id))?;
-    let latest = shown.latest.clone().filter(|_| shown.hidden > 0)?;
-    let open_all = InspectorAction::OpenAllArtifacts(latest).into();
-    Some(older_button(ctx, shown.hidden, open_all).0)
+    pills_of_decision_stage(ctx, decision, None).map(padded)
 }
 
 fn older_button(ctx: &RenderCtx<'_>, hidden: usize, open_all: UiAction) -> (Element, f32) {
@@ -124,7 +113,6 @@ fn pills_of_decision_stage(
     ctx: &RenderCtx<'_>,
     decision: &OrchDecision,
     excluded: Option<&str>,
-    older_pinned: bool,
 ) -> Option<Element> {
     let state = ctx.state;
     let shown = state.card_artifacts(&decision.task_id, Some(&decision.id))?;
@@ -141,7 +129,7 @@ fn pills_of_decision_stage(
             artifacts,
             explainer: explainers.get(&decision.id),
             explain: Some(ArtifactStageAction::RetryPlanExplainer(decision.id.clone()).into()),
-            hidden: if older_pinned { 0 } else { shown.hidden },
+            hidden: shown.hidden,
             open_all: shown
                 .latest
                 .clone()
