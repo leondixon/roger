@@ -383,7 +383,7 @@ mod tests {
 
         let npx = find_in_home(&home, "npx").unwrap();
         let out = std::process::Command::new(&npx)
-            .env("PATH", path_with_node_dirs(&home, Some("/usr/bin:/bin".into())))
+            .env("PATH", path_with_node_dirs(&home, Some(home.join("empty").into())))
             .output()
             .unwrap();
         std::fs::remove_dir_all(&home).unwrap();
