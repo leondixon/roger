@@ -1413,6 +1413,33 @@ pub async fn record_self_check_retry(
     }
 }
 
+fn stop_loop_on_dispatch_error(
+    state: &AppState,
+    task_id: &str,
+    mut loop_state: OrchLoopState,
+    err: &str,
+) -> Result<(), String> {
+    loop_state.phase = LoopPhase::Stopped;
+    loop_state.stop_reason = Some(LoopStopReason::TurnError);
+    loop_state.stop_after_current = false;
+    if let Some(updated) = store::update_task(
+        &state.db,
+        task_id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Paused),
+            current_activity: Some(None),
+            error: Some(Some(err.to_string())),
+            loop_state: Some(Some(loop_state)),
+            ..Default::default()
+        },
+    )? {
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+    }
+    Ok(())
+}
+
 pub async fn handle_turn_finished(
     state: &AppState,
     task_id: &str,
@@ -1471,6 +1498,25 @@ pub async fn handle_turn_finished(
             }
 
             if loop_state.phase == LoopPhase::WaitingRetry {
+                if loop_state.stop_after_current {
+                    loop_state.phase = LoopPhase::Stopped;
+                    loop_state.stop_reason = Some(LoopStopReason::UserStopped);
+                    loop_state.stop_after_current = false;
+                    if let Some(updated) = store::update_task(
+                        &state.db,
+                        task_id,
+                        UpdateOrchTaskParams {
+                            current_activity: Some(None),
+                            loop_state: Some(Some(loop_state)),
+                            ..Default::default()
+                        },
+                    )? {
+                        state
+                            .orchestrator
+                            .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                    }
+                    return Ok(false);
+                }
                 let (user_note, attachments) = take_queued_user_notes(state, task_id);
                 let prompt = build_self_check_retry_prompt(
                     &config,
@@ -1479,7 +1525,10 @@ pub async fn handle_turn_finished(
                     user_note.as_deref(),
                     None,
                 );
-                dispatch_next_iteration(state, task_id, prompt, attachments).await?;
+                if let Err(err) = dispatch_next_iteration(state, task_id, prompt, attachments).await
+                {
+                    stop_loop_on_dispatch_error(state, task_id, loop_state, &err)?;
+                }
                 return Ok(true);
             }
 
@@ -1552,7 +1601,11 @@ pub async fn handle_turn_finished(
                         user_note.as_deref(),
                         escalation_note.as_deref(),
                     );
-                    dispatch_next_iteration(state, task_id, prompt, attachments).await?;
+                    if let Err(err) =
+                        dispatch_next_iteration(state, task_id, prompt, attachments).await
+                    {
+                        stop_loop_on_dispatch_error(state, task_id, loop_state, &err)?;
+                    }
                     Ok(true)
                 }
                 LoopDecision::StopAndSurface { reason } => {
@@ -1761,7 +1814,7 @@ pub async fn handle_turn_finished(
                                         "Retrying ({next_iteration}/{})…",
                                         live_config.max_iterations
                                     ))),
-                                    loop_state: Some(Some(loop_state)),
+                                    loop_state: Some(Some(loop_state.clone())),
                                     ..Default::default()
                                 },
                             )? {
@@ -1777,7 +1830,11 @@ pub async fn handle_turn_finished(
                                 user_note.as_deref(),
                                 escalation_note.as_deref(),
                             );
-                            dispatch_next_iteration(state, task_id, prompt, attachments).await?;
+                            if let Err(err) =
+                                dispatch_next_iteration(state, task_id, prompt, attachments).await
+                            {
+                                stop_loop_on_dispatch_error(state, task_id, loop_state, &err)?;
+                            }
                             Ok(true)
                         }
                         LoopDecision::StopAndSurface { reason } => {
