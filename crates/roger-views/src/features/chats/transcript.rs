@@ -167,7 +167,7 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
                 let content = props
                     .live_below
                     .and_then(|render| render())
-                    .map(|el| reply_column("Proposed threads").child(el))
+                    .map(|el| reply_column("Reply details").child(el))
                     .unwrap_or_else(roger_kit::spacer);
                 (false, content)
             }
