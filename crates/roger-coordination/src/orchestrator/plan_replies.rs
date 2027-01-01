@@ -4,7 +4,7 @@ use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
 use super::decision_chat::{
     decision_chat_messages_to_history, decision_chat_session_id, read_only_settings,
-    resolve_primary_plan_markdown, upsert_tool_call,
+    resolve_primary_plan_markdown, merged_tool_activity, upsert_tool_call,
 };
 use super::routes::resolve_decision_locked;
 use super::store::{self, CreateOrchPlanReplyParams};
@@ -860,12 +860,9 @@ async fn stream_reply_turn(
                 }
                 Some(AcpStreamEvent::Thought(text)) => output.thoughts.push(text),
                 Some(AcpStreamEvent::ToolCall(call)) => {
-                    activity = Some(roger_protocol::format_tool_activity_parts(
-                        &call.kind,
-                        &call.title,
-                        call.input.as_ref(),
-                    ));
+                    let id = call.id.clone();
                     upsert_tool_call(&mut output.tool_calls, call);
+                    activity = merged_tool_activity(&output.tool_calls, &id);
                     unsent = true;
                 }
                 Some(AcpStreamEvent::Error(error)) => output.error = Some(error),

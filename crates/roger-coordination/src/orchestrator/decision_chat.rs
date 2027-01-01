@@ -331,6 +331,12 @@ pub(super) fn decision_chat_messages_to_history(
         .collect()
 }
 
+pub(super) fn merged_tool_activity(list: &[ToolCallRecord], id: &str) -> Option<String> {
+    list.iter().find(|call| call.id == id).map(|call| {
+        roger_protocol::format_tool_activity_parts(&call.kind, &call.title, call.input.as_ref())
+    })
+}
+
 pub(super) fn upsert_tool_call(list: &mut Vec<ToolCallRecord>, incoming: ToolCallRecord) {
     if let Some(existing) = list.iter_mut().find(|tc| tc.id == incoming.id) {
         if !incoming.title.is_empty() && incoming.title != "Tool call" {

@@ -1966,13 +1966,10 @@ fn spawn_turn_pipeline(
                     }
                 }
                 AcpStreamEvent::ToolCall(tc) => {
-                    let act = roger_protocol::format_tool_activity_parts(
-                        &tc.kind,
-                        &tc.title,
-                        tc.input.as_ref(),
-                    );
-                    last_activity = act.clone();
                     upsert_tool_call(&mut tool_calls, tc.clone());
+                    let act = super::decision_chat::merged_tool_activity(&tool_calls, &tc.id)
+                        .unwrap_or_default();
+                    last_activity = act.clone();
                     if changed_files(&tool_calls, &tc.id) {
                         record_files_changed(&state, &task.id);
                     }
