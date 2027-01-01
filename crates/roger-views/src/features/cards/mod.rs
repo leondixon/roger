@@ -34,7 +34,6 @@ mod strip;
 mod terminal;
 mod thread;
 mod thumbnails;
-mod ticket;
 mod tool_fix;
 mod unblocked;
 mod vault;
