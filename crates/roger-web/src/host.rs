@@ -24,6 +24,7 @@ struct Host {
     source: Box<dyn FrameSource>,
     gestures: TouchGestures,
     css_size: Size,
+    layout_size: Size,
     scale: f32,
     dirty: bool,
     raf_pending: bool,
@@ -129,8 +130,19 @@ impl Host {
         )
     }
 
+    // why: the canvas runs under the home indicator, cleared in the tab bar's colour, while the app lays out above it.
+    fn safe_bottom(&self) -> f32 {
+        web_sys::window()
+            .and_then(|w| w.get_computed_style(&self.canvas).ok().flatten())
+            .and_then(|style| style.get_property_value("margin-bottom").ok())
+            .and_then(|value| value.trim_end_matches("px").parse::<f32>().ok())
+            .unwrap_or(0.0)
+            .max(0.0)
+    }
+
     fn resize(&mut self) {
         let (size, scale) = self.measure();
+        let layout = Size::new(size.width, (size.height - self.safe_bottom()).max(1.0));
         let max_dim = self.gpu.device.limits().max_texture_dimension_2d as f32;
         let scale = scale.min(max_dim / size.width.max(size.height)).max(0.5);
         let width = (size.width * scale).round().max(1.0) as u32;
@@ -138,13 +150,14 @@ impl Host {
         let changed = width != self.config.width || height != self.config.height;
         self.css_size = size;
         self.scale = scale;
-        if changed {
+        if changed || layout != self.layout_size {
+            self.layout_size = layout;
             self.canvas.set_width(width);
             self.canvas.set_height(height);
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.gpu.device, &self.config);
-            self.source.resize(size);
+            self.source.resize(layout);
             self.dirty = true;
         }
     }
@@ -485,6 +498,7 @@ pub async fn run(source: Box<dyn FrameSource>) -> Result<(), JsValue> {
         source,
         gestures: TouchGestures::default(),
         css_size: Size::new(1.0, 1.0),
+        layout_size: Size::new(1.0, 1.0),
         scale: 1.0,
         dirty: true,
         raf_pending: false,
