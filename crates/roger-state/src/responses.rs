@@ -1504,13 +1504,12 @@ impl AppState {
                 self.features.cards.no_summary_model = error.code() == Some("no_model");
                 true
             }
-            // why: the open details say so themselves, and a plan goes without its ticket.
+            // why: the open details say so themselves.
             ApiCommand::Linear(LinearCommand::Issue { id }) => {
                 let selected = self.features.linear.selected.as_deref();
-                self.features.cards.read_tickets.contains(id)
-                    || selected
-                        .and_then(|selected| self.linear_issue(selected))
-                        .is_some_and(|issue| issue.identifier.eq_ignore_ascii_case(id))
+                selected
+                    .and_then(|selected| self.linear_issue(selected))
+                    .is_some_and(|issue| issue.identifier.eq_ignore_ascii_case(id))
             }
             ApiCommand::Linear(LinearCommand::Workspace {}) => true,
             ApiCommand::Linear(LinearCommand::StatusRefs { refs }) => {

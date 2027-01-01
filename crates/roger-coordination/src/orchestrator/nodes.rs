@@ -7848,6 +7848,8 @@ mod tests {
             unfinished_subthreads: 0,
             waits_held: false,
             queued_messages: Vec::new(),
+            clank_mode: Default::default(),
+            clank: None,
             autonomy_mode: crate::orchestrator::types::AutonomyMode::Off,
             loop_config: None,
             loop_state: None,

@@ -66,6 +66,86 @@ impl OrchTaskStatus {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum ClankMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl ClankMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse_strict(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "on" => Ok(Self::On),
+            "off" => Ok(Self::Off),
+            other => Err(format!(
+                "Invalid clank_mode '{other}': expected 'auto', 'on' or 'off'"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum ClankSliceState {
+    Waiting,
+    Running,
+    Merging,
+    Merged,
+    HandedBack,
+    Cancelled,
+}
+
+impl ClankSliceState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Running => "running",
+            Self::Merging => "merging",
+            Self::Merged => "merged",
+            Self::HandedBack => "handed_back",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "waiting" => Ok(Self::Waiting),
+            "running" => Ok(Self::Running),
+            "merging" => Ok(Self::Merging),
+            "merged" => Ok(Self::Merged),
+            "handed_back" => Ok(Self::HandedBack),
+            "cancelled" => Ok(Self::Cancelled),
+            other => Err(format!("Invalid Clank slice state '{other}'")),
+        }
+    }
+
+    pub fn is_settled(&self) -> bool {
+        matches!(self, Self::Merged | Self::HandedBack | Self::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClankProgress {
+    pub total: u32,
+    pub waiting: u32,
+    pub running: u32,
+    pub retrying: u32,
+    pub merged: u32,
+    pub handed_back: u32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum AutonomyMode {
     #[default]
     Off,
@@ -328,6 +408,10 @@ pub struct OrchTask {
     pub queued_messages: Vec<OrchQueuedMessage>,
     #[serde(default)]
     pub autonomy_mode: AutonomyMode,
+    #[serde(default)]
+    pub clank_mode: ClankMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clank: Option<ClankProgress>,
     #[serde(default)]
     pub loop_config: Option<OrchLoopConfig>,
     #[serde(default)]

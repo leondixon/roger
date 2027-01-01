@@ -13,7 +13,6 @@ pub mod plan_edit;
 mod settle;
 mod side_chats;
 pub mod terminal;
-pub mod ticket;
 pub mod tool_fix;
 pub mod vault;
 pub mod worker_pair;
@@ -129,8 +128,6 @@ pub struct CardsState {
     pub side_plan: HashMap<String, SidePlanView>,
     pub plan_edit: Option<plan_edit::PlanEdit>,
     pub no_summary_model: bool,
-    pub(crate) read_tickets: HashSet<String>,
-    pub(crate) ticket_open: HashMap<String, bool>,
     #[serde(skip)]
     pub plan_view: Option<plan_document::PlanDocumentView>,
     #[serde(skip)]
@@ -312,10 +309,10 @@ impl AppState {
             CardsAction::TogglePlanSummary(decision_id) => {
                 return self.toggle_plan_summary(&decision_id)
             }
-            CardsAction::SelectPlanSection {
+            CardsAction::TogglePlanSection {
                 decision_id,
                 section_id,
-            } => self.select_plan_section(&decision_id, section_id),
+            } => self.toggle_plan_section(&decision_id, section_id),
             CardsAction::TogglePlanSections(decision_id) => self.toggle_plan_sections(&decision_id),
             CardsAction::EditPlan(decision_id) => return self.edit_plan(&decision_id),
             CardsAction::TogglePlanPreview => self.toggle_plan_preview(),
@@ -350,9 +347,6 @@ impl AppState {
                 decision_id,
                 heading,
             } => self.view_in_plan(&decision_id, heading.as_deref()),
-            CardsAction::ToggleTicketContext(decision_id) => {
-                self.toggle_ticket_context(&decision_id)
-            }
             CardsAction::OpenCatchUp(task_id) => return self.toggle_catch_up(task_id),
             CardsAction::CloseCatchUp(task_id) => self.close_catch_up(&task_id),
             CardsAction::RefreshCatchUp(task_id) => return self.refresh_catch_up(task_id),
