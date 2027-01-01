@@ -28,9 +28,10 @@ pub struct RemoteRun {
     pub base_sha: String,
     pub state: RemoteRunState,
     pub partial_message_ids: Vec<String>,
+    pub session_token_hash: Option<String>,
 }
 
-const COLS: &str = "task_id, run_id, node_id, base_sha, state, partial_message_ids_json";
+const COLS: &str = "task_id, run_id, node_id, base_sha, state, partial_message_ids_json, session_token_hash";
 
 fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteRun> {
     let state = match row.get::<_, String>(4)?.as_str() {
@@ -46,6 +47,7 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteRun> {
         base_sha: row.get(3)?,
         state,
         partial_message_ids: serde_json::from_str(&partial).unwrap_or_default(),
+        session_token_hash: row.get(6)?,
     })
 }
 
@@ -66,12 +68,13 @@ pub fn record_remote_run(
     run_id: &str,
     node_id: &str,
     base_sha: &str,
+    session_token_hash: Option<&str>,
 ) -> Result<(), String> {
     db.with_conn(|conn| {
         conn.execute(
-            "INSERT OR IGNORE INTO orch_remote_runs (task_id, run_id, node_id, base_sha, started_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![task_id, run_id, node_id, base_sha, now_rfc3339()],
+            "INSERT OR IGNORE INTO orch_remote_runs (task_id, run_id, node_id, base_sha, started_at, session_token_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![task_id, run_id, node_id, base_sha, now_rfc3339(), session_token_hash],
         )
         .map(|_| ())
         .map_err(|e| e.to_string())

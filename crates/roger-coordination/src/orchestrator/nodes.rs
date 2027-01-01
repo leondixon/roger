@@ -15,7 +15,7 @@ use crate::models::{
     excluded_node_refusal, is_node_excluded, GitDiffResponse, NodeRoutingMode, Project,
     ToolCallRecord,
 };
-use crate::runtime::acp_manager::AcpStreamEvent;
+use crate::runtime::acp_manager::{session_token_hash, AcpStreamEvent, SessionTokenInfo};
 #[cfg(feature = "desktop")]
 use crate::worker::protocol::PatchWorkerReq;
 use crate::worker::protocol::{
@@ -303,6 +303,7 @@ enum PendingRpc {
 struct ActiveRemoteRun {
     node_id: String,
     run_id: String,
+    token_hash: Option<String>,
     progress_tx: mpsc::Sender<RemoteTurnEvent>,
 }
 
@@ -1938,16 +1939,24 @@ impl WorkerNodeManager {
                 },
             );
         }
-        let live: Vec<(String, String)> = self
+        let live: Vec<(String, String, Option<String>)> = self
             .active_runs
             .lock()
             .await
             .iter()
             .filter(|(_, run)| run.node_id == node_id)
-            .map(|(task_id, run)| (task_id.clone(), run.run_id.clone()))
+            .map(|(task_id, run)| (task_id.clone(), run.run_id.clone(), run.token_hash.clone()))
             .collect();
-        for (task_id, run_id) in &live {
-            if let Err(e) = store::record_remote_run(&state.db, task_id, run_id, node_id, "") {
+        for (task_id, run_id, token_hash) in &live {
+            let recorded = store::record_remote_run(
+                &state.db,
+                task_id,
+                run_id,
+                node_id,
+                "",
+                token_hash.as_deref(),
+            );
+            if let Err(e) = recorded {
                 eprintln!("[orchestrator] cannot remember the run of {task_id}: {e}");
             }
         }
@@ -2103,6 +2112,7 @@ impl WorkerNodeManager {
             ActiveRemoteRun {
                 node_id: row.node_id.clone(),
                 run_id: row.run_id.clone(),
+                token_hash: row.session_token_hash.clone(),
                 progress_tx,
             },
         );
@@ -2468,6 +2478,38 @@ impl WorkerNodeManager {
         Ok(())
     }
 
+    /// why: a restarted hub has only the hash, so the first call of each waiting turn restores it.
+    async fn restore_session_token(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        token: &str,
+    ) -> Option<SessionTokenInfo> {
+        let hash = session_token_hash(token);
+        // why: held throughout, as a turn leaves this list before its tokens are revoked.
+        let runs = self.active_runs.lock().await;
+        let (task_id, run) = runs.iter().find(|(_, run)| {
+            run.node_id == node_id && run.token_hash.as_deref() == Some(hash.as_str())
+        })?;
+        let row = store::get_remote_run(&state.db, task_id, &run.run_id).ok()??;
+        if !store::is_run_awaited(&state.db, &row).ok()? {
+            return None;
+        }
+        let task = store::get_task(&state.db, task_id).ok()??;
+        let project = match task.project_id.as_deref().filter(|id| !id.trim().is_empty()) {
+            Some(id) => state.db.get_project(id).ok()?,
+            None => None,
+        };
+        let info = SessionTokenInfo {
+            token: token.trim().to_string(),
+            chat_id: task.id.clone(),
+            provider_id: task.agent_id.clone(),
+            workspace_dir: remote_session_cwd(&task, project.as_ref()),
+        };
+        state.session_tokens.restore(info.clone());
+        Some(info)
+    }
+
     #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     async fn handle_tunneled_mcp_request(
         &self,
@@ -2480,7 +2522,11 @@ impl WorkerNodeManager {
         body: String,
         staged_files: Vec<StagedMediaFile>,
     ) {
-        let Some(token_info) = state.session_tokens.lookup(&bearer_token) else {
+        let known = match state.session_tokens.lookup(&bearer_token) {
+            Some(info) => Some(info),
+            None => self.restore_session_token(&state, &node_id, &bearer_token).await,
+        };
+        let Some(token_info) = known else {
             let _ = self
                 .send_frame(
                     &node_id,
@@ -5307,6 +5353,7 @@ impl WorkerNodeManager {
         let minted = state
             .session_tokens
             .mint(&task.id, &task.agent_id, &session_cwd);
+        let token_hash = session_token_hash(&minted.token);
         let acp_session_id = state
             .db
             .get_acp_session(&task.id, &task.agent_id, &session_cwd)
@@ -5320,6 +5367,7 @@ impl WorkerNodeManager {
             ActiveRemoteRun {
                 node_id: node_id.clone(),
                 run_id: run_id.clone(),
+                token_hash: Some(token_hash.clone()),
                 progress_tx,
             },
         );
@@ -5403,7 +5451,14 @@ impl WorkerNodeManager {
 
         self.record_dispatch(&node_id, &task.id);
         if lock(&self.reporters).contains_key(&node_id) {
-            store::record_remote_run(&state.db, &task.id, &run_id, &node_id, &base_sha)?;
+            store::record_remote_run(
+                &state.db,
+                &task.id,
+                &run_id,
+                &node_id,
+                &base_sha,
+                Some(&token_hash),
+            )?;
         }
         let start_req_id = Uuid::new_v4().to_string();
         if let Err(err) = self
@@ -5513,8 +5568,8 @@ impl WorkerNodeManager {
             .as_ref()
             .map(|p| resolve_task_repo_path(p, task.repo_id.as_deref()).to_string());
         let ctx = RemoteTurnCtx {
-            repo_dir: repo_path.as_deref().map(PathBuf::from),
-            session_cwd: repo_path.unwrap_or_else(|| format!("remote-scratch:{}", task.id)),
+            repo_dir: repo_path.map(PathBuf::from),
+            session_cwd: remote_session_cwd(&task, project.as_ref()),
             branch: task.branch.clone().unwrap_or_default(),
             base_sha: run.base_sha,
             node_id: run.node_id,
@@ -5807,6 +5862,13 @@ impl WorkerNodeManager {
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| format!("Missing pairing token for worker '{}'", node.name))
     }
+}
+
+fn remote_session_cwd(task: &OrchTask, project: Option<&Project>) -> String {
+    project.map_or_else(
+        || format!("remote-scratch:{}", task.id),
+        |project| resolve_task_repo_path(project, task.repo_id.as_deref()).to_string(),
+    )
 }
 
 pub fn protocol_mismatch_version(node: &WorkerNodeRecord) -> Option<u32> {
@@ -8244,6 +8306,7 @@ mod tests {
             ActiveRemoteRun {
                 node_id: node.id.clone(),
                 run_id: "run".into(),
+                token_hash: None,
                 progress_tx,
             },
         );
