@@ -23,7 +23,7 @@ pub use interaction::{
     MotionTarget, NodeSpan, PointerButton, PressGuard, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
     EditorSpan, EditorSpanAction, Secrecy, TextNode, TextRegion, UiCommand,
 };
-pub use live::{arc_path, robot_tick, LiveCommand, LiveMotion, Wave};
+pub use live::{arc_path, robot_tick, Bounce, LiveCommand, LiveMotion, Wave};
 pub use native::{
     AppUpdateState, AppUpdateStatus, CaptureState, CaptureStatus, NativeAction, NativeEvent,
     PerfProcessUsage, PerfSample, PickedFile, QuickEntryStatus,
@@ -1041,6 +1041,27 @@ impl PaintCommand {
             Self::Text { style, .. } => style.color.a *= opacity,
             Self::Icon { color, .. } | Self::RadialGlow { color, .. } => {
                 color.a *= opacity;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        match self {
+            Self::Rect { bounds, .. }
+            | Self::Text { bounds, .. }
+            | Self::Icon { bounds, .. }
+            | Self::PixelArt { bounds, .. }
+            | Self::RichText { bounds, .. }
+            | Self::Image { bounds, .. } => {
+                bounds.x += dx;
+                bounds.y += dy;
+            }
+            Self::RadialGlow { bounds, center, .. } => {
+                bounds.x += dx;
+                bounds.y += dy;
+                center.x += dx;
+                center.y += dy;
             }
             _ => {}
         }
