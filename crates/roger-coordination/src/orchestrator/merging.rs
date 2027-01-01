@@ -501,6 +501,14 @@ pub(super) async fn finalize_merged_task(
         .publish_event(state, OrchEvent::TaskUpdated { task: updated.clone() });
     let pushed_to_origin = merge_res.pushed_to_origin;
     let merged_base_branch = merge_res.base_branch.clone();
+    if let Some(repo_dir) = resolve_task_primary_repo_dir(state, task) {
+        let st = state.clone();
+        let base_branch = merged_base_branch.clone();
+        let exclude = Some(updated.id.clone());
+        tokio::spawn(async move {
+            super::base_sync::on_base_advanced(st, repo_dir, base_branch, exclude).await;
+        });
+    }
     let merged_source_branch = if !merge_res.source_branch.trim().is_empty() {
         Some(merge_res.source_branch.clone())
     } else {

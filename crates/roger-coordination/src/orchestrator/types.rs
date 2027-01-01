@@ -4,7 +4,7 @@ use crate::models::{
 };
 use crate::workspace::git_diff::{MergeBlockerInfo, MergeWorktreeResult};
 pub use roger_protocol::{
-    AfterResolve, ClankMode, ClankProgress, ClankSliceState, ConflictResolution, DecisionTerminalAction, MergeCheck, MergeCheckState,
+    AfterResolve, BaseSyncStatus, ClankMode, ClankProgress, ClankSliceState, ConflictResolution, DecisionTerminalAction, MergeCheck, MergeCheckState,
     ModelChange, ModelChangeCause, OrchArtifact,
     OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
@@ -987,6 +987,14 @@ pub enum OrchEvent {
         task_id: String,
         steps: Vec<OrchTaskStep>,
     },
+    TaskBaseSynced {
+        task_id: String,
+        base_branch: String,
+        base_sha: String,
+        status: BaseSyncStatus,
+        #[serde(default)]
+        conflict_files: Vec<String>,
+    },
 }
 
 impl OrchEvent {
@@ -1031,6 +1039,7 @@ impl OrchEvent {
             Self::RoutingCorrected { .. } => "routing_corrected",
             Self::ModelChanged { .. } => "model_changed",
             Self::TaskSteps { .. } => "task_steps",
+            Self::TaskBaseSynced { .. } => "task_base_synced",
         }
     }
 
@@ -1055,6 +1064,7 @@ impl OrchEvent {
             | Self::PlanExplainerStatus { task_id, .. }
             | Self::ModelChanged { task_id, .. }
             | Self::TaskSteps { task_id, .. }
+            | Self::TaskBaseSynced { task_id, .. }
             | Self::TaskTestRunUpdated { task_id, .. } => Some(task_id.as_str()),
             Self::PlanReplyUpdated { reply } => Some(reply.task_id.as_str()),
             Self::PlanSideChatUpdated { side_chat } => Some(side_chat.task_id.as_str()),

@@ -169,6 +169,7 @@ fn legacy_projects_default_use_worktree_migration_runs_once_and_respects_opt_out
         .unwrap();
     assert!(new_default.default_use_worktree);
     assert!(new_default.auto_push_on_merge);
+    assert!(new_default.auto_merge_base);
 
     let new_in_place = db
         .create_project(CreateProjectReq {
@@ -179,6 +180,7 @@ fn legacy_projects_default_use_worktree_migration_runs_once_and_respects_opt_out
             color: String::new(),
             default_use_worktree: Some(false),
             auto_push_on_merge: Some(false),
+            auto_merge_base: Some(false),
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,
@@ -189,16 +191,20 @@ fn legacy_projects_default_use_worktree_migration_runs_once_and_respects_opt_out
         .unwrap();
     assert!(!new_in_place.default_use_worktree);
     assert!(!new_in_place.auto_push_on_merge);
+    assert!(!new_in_place.auto_merge_base);
 
     // Re-opening the DB must NOT overwrite explicit opt-outs.
     drop(db);
     let db2 = Database::open(&tmp).unwrap();
     assert!(!db2.get_project("proj-legacy").unwrap().unwrap().default_use_worktree);
     assert!(db2.get_project("proj-legacy").unwrap().unwrap().auto_push_on_merge);
+    assert!(db2.get_project("proj-legacy").unwrap().unwrap().auto_merge_base);
     assert!(!db2.get_project(&new_in_place.id).unwrap().unwrap().default_use_worktree);
     assert!(!db2.get_project(&new_in_place.id).unwrap().unwrap().auto_push_on_merge);
+    assert!(!db2.get_project(&new_in_place.id).unwrap().unwrap().auto_merge_base);
     assert!(db2.get_project(&new_default.id).unwrap().unwrap().default_use_worktree);
     assert!(db2.get_project(&new_default.id).unwrap().unwrap().auto_push_on_merge);
+    assert!(db2.get_project(&new_default.id).unwrap().unwrap().auto_merge_base);
 
     let _ = fs::remove_dir_all(&tmp);
 }
