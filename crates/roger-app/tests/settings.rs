@@ -927,6 +927,12 @@ fn updating_a_worker_with_running_check_or_waiting_for_idle_asks_to_wait_or_forc
         ..Default::default()
     }];
     open_at(&mut running_check, SettingsSection::Workers);
+    running_check
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("mini".into());
     let mut app = harness(running_check);
     app.set_viewport(Size::new(1280.0, 1400.0));
     clicked(&mut app, "worker-upgrade-mini");
@@ -955,6 +961,12 @@ fn updating_a_worker_with_running_check_or_waiting_for_idle_asks_to_wait_or_forc
         ..Default::default()
     }];
     open_at(&mut waiting, SettingsSection::Workers);
+    waiting
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .insert("mini".into());
     let mut app = harness(waiting);
     app.set_viewport(Size::new(1280.0, 1400.0));
     clicked(&mut app, "worker-upgrade-mini");
