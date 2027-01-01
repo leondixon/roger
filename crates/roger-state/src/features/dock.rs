@@ -79,6 +79,12 @@ pub struct ModelDraft {
     pub choice: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModelMenuTarget {
+    pub menu_id: String,
+    pub anchor_id: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DockState {
@@ -87,6 +93,7 @@ pub struct DockState {
     pub block_picker: Option<BlockPicker>,
     pub flag: Option<FlagDraft>,
     pub model_draft: Option<ModelDraft>,
+    pub model_menu: Option<ModelMenuTarget>,
     pub folded: Vec<String>,
     pub queued_only: bool,
     pub readout_open: bool,
@@ -405,6 +412,11 @@ impl AppState {
             DockAction::FlagSubmit => return self.submit_flag(),
             DockAction::CloseFlag => self.features.dock.flag = None,
             DockAction::ModelMenu(task_id) => return Some(self.open_model_menu(task_id)),
+            DockAction::CardModelMenu {
+                task_id,
+                menu_id,
+                anchor_id,
+            } => return Some(self.open_model_menu_at(task_id, menu_id, anchor_id)),
             DockAction::ModelMenuBack => return Some(self.model_menu_back()),
             DockAction::PickModel { task_id, choice } => {
                 return Some(self.pick_model(task_id, choice));

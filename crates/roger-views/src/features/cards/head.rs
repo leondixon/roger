@@ -13,13 +13,15 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{
-    is_every_machine, HubWorkerView, MachineRole, NodeRoutingMode, OrchTask, WorkerNodeStatus,
+    is_every_machine, is_model_pinned, pending_model_change, HubWorkerView, MachineRole,
+    NodeRoutingMode, OrchTask, WorkerNodeStatus,
 };
 use roger_state::features::settings::hub::{HubStatusTone, HUB_NODE};
 use roger_state::features::settings::effective_worker_max_slots;
+use roger_state::logic::integrations::models::format_task_model_label;
 use roger_state::logic::integrations::provider_limits::with_standing_in_note;
 use crate::features::routing_badge::{
-    task_classification_badge, BadgeSize,
+    badge_extra_width, task_classification_badge, BadgeSize,
 };
 use roger_state::logic::threads::routing_feedback::task_routing_escalation_note;
 use roger_state::logic::integrations::request_origin::request_origin_label;
@@ -175,26 +177,54 @@ pub(crate) fn wrap_head_items(
         .children(rows.into_iter().map(make_row))
 }
 
-pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
-    const ID: &str = "card-model-flag";
+const CARD_MODEL_CHIP: &str = "card-model-flag";
+const CARD_MODEL_MENU: &str = "card-model-menu";
+
+pub(crate) fn model_flag(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    prefix: &str,
+) -> Option<(Element, f32)> {
+    let chip_id = format!("{prefix}{CARD_MODEL_CHIP}");
+    let menu_id = format!("{prefix}{CARD_MODEL_MENU}");
     let tokens = ctx.tokens;
     let models = ctx.state.features.settings.models.as_ref();
-    let (badge, name, _parts) = task_classification_badge(ctx, task, BadgeSize::Regular)?;
+    let (badge, name, parts) = task_classification_badge(ctx, task, BadgeSize::Regular)?;
     let flagged = ctx.state.is_model_flagged(&task.id);
-    let mut title = if flagged {
-        format!("{name} — Classification flagged (click to fix again)")
-    } else {
-        format!("{name} — Click to fix classification")
-    };
+    let mut tip = format!("{name} — Click to change model");
     if let Some(esc) = task_routing_escalation_note(task) {
-        title = format!("{title}\n{esc}");
+        tip = format!("{tip}\n{esc}");
     }
-    let focused = ctx.is_focused(ID);
-    let lit = ctx.is_hovered(ID) || focused;
-    let flag = if flagged || lit {
-        tokens.warning
+    let mut tip = with_standing_in_note(&tip, task.preferred_model.as_deref(), models);
+    let changes = ctx.state.task_model_changes(&task.id);
+    let pinned = is_model_pinned(changes);
+    if pinned {
+        tip = format!("{tip}\nPinned to the model you picked");
+    }
+    let next = pending_model_change(changes).map(|change| {
+        format!(
+            "next: {}",
+            format_task_model_label(&change.to_model, models)
+        )
+    });
+    if let Some(next) = &next {
+        tip = format!("{tip}\n{next}");
+    }
+    let open = ctx.ui.popovers.is_open(&menu_id);
+    let focused = ctx.is_focused(&chip_id);
+    let lit = open || ctx.is_hovered(&chip_id) || focused;
+    let trailing = if flagged {
+        Element::icon(IconKind::Flag, tokens.warning, 10.0)
     } else {
-        tokens.text_muted.with_alpha(0.45)
+        Element::icon(
+            IconKind::ChevronDown,
+            if lit {
+                tokens.text_primary
+            } else {
+                tokens.text_muted.with_alpha(0.6)
+            },
+            10.0,
+        )
     };
     let border = if focused {
         tokens.focus_ring
@@ -203,38 +233,66 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
     } else {
         Color::TRANSPARENT
     };
-    Some(
-        Element::row(Role::Button)
-            .with_test_id(ID)
-            .with_label(format!("Fix classification ({name})"))
-            .with_tooltip(with_standing_in_note(
-                &title,
-                task.preferred_model.as_deref(),
-                models,
-            ))
-            .with_action(DockAction::FlagModel(task.id.clone()).into())
-            .with_focusable(true)
-            .with_focused(focused)
-            .with_cursor(CursorKind::Pointer)
-            .with_style(
-                LayoutStyle::row()
-                    .padding(Edges::xy(5.0, 1.0))
-                    .margin(Edges::xy(-6.0, -1.0))
-                    .gap(4.0)
-                    .align(Align::Center)
-                    .min_w(0.0)
-                    .shrink(1.0),
-            )
-            .with_background(if lit {
-                tokens.bg_surface_hover
-            } else {
-                Color::TRANSPARENT
-            })
-            .with_border(Border::new(1.0, border))
-            .with_radius(5.0)
-            .child(badge)
-            .child(Element::icon(IconKind::Flag, flag, 10.0)),
-    )
+    let width = measure_head_text(&name, FontKind::Sans.normal(), 11.0, FontWeight::Regular)
+        + badge_extra_width(&parts)
+        + 14.0
+        + if pinned { 14.0 } else { 0.0 }
+        + if next.is_some() { 14.0 } else { 0.0 };
+    let chip = Element::row(Role::Button)
+        .with_test_id(chip_id.as_str())
+        .with_label(name)
+        .with_tooltip(tip)
+        .with_action(
+            DockAction::CardModelMenu {
+                task_id: task.id.clone(),
+                menu_id,
+                anchor_id: chip_id,
+            }
+            .into(),
+        )
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(5.0, 1.0))
+                .margin(Edges::xy(-6.0, -1.0))
+                .gap(4.0)
+                .align(Align::Center)
+                .min_w(0.0)
+                .shrink(1.0),
+        )
+        .with_background(if lit {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_border(Border::new(1.0, border))
+        .with_radius(5.0)
+        .child(badge)
+        .children(pinned.then(|| {
+            Element::icon(IconKind::MapPin, tokens.accent_text, 10.0)
+                .with_test_id(format!("{prefix}card-model-pinned"))
+                .with_role(Role::Badge)
+                .with_label("Model pinned")
+        }))
+        .children(next.map(|next| {
+            Element::icon(IconKind::Clock, tokens.text_muted, 10.0)
+                .with_test_id(format!("{prefix}card-model-next"))
+                .with_role(Role::Badge)
+                .with_label(next)
+        }))
+        .child(trailing);
+    Some((chip, width))
+}
+
+pub(crate) fn card_model_menu(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    prefix: &str,
+) -> Option<Element> {
+    let menu_id = format!("{prefix}{CARD_MODEL_MENU}");
+    crate::features::inspector::header::model_menu_for(ctx, task, &menu_id)
 }
 
 const LOCAL_NODE: &str = "local";

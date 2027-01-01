@@ -1,4 +1,4 @@
-use super::dock::{Awaited, ModelDraft};
+use super::dock::{Awaited, ModelDraft, ModelMenuTarget};
 use crate::logic::integrations::build_team::{
     agent_for_model, parse_build_team, ANTIGRAVITY_AGENT, CLAUDE_AGENT,
 };
@@ -8,8 +8,9 @@ use crate::logic::integrations::provider_limits::format_limit_reset;
 use crate::{AppState, BackendEffect};
 use roger_core::{AnchorTo, UiCommand};
 use roger_protocol::{
-    is_model_pinned, ModelChange, ModelSwitchWhen, OrchTask, OrchTaskStatus, RoutingSlot,
-    SetupEngineState, SwitchTaskModelBody, SwitchTaskModelResponse, TaskCommand, TierChoice,
+    is_model_pinned, ModelChange, ModelChangeCause, ModelSwitchWhen, OrchTask, OrchTaskStatus,
+    RoutingSlot, SetupEngineState, SwitchTaskModelBody, SwitchTaskModelResponse, TaskCommand,
+    TierChoice,
 };
 
 pub const MODEL_MENU: &str = "inspector-model-menu";
@@ -267,26 +268,48 @@ impl AppState {
     }
 
     pub(crate) fn open_model_menu(&mut self, task_id: String) -> BackendEffect {
+        self.open_model_menu_at(task_id, MODEL_MENU.to_string(), MODEL_PILL.to_string())
+    }
+
+    pub(crate) fn open_model_menu_at(
+        &mut self,
+        task_id: String,
+        menu_id: String,
+        anchor_id: String,
+    ) -> BackendEffect {
         self.features.dock.model_draft = None;
         if self.task_by_id(&task_id).is_none() {
-            return BackendEffect::Ui(UiCommand::ClosePopover {
-                id: MODEL_MENU.to_string(),
-            });
+            return BackendEffect::Ui(UiCommand::ClosePopover { id: menu_id });
         }
+        self.features.dock.model_menu = Some(ModelMenuTarget {
+            menu_id: menu_id.clone(),
+            anchor_id: anchor_id.clone(),
+        });
         BackendEffect::Ui(UiCommand::TogglePopover {
-            id: MODEL_MENU.to_string(),
-            anchor: AnchorTo::Node(MODEL_PILL.to_string()),
+            id: menu_id,
+            anchor: AnchorTo::Node(anchor_id),
         })
     }
 
     pub(crate) fn model_menu_back(&mut self) -> BackendEffect {
         self.features.dock.model_draft = None;
-        reopen_model_menu()
+        self.reopen_model_menu()
     }
 
     pub(crate) fn pick_model(&mut self, task_id: String, choice: Option<String>) -> BackendEffect {
         self.features.dock.model_draft = Some(ModelDraft { task_id, choice });
-        reopen_model_menu()
+        self.reopen_model_menu()
+    }
+
+    fn reopen_model_menu(&self) -> BackendEffect {
+        let (menu_id, anchor_id) = match &self.features.dock.model_menu {
+            Some(target) => (target.menu_id.clone(), target.anchor_id.clone()),
+            None => (MODEL_MENU.to_string(), MODEL_PILL.to_string()),
+        };
+        BackendEffect::Ui(UiCommand::OpenPopover {
+            id: menu_id,
+            anchor: AnchorTo::Node(anchor_id),
+        })
     }
 
     pub(crate) fn apply_model(
@@ -312,7 +335,48 @@ impl AppState {
                 || "the routing default".to_string(),
                 |(_, model)| format_task_model_label(model, models),
             );
-            self.set_success_toast(format!("Switched to {label}"));
+            if let Some(task) = self.tasks.iter_mut().find(|t| t.id == draft.task_id) {
+                let from_agent_id = task.agent_id.clone();
+                let from_model = task.model.clone();
+                let (to_agent_id, to_model, cause) = match choice {
+                    Some((agent, model)) => (
+                        agent.to_string(),
+                        model.to_string(),
+                        ModelChangeCause::User,
+                    ),
+                    None => (
+                        from_agent_id.clone(),
+                        from_model.clone(),
+                        ModelChangeCause::RoutingDefault,
+                    ),
+                };
+                let waits = when == ModelSwitchWhen::NextTurn && is_turn_running(task.status);
+                if !waits {
+                    task.agent_id = to_agent_id.clone();
+                    task.model = to_model.clone();
+                    task.preferred_agent_id = None;
+                    task.preferred_model = None;
+                }
+                let change = ModelChange {
+                    id: format!("demo-switch-{}", self.now_ms),
+                    from_agent_id,
+                    from_model,
+                    to_agent_id,
+                    to_model,
+                    cause,
+                    applied: !waits,
+                    created_at: String::new(),
+                };
+                self.record_model_change(draft.task_id.clone(), change);
+                self.bump_rev();
+                if waits {
+                    self.set_success_toast(format!("Switches to {label} after this turn"));
+                } else {
+                    self.set_success_toast(format!("Switched to {label}"));
+                }
+            } else {
+                self.set_success_toast(format!("Switched to {label}"));
+            }
             return None;
         }
         let effect = self.request(TaskCommand::SwitchModel {
@@ -343,11 +407,4 @@ impl AppState {
             self.set_success_toast(format!("Switched to {label}"));
         }
     }
-}
-
-fn reopen_model_menu() -> BackendEffect {
-    BackendEffect::Ui(UiCommand::OpenPopover {
-        id: MODEL_MENU.to_string(),
-        anchor: AnchorTo::Node(MODEL_PILL.to_string()),
-    })
 }
