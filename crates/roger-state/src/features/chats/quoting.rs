@@ -60,20 +60,27 @@ impl AppState {
             start <= end && current.is_char_boundary(start) && current.is_char_boundary(end)
         });
         let edit = insert_inline_quote(&current, passage, at.map(|(start, end)| start..end))?;
-        let plan_decision_id = field
-            .strip_prefix("note:")
-            .map(str::to_string)
-            .or_else(|| {
+        let from_side_chat = region
+            .as_deref()
+            .is_some_and(|r| r.starts_with("plan-side:") || r.starts_with("artifact-side:"));
+        let plan_decision_id = (!from_side_chat)
+            .then(|| {
                 field
-                    .strip_prefix("step-note:")
-                    .and_then(|rest| rest.split(':').next())
+                    .strip_prefix("note:")
                     .map(str::to_string)
+                    .or_else(|| {
+                        field
+                            .strip_prefix("step-note:")
+                            .and_then(|rest| rest.split(':').next())
+                            .map(str::to_string)
+                    })
+                    .or_else(|| {
+                        self.selected_deck_card()
+                            .filter(|card| card.kind == DeckCardKind::Plan)
+                            .and_then(|card| card.decision_id)
+                    })
             })
-            .or_else(|| {
-                self.selected_deck_card()
-                    .filter(|card| card.kind == DeckCardKind::Plan)
-                    .and_then(|card| card.decision_id)
-            });
+            .flatten();
         let mut resolved_heading = None;
         let mut tracked_decision_id = None;
         if let Some(decision_id) = plan_decision_id.as_deref() {
@@ -209,25 +216,40 @@ impl AppState {
         heading: Option<String>,
     ) -> Option<BackendEffect> {
         let remembered = self.features.chats.quote_sources.get(quote.trim()).cloned();
+        let remembered_side_chat = remembered.as_ref().is_some_and(|src| {
+            src.decision_id.is_none()
+                && src.artifact_id.is_none()
+                && src.region.as_deref().is_some_and(|r| {
+                    r.starts_with("plan-side:") || r.starts_with("artifact-side:")
+                })
+        });
         let mut full_text = remembered
             .as_ref()
             .map(|src| src.text.clone())
             .unwrap_or_else(|| quote.clone());
         let mut region = remembered.as_ref().and_then(|src| src.region.clone()).or(region);
-        let mut decision_id = remembered
-            .as_ref()
-            .and_then(|src| src.decision_id.clone())
-            .or(decision_id);
-        let artifact_id = remembered
-            .as_ref()
-            .and_then(|src| src.artifact_id.clone())
-            .or(artifact_id);
+        let mut decision_id = if remembered_side_chat {
+            None
+        } else {
+            remembered
+                .as_ref()
+                .and_then(|src| src.decision_id.clone())
+                .or(decision_id)
+        };
+        let artifact_id = if remembered_side_chat {
+            None
+        } else {
+            remembered
+                .as_ref()
+                .and_then(|src| src.artifact_id.clone())
+                .or(artifact_id)
+        };
         let mut heading = remembered
             .as_ref()
             .and_then(|src| src.heading.clone())
             .or(heading);
 
-        if decision_id.is_none() && artifact_id.is_none() {
+        if !remembered_side_chat && decision_id.is_none() && artifact_id.is_none() {
             if let Some(card) = self
                 .selected_deck_card()
                 .filter(|card| card.kind == DeckCardKind::Plan)
