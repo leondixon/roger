@@ -1594,7 +1594,7 @@ async fn update_handler(
     State(state): State<WorkerServerState>,
     Query(query): Query<UpdateQuery>,
     headers: axum::http::HeaderMap,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> Response {
     let refuse = |status: StatusCode, error: String| {
         (status, Json(json!({ "error": error }))).into_response()
@@ -1623,6 +1623,15 @@ async fn update_handler(
             "An interactive terminal is open on this worker.".into(),
         );
     }
+    let body = match axum::body::to_bytes(body, self_update::MAX_BUILD_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                format!("Could not read the update payload: {e}"),
+            );
+        }
+    };
     let build = headers
         .get(self_update::BUILD_HEADER)
         .and_then(|value| value.to_str().ok())

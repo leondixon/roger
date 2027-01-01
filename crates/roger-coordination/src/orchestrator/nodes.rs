@@ -394,6 +394,7 @@ struct NodeUpdateTracker {
     target_build_id: Option<String>,
     error: Option<String>,
     attempts: u32,
+    busy_conflicts: u32,
     next_retry_at: Option<Instant>,
     next_retry_at_iso: Option<String>,
     restarting_since: Option<Instant>,
@@ -412,6 +413,7 @@ impl NodeUpdateTracker {
             target_build_id,
             error: None,
             attempts: 0,
+            busy_conflicts: 0,
             next_retry_at: None,
             next_retry_at_iso: None,
             restarting_since: None,
@@ -428,6 +430,7 @@ impl NodeUpdateTracker {
         self.target_build_id = target_build_id;
         self.error = None;
         self.attempts = 0;
+        self.busy_conflicts = 0;
         self.next_retry_at = None;
         self.next_retry_at_iso = None;
         self.restarting_since = None;
@@ -3279,6 +3282,7 @@ impl WorkerNodeManager {
                 WorkerUpdateState::Idle
             };
             tracker.error = None;
+            tracker.busy_conflicts = 0;
             tracker.next_retry_at = None;
             tracker.next_retry_at_iso = None;
             tracker.restarting_since = None;
@@ -3295,7 +3299,6 @@ impl WorkerNodeManager {
         target_build: Option<&str>,
         auto_sync_configs: bool,
     ) {
-        let delay = self.retry_base_backoff;
         {
             let mut guard = self
                 .update_trackers
@@ -3310,11 +3313,14 @@ impl WorkerNodeManager {
             };
             tracker.error = None;
             if wait {
+                tracker.busy_conflicts = tracker.busy_conflicts.saturating_add(1);
+                let delay = self.retry_backoff_for_attempt(tracker.busy_conflicts);
                 tracker.next_retry_at = Some(Instant::now() + delay);
                 let chrono_delay = chrono::Duration::from_std(delay)
                     .unwrap_or_else(|_| chrono::Duration::seconds(15));
                 tracker.next_retry_at_iso = Some((Utc::now() + chrono_delay).to_rfc3339());
             } else {
+                tracker.busy_conflicts = 0;
                 tracker.next_retry_at = None;
                 tracker.next_retry_at_iso = None;
             }
@@ -3480,8 +3486,9 @@ impl WorkerNodeManager {
                     tracker.updated_at = Utc::now().to_rfc3339();
                     changed = true;
                 } else if tracker.state == WorkerUpdateState::WaitingForIdle
-                    && tracker.next_retry_at.is_some()
+                    && (tracker.next_retry_at.is_some() || tracker.busy_conflicts > 0)
                 {
+                    tracker.busy_conflicts = 0;
                     tracker.next_retry_at = None;
                     tracker.next_retry_at_iso = None;
                     tracker.updated_at = Utc::now().to_rfc3339();
@@ -3526,9 +3533,31 @@ impl WorkerNodeManager {
                 let manager = self.clone();
                 let st = state.clone();
                 let nid = rec.id.clone();
+                let target_for_spawn = target_build.map(str::to_string);
                 tokio::spawn(async move {
                     if let Err(e) = manager.perform_update(&st, &nid, false, false).await {
+                        let still_active = {
+                            let guard = manager
+                                .update_trackers
+                                .lock()
+                                .unwrap_or_else(|err| err.into_inner());
+                            guard.get(&nid).is_some_and(|tracker| {
+                                matches!(
+                                    tracker.state,
+                                    WorkerUpdateState::Uploading | WorkerUpdateState::Building
+                                )
+                            })
+                        };
                         let msg = worker_update_conflict_reason(&e).unwrap_or(&e);
+                        if still_active {
+                            manager.record_update_failure(
+                                &st,
+                                &nid,
+                                target_for_spawn.as_deref(),
+                                msg.to_string(),
+                                true,
+                            );
+                        }
                         eprintln!("[worker] could not update {nid}: {msg}");
                     }
                 });
@@ -3707,6 +3736,7 @@ impl WorkerNodeManager {
                     ));
                 }
                 tracker.attempts = 0;
+                tracker.busy_conflicts = 0;
                 tracker.next_retry_at = None;
                 tracker.next_retry_at_iso = None;
                 tracker.permanent_unsupported = false;
@@ -3984,6 +4014,7 @@ impl WorkerNodeManager {
                 .unwrap_or_else(|e| e.into_inner());
             let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, Some(target_key));
             tracker.queued_by_user = false;
+            tracker.busy_conflicts = 0;
             tracker.state = WorkerUpdateState::Restarting;
             tracker.target_build_id = Some(target_key.to_string());
             tracker.error = None;
@@ -4122,6 +4153,7 @@ impl WorkerNodeManager {
                 .unwrap_or_else(|e| e.into_inner());
             let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, Some(build));
             tracker.queued_by_user = false;
+            tracker.busy_conflicts = 0;
             tracker.state = WorkerUpdateState::Restarting;
             tracker.target_build_id = Some(build.to_string());
             tracker.error = None;
@@ -10299,6 +10331,7 @@ mod tests {
             let mut guard = state.workers.update_trackers.lock().unwrap();
             let tracker = guard.get_mut("node_life").unwrap();
             tracker.queued_by_user = false;
+            tracker.busy_conflicts = 0;
             tracker.state = WorkerUpdateState::Restarting;
             tracker.restarting_since = Some(Instant::now() - Duration::from_millis(200));
             tracker.saw_disconnect_while_restarting = false;
@@ -10632,6 +10665,12 @@ mod tests {
             wait_for_update_state(&state, "node_busy", WorkerUpdateState::WaitingForIdle).await;
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert!(waiting.update_status.next_retry_at.is_some());
+        let first_backoff = {
+            let guard = state.workers.update_trackers.lock().unwrap();
+            let tracker = guard.get("node_busy").unwrap();
+            assert_eq!(tracker.busy_conflicts, 1);
+            tracker.next_retry_at.unwrap().saturating_duration_since(Instant::now())
+        };
 
         for _ in 0..3 {
             state
@@ -10641,6 +10680,39 @@ mod tests {
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        {
+            let mut guard = state.workers.update_trackers.lock().unwrap();
+            let tracker = guard.get_mut("node_busy").unwrap();
+            tracker.next_retry_at = Some(Instant::now() - Duration::from_millis(1));
+        }
+        state
+            .workers
+            .handle_heartbeat(&state, "node_busy", stale_hb())
+            .await;
+        for _ in 0..100 {
+            if hits.load(Ordering::SeqCst) >= 2 {
+                let guard = state.workers.update_trackers.lock().unwrap();
+                if guard
+                    .get("node_busy")
+                    .is_some_and(|t| t.state == WorkerUpdateState::WaitingForIdle && t.busy_conflicts == 2)
+                {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let second_backoff = {
+            let guard = state.workers.update_trackers.lock().unwrap();
+            let tracker = guard.get("node_busy").unwrap();
+            assert_eq!(tracker.state, WorkerUpdateState::WaitingForIdle);
+            assert_eq!(tracker.busy_conflicts, 2);
+            tracker.next_retry_at.unwrap().saturating_duration_since(Instant::now())
+        };
+        assert!(
+            second_backoff > first_backoff,
+            "expected exponential backoff on repeated 409: first={first_backoff:?}, second={second_backoff:?}"
+        );
 
         status.store(200, Ordering::SeqCst);
         {
@@ -10661,7 +10733,7 @@ mod tests {
             .handle_heartbeat(&state, "node_busy", stale_hb())
             .await;
         tokio::time::sleep(Duration::from_millis(30)).await;
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
 
         drop(exec_guard);
         let after_exec = state.workers.view_for_record(
@@ -10677,7 +10749,7 @@ mod tests {
         let restarting =
             wait_for_update_state(&state, "node_busy", WorkerUpdateState::Restarting).await;
         assert_eq!(restarting.update_status.state, WorkerUpdateState::Restarting);
-        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
 
         server.abort();
         let _ = std::fs::remove_dir_all(dir);
