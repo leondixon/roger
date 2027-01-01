@@ -61,7 +61,8 @@ impl AppState {
                 self.receive_history(&chat_id, bundle.chat_messages);
             }
         }
-        if loaded(ChatCommand::ActiveStreams {}.into()) {
+        // why: a connected socket reports live replies itself, and this copy can be older.
+        if !self.connection.is_connected() && loaded(ChatCommand::ActiveStreams {}.into()) {
             self.sync_active_streams(bundle.active_streams);
         }
         self.restore_reply_cards();
@@ -76,7 +77,7 @@ impl AppState {
     }
 
     pub fn resync_after_reconnect(&mut self, bundle: StateSnapshotBundle) {
-        self.apply_bootstrap(bundle);
+        self.apply_resync(bundle);
         self.enqueue(SettingsCommand::ProviderLimits {});
         self.enqueue(TaskCommand::RepoActivity {});
         if self.linear_loaded() || !self.linear_issues.is_empty() {

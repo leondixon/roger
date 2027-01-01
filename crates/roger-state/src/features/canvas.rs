@@ -497,7 +497,7 @@ impl AppState {
     }
 
     pub(crate) fn note_orbit_change(&mut self, task: &OrchTask, home: TaskHome) {
-        if !self.orbit_shown() {
+        if !self.orbit_shown() || self.features.shell.loads.is_replaying() {
             return;
         }
         let slot = self.tasks.iter().position(|known| known.id == task.id);

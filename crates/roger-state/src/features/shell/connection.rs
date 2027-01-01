@@ -72,6 +72,7 @@ impl AppState {
     }
 
     pub fn resync_failed(&mut self) {
+        self.discard_resync();
         self.push_toast(
             "Reconnected, but failed to sync latest updates",
             roger_core::ToastVariant::Error,
@@ -95,10 +96,14 @@ impl AppState {
         } else {
             load.lost_at.get_or_insert(self.now_ms);
         }
-        if status.is_connected() {
-            self.features.chats.forget_lost_errors();
-        } else if status.is_live() {
+        if status.is_live() {
             self.clear_socket_streams();
+        }
+        if status.is_connected() {
+            self.features.shell.backend_stopped = None;
+            self.features.chats.forget_lost_errors();
+        } else {
+            self.discard_resync();
         }
         self.connection = status;
         self.bump_rev();
@@ -121,6 +126,7 @@ impl AppState {
         lost_long_enough
             && self.features.shell.load.done
             && self.connection_error().is_none()
+            && self.backend_stopped().is_none()
             && !self.connection.is_connected()
     }
 

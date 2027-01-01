@@ -185,6 +185,101 @@ fn starts_a_backend_restarts_it_when_it_dies_and_stops_it_at_the_end() {
     assert!(!listening(port));
 }
 
+fn apply_events(backend: &BackendHandle, state: &mut AppState) {
+    while let Some(event) = backend.try_event() {
+        event.apply(state);
+    }
+}
+
+fn wait_until_stopped(backend: &BackendHandle, state: &mut AppState) -> String {
+    wait_until("the app to hear that the backend stopped", || {
+        apply_events(backend, state);
+        state.backend_stopped().is_some()
+    });
+    state.backend_stopped().unwrap().to_string()
+}
+
+#[test]
+fn a_backend_that_ran_healthily_is_restarted_however_often_it_dies() {
+    let scratch = Scratch::new("healthy");
+    let port = free_port();
+    let healthy = Duration::from_millis(100);
+    let _backend =
+        BackendHandle::start_with(options(port, &scratch.fake_backend()), healthy).unwrap();
+    for started in 1..=MAX_RESTARTS as usize + 2 {
+        std::thread::sleep(healthy * 6);
+        kill(&scratch.pids()[started - 1]);
+        wait_until("a restart", || scratch.pids().len() == started + 1 && listening(port));
+    }
+}
+
+#[test]
+fn says_it_gave_up_after_rapid_crashes_and_restarts_when_asked() {
+    let scratch = Scratch::new("gave_up");
+    let port = free_port();
+    let backend = BackendHandle::start(options(port, &scratch.fake_backend())).unwrap();
+    let mut state = AppState::demo();
+    let crash = |run: usize| {
+        kill(&scratch.pids()[run - 1]);
+        wait_until("a restart", || scratch.pids().len() == run + 1 && listening(port));
+    };
+    let limit = MAX_RESTARTS as usize;
+    for run in 1..=limit {
+        crash(run);
+        apply_events(&backend, &mut state);
+        assert_eq!(state.backend_stopped(), None);
+    }
+    kill(&scratch.pids()[limit]);
+    let reason = wait_until_stopped(&backend, &mut state);
+    assert!(reason.contains("crash"), "{reason}");
+    assert_eq!(scratch.pids().len(), limit + 1);
+
+    backend.restart_backend();
+    wait_until("the backend to come back", || {
+        scratch.pids().len() == limit + 2 && listening(port)
+    });
+    crash(limit + 2);
+    apply_events(&backend, &mut state);
+    assert_eq!(state.backend_stopped(), None);
+}
+
+#[test]
+fn says_it_gave_up_at_once_when_there_is_no_backend_left_to_watch() {
+    let scratch = Scratch::new("gone");
+    let port = free_port();
+    let binary = scratch.fake_backend();
+    let backend = BackendHandle::start(options(port, &binary)).unwrap();
+    let mut state = AppState::demo();
+    std::fs::remove_file(&binary).unwrap();
+    kill(&scratch.pids()[0]);
+    let reason = wait_until_stopped(&backend, &mut state);
+    assert!(reason.contains("not found"), "{reason}");
+
+    state.set_backend_stopped(None);
+    backend.restart_backend();
+    let reason = wait_until_stopped(&backend, &mut state);
+    assert!(reason.contains("not found"), "{reason}");
+
+    scratch.fake_backend();
+    backend.restart_backend();
+    wait_until("the backend to come back", || {
+        apply_events(&backend, &mut state);
+        listening(port) && state.backend_stopped().is_none()
+    });
+}
+
+#[test]
+fn says_it_gave_up_only_when_no_more_retries_are_coming() {
+    let scratch = Scratch::new("exits_early");
+    let port = free_port();
+    let backend = BackendHandle::start(options(port, &scratch.fake_backend())).unwrap();
+    let mut state = AppState::demo();
+    scratch.script("exit 3");
+    kill(&scratch.pids()[0]);
+    wait_until_stopped(&backend, &mut state);
+    assert_eq!(scratch.pids().len(), 1 + MAX_RESTARTS as usize);
+}
+
 #[test]
 fn reuses_a_running_backend_and_leaves_it_running() {
     let scratch = Scratch::new("reuse");
