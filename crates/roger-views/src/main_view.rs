@@ -1,6 +1,6 @@
 use roger_core::{
-    CanvasMode, Color, Ease, Edges, IconKind, LiveMotion, ResolvedTokens, Role, Size, TextMeasurer,
-    Wave,
+    Bounce, CanvasMode, Color, Ease, Edges, IconKind, LiveMotion, ResolvedTokens, Role, Size,
+    TextMeasurer, Wave,
 };
 use roger_kit::{tooltip_layer, Interaction};
 use roger_layout::{AbsoluteInset, Element, LayoutStyle};
@@ -78,6 +78,13 @@ impl<'a> RenderCtx<'a> {
             return element;
         }
         element.with_live(LiveMotion::Pulse(wave), self.wall_time_sec())
+    }
+
+    pub fn bouncing(&self, element: Element, bounce: Bounce) -> Element {
+        if self.ui.motion.reduced {
+            return element;
+        }
+        element.with_live(LiveMotion::Bounce(bounce), self.wall_time_sec())
     }
 
     pub fn wall_time_sec(&self) -> f32 {

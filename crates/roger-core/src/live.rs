@@ -35,8 +35,41 @@ impl Wave {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Bounce {
+    pub lift: f32,
+    pub min_opacity: f32,
+    pub max_opacity: f32,
+    pub period_sec: f32,
+    pub phase: f32,
+    pub duty: f32,
+}
+
+impl Bounce {
+    pub fn factor(self, now: f32) -> f32 {
+        if self.period_sec <= 0.0 || self.duty <= 0.0 {
+            return 0.0;
+        }
+        let cycle = (now / self.period_sec - self.phase).rem_euclid(1.0);
+        if cycle >= self.duty {
+            return 0.0;
+        }
+        let t = cycle / self.duty;
+        0.5 - 0.5 * (t * TAU).cos()
+    }
+
+    pub fn offset_y(self, now: f32) -> f32 {
+        -self.lift * self.factor(now)
+    }
+
+    pub fn opacity(self, now: f32) -> f32 {
+        self.min_opacity + (self.max_opacity - self.min_opacity) * self.factor(now)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum LiveMotion {
     Pulse(Wave),
+    Bounce(Bounce),
     Arc {
         center: Point,
         radius: f32,
@@ -48,7 +81,7 @@ pub enum LiveMotion {
 impl LiveMotion {
     pub fn drives(&self, command: &PaintCommand) -> bool {
         match self {
-            Self::Pulse(_) => matches!(command, PaintCommand::Rect { .. }),
+            Self::Pulse(_) | Self::Bounce(_) => matches!(command, PaintCommand::Rect { .. }),
             Self::Arc { .. } => matches!(command, PaintCommand::Path { .. }),
         }
     }
@@ -56,6 +89,10 @@ impl LiveMotion {
     fn apply(&self, command: &mut PaintCommand, now: f32) {
         match (self, command) {
             (Self::Pulse(wave), command) => command.fade(wave.at(now)),
+            (Self::Bounce(bounce), command) => {
+                command.translate(0.0, bounce.offset_y(now));
+                command.fade(bounce.opacity(now));
+            }
             (
                 Self::Arc {
                     center,
