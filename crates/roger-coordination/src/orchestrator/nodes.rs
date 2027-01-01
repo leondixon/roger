@@ -6681,11 +6681,25 @@ pub(super) fn names_this_machine(node_id: &str) -> bool {
     node_id.trim().eq_ignore_ascii_case("local") || is_hub_node(node_id)
 }
 
+fn names_worker(node_id: &str) -> bool {
+    let trimmed = node_id.trim();
+    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") && !names_this_machine(trimmed)
+}
+
+fn hub_blocks_local_work(state: &AppState, task: &OrchTask) -> bool {
+    state.db.get_settings().is_ok_and(|s| s.local_no_project_work)
+        && !super::machine_runs::is_fixed_to_machine(&state.db, &task.id).unwrap_or(false)
+}
+
 fn hub_rule(state: &AppState, task: &OrchTask) -> HubRule {
     if !state.server.is_hub() {
         HubRule::NotHub
     } else if task.requested_node_id.as_deref().is_some_and(names_this_machine) {
         HubRule::Picked
+    } else if task.requested_node_id.as_deref().is_some_and(names_worker)
+        || hub_blocks_local_work(state, task)
+    {
+        HubRule::KeepsOff
     } else if ran_here(state, task) {
         HubRule::RanHere
     } else {
@@ -6777,7 +6791,7 @@ fn is_remote_eligible(task: &OrchTask, project: Option<&Project>, hub_keeps_off:
     if !project_can_leave(has_project, project) {
         return false;
     }
-    if task.node_id.is_none() && task.compute_paused_at.is_some() {
+    if !hub_keeps_off && task.node_id.is_none() && task.compute_paused_at.is_some() {
         return false;
     }
     if !hub_keeps_off

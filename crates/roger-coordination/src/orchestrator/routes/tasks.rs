@@ -1,9 +1,10 @@
 use super::err_resp;
 use super::super::blockers;
+use super::super::home;
 use super::super::machine_runs;
 use super::super::bus::has_remaining_pending_gates;
 use super::super::decisions::auto_resolve_pending_decisions_for_task;
-use super::super::nodes::refuse_hub_pick;
+use super::super::nodes::{refuse_hub_pick, HUB_NO_PROJECT_WORK, HUB_WAITS_FOR_WORKER};
 use super::super::runner::{
     continue_task_turn, drain_queued_messages, refuse_if_excluded,
     EXCLUDED_NODE_MARKER, OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING,
@@ -107,11 +108,15 @@ pub(super) struct StopTaskLoopBody {
 
 
 /// The UI reports every 500 as a fault to fix, so refusals the user has to act on must not be one.
-fn turn_start_error_status(error: &str) -> StatusCode {
+pub(super) fn turn_start_error_status(error: &str) -> StatusCode {
     if error.contains("already running")
         || error.starts_with(PROJECT_FOLDER_MISSING)
         || error.starts_with(OUTSIDE_WORKTREE_REFUSAL)
         || error.contains(EXCLUDED_NODE_MARKER)
+        || error == HUB_NO_PROJECT_WORK
+        || error == HUB_WAITS_FOR_WORKER
+        || error == machine_runs::TURN_REFUSAL
+        || home::is_refusal(error)
     {
         StatusCode::CONFLICT
     } else {
