@@ -896,6 +896,42 @@ fn a_turbo_thread_says_so_and_its_slices_say_where_they_run() {
 }
 
 #[test]
+fn a_thread_row_keeps_its_machine_status_and_slot_under_a_full_width_title() {
+    let mut state = loaded();
+    state.tasks.retain(|task| task.id != "c1");
+    for task in &mut state.tasks {
+        if task.id == "t1" {
+            task.title = "ORC-7: Retry failed uploads when the network drops".into();
+            task.node_name = Some("omarchy".into());
+            task.routing_slot = Some(RoutingSlot::Medium);
+            task.work_type = Some("ui_tweak".into());
+        }
+    }
+    let mut app = harness(state);
+    let tree = app.dump_tree().unwrap();
+    assert!(!tree.contains("ui_tweak"), "{tree}");
+    let frame = app.render_frame().unwrap();
+    let row = frame.ui_tree.find_by_test_id("task-row-t1").unwrap().bounds;
+    let top_of = |label: &str| {
+        frame
+            .ui_tree
+            .nodes
+            .iter()
+            .map(|node| (node.label.as_str(), node.bounds))
+            .find(|(found, at)| {
+                *found == label && at.y >= row.y && at.y + at.height <= row.y + row.height
+            })
+            .unwrap_or_else(|| panic!("no {label} in {tree}"))
+            .1
+            .y
+    };
+    assert!(top_of("omarchy") >= row.y + 20.0, "{tree}");
+    assert!(top_of("Building") >= row.y + 20.0, "{tree}");
+    assert!(top_of("medium") >= row.y + 20.0, "{tree}");
+    shots(&mut app, "dock-thread-row");
+}
+
+#[test]
 fn clicking_failed_or_inactive_thread_in_dock_opens_a_card_that_keeps_its_steps_reachable() {
     let mut state = loaded();
     state.failed_tasks[0].acknowledged_at = Some(RECENT.into());
