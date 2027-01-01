@@ -77,6 +77,10 @@ impl AppState {
                 if self.block_if_read_only("typing in the terminal") {
                     return None;
                 }
+                // why: keys held until a reconnect could run in a terminal the user no longer sees.
+                if !self.connection.is_connected() {
+                    return None;
+                }
                 self.socket_effect(ClientWsMessage::TerminalInput { id, data })
             }
             InspectorAction::ResizeTerminal { id, cols, rows } => {
