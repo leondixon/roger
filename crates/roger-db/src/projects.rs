@@ -75,6 +75,7 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), String> {
             default_branch TEXT,
             default_use_worktree INTEGER NOT NULL DEFAULT 1,
             auto_push_on_merge INTEGER NOT NULL DEFAULT 1,
+            auto_merge_base INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -106,6 +107,7 @@ pub(super) fn ensure_columns(conn: &Connection) -> Result<(), String> {
             ("default_branch", "TEXT"),
             ("default_use_worktree", "INTEGER NOT NULL DEFAULT 1"),
             ("auto_push_on_merge", "INTEGER NOT NULL DEFAULT 1"),
+            ("auto_merge_base", "INTEGER NOT NULL DEFAULT 1"),
             ("linear_team_keys_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("linear_project_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("ticket_prefix", "TEXT NOT NULL DEFAULT ''"),
@@ -188,6 +190,7 @@ impl Database {
             default_branch: r.get(5)?,
             default_use_worktree: r.get::<_, i64>(6).unwrap_or(1) != 0,
             auto_push_on_merge: r.get::<_, i64>(7).unwrap_or(1) != 0,
+            auto_merge_base: r.get::<_, i64>(17).unwrap_or(1) != 0,
             linear_team_keys: serde_json::from_str(&team_keys_raw).unwrap_or_default(),
             linear_project_ids: serde_json::from_str(&proj_ids_raw).unwrap_or_default(),
             run_commands: serde_json::from_str(&run_cmds_raw).unwrap_or_default(),
@@ -205,7 +208,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix, run_commands_json, default_node_id, vault_secret_keys_json, vault_project_id
+                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix, run_commands_json, default_node_id, vault_secret_keys_json, vault_project_id, auto_merge_base
                  FROM projects ORDER BY name COLLATE NOCASE ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -245,7 +248,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let Some(mut proj) = conn
             .query_row(
-                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix, run_commands_json, default_node_id, vault_secret_keys_json, vault_project_id
+                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix, run_commands_json, default_node_id, vault_secret_keys_json, vault_project_id, auto_merge_base
                  FROM projects WHERE id = ?1",
                 params![id],
                 Self::map_project_row,
@@ -278,6 +281,7 @@ impl Database {
         let description = req.description.trim().to_string();
         let default_use_worktree = req.default_use_worktree.unwrap_or(true);
         let auto_push_on_merge = req.auto_push_on_merge.unwrap_or(true);
+        let auto_merge_base = req.auto_merge_base.unwrap_or(true);
         let linear_team_keys = normalize_string_list(req.linear_team_keys.unwrap_or_default(), true);
         let linear_project_ids =
             normalize_string_list(req.linear_project_ids.unwrap_or_default(), false);
@@ -380,8 +384,8 @@ impl Database {
         };
 
         conn.execute(
-            "INSERT INTO projects (id, name, description, path, color, ticket_prefix, default_branch, default_use_worktree, auto_push_on_merge, linear_team_keys_json, linear_project_ids_json, run_commands_json, default_node_id, vault_secret_keys_json, vault_project_id, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
+            "INSERT INTO projects (id, name, description, path, color, ticket_prefix, default_branch, default_use_worktree, auto_push_on_merge, auto_merge_base, linear_team_keys_json, linear_project_ids_json, run_commands_json, default_node_id, vault_secret_keys_json, vault_project_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
             params![
                 id,
                 name,
@@ -391,6 +395,7 @@ impl Database {
                 ticket_prefix,
                 if default_use_worktree { 1 } else { 0 },
                 if auto_push_on_merge { 1 } else { 0 },
+                if auto_merge_base { 1 } else { 0 },
                 team_keys_json,
                 proj_ids_json,
                 run_cmds_json,
@@ -438,6 +443,7 @@ impl Database {
             default_branch: None,
             default_use_worktree,
             auto_push_on_merge,
+            auto_merge_base,
             linear_team_keys,
             linear_project_ids,
             run_commands,
@@ -461,7 +467,7 @@ impl Database {
             .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
         let Some(mut proj) = conn
             .query_row(
-                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix, run_commands_json, default_node_id, vault_secret_keys_json, vault_project_id
+                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix, run_commands_json, default_node_id, vault_secret_keys_json, vault_project_id, auto_merge_base
                  FROM projects WHERE id = ?1",
                 params![id],
                 Self::map_project_row,
@@ -524,6 +530,9 @@ impl Database {
         if let Some(auto_push_on_merge) = req.auto_push_on_merge {
             proj.auto_push_on_merge = auto_push_on_merge;
         }
+        if let Some(auto_merge_base) = req.auto_merge_base {
+            proj.auto_merge_base = auto_merge_base;
+        }
         if let Some(keys) = req.linear_team_keys {
             proj.linear_team_keys = normalize_string_list(keys, true);
         }
@@ -563,7 +572,7 @@ impl Database {
             serde_json::to_string(&proj.vault_secret_keys).unwrap_or_else(|_| "[]".into());
 
         conn.execute(
-            "UPDATE projects SET name = ?1, description = ?2, path = ?3, color = ?4, ticket_prefix = ?5, default_branch = ?6, default_use_worktree = ?7, auto_push_on_merge = ?8, linear_team_keys_json = ?9, linear_project_ids_json = ?10, run_commands_json = ?11, default_node_id = ?12, vault_secret_keys_json = ?13, vault_project_id = ?14, updated_at = ?15 WHERE id = ?16",
+            "UPDATE projects SET name = ?1, description = ?2, path = ?3, color = ?4, ticket_prefix = ?5, default_branch = ?6, default_use_worktree = ?7, auto_push_on_merge = ?8, auto_merge_base = ?9, linear_team_keys_json = ?10, linear_project_ids_json = ?11, run_commands_json = ?12, default_node_id = ?13, vault_secret_keys_json = ?14, vault_project_id = ?15, updated_at = ?16 WHERE id = ?17",
             params![
                 proj.name,
                 proj.description,
@@ -573,6 +582,7 @@ impl Database {
                 proj.default_branch,
                 if proj.default_use_worktree { 1 } else { 0 },
                 if proj.auto_push_on_merge { 1 } else { 0 },
+                if proj.auto_merge_base { 1 } else { 0 },
                 team_keys_json,
                 proj_ids_json,
                 run_cmds_json,

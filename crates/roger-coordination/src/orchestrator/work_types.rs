@@ -202,10 +202,15 @@ pub fn format_routing_feedback_prompt(db: &Database, limit: usize) -> Option<Str
             (None, Some(wt)) => format!(" (work_type `{wt}`)"),
             (None, None) => String::new(),
         };
+        let active_slot_model = fb
+            .expected_slot
+            .filter(|slot| slot.is_worker_slot())
+            .map(|slot| super::bus::resolve_model_for_slot(db, slot).1);
+        let expected_model = active_slot_model.as_deref().or(fb.expected_model.as_deref());
         let expected_target = match (
             fb.expected_slot,
             fb.expected_work_type.as_deref(),
-            fb.expected_model.as_deref(),
+            expected_model,
         ) {
             (Some(slot), Some(wt), Some(model)) => {
                 format!("`work_type: \"{wt}\"` (`{}` -> `{model}`)", slot.as_str())
@@ -531,7 +536,10 @@ pub async fn maybe_propose_index_update_from_feedback(
         },
     ];
 
-    let summary = format!("{human_summary}\n\n{INDEX_PROPOSAL_PREFIX} {proposal_json}");
+    let model_line = active_model_line(&state.db, feedback)
+        .map(|l| format!("{l}\n\n"))
+        .unwrap_or_default();
+    let summary = format!("{human_summary}\n\n{model_line}{INDEX_PROPOSAL_PREFIX} {proposal_json}");
     let decision = store::create_decision(
         &state.db,
         CreateOrchDecisionParams {
@@ -587,6 +595,70 @@ pub async fn maybe_propose_index_update_from_feedback(
         },
     );
     Some((decision.id, "proposed".to_string()))
+}
+
+const ACTIVE_MODEL_LINE_PREFIX: &str = "Active model:";
+
+fn active_model_line(db: &Database, feedback: &OrchRoutingFeedback) -> Option<String> {
+    let slot = feedback.expected_slot.filter(|s| s.is_worker_slot())?;
+    let (_, model) = super::bus::resolve_model_for_slot(db, slot);
+    Some(format!(
+        "{ACTIVE_MODEL_LINE_PREFIX} `{}` currently runs `{model}` under the active preset.",
+        slot.as_str()
+    ))
+}
+
+pub fn refresh_pending_index_proposals(state: &AppState) {
+    let Ok(decisions) = store::list_decisions(&state.db, None) else {
+        return;
+    };
+    let feedback = store::list_routing_feedback(&state.db, None).unwrap_or_default();
+    for decision in decisions.into_iter().filter(|d| d.status == "pending") {
+        let Some(proposal) = parse_feedback_index_proposal(&decision.summary) else {
+            continue;
+        };
+        let Some(fb) = feedback.iter().find(|f| f.id == proposal.feedback_id) else {
+            continue;
+        };
+        let model_line = active_model_line(&state.db, fb);
+        let mut lines: Vec<String> = Vec::new();
+        for line in decision.summary.lines() {
+            if line.trim().starts_with(ACTIVE_MODEL_LINE_PREFIX) {
+                continue;
+            }
+            if line.trim().starts_with(INDEX_PROPOSAL_PREFIX) {
+                if let Some(ref l) = model_line {
+                    lines.push(l.clone());
+                    lines.push(String::new());
+                }
+            }
+            lines.push(line.to_string());
+        }
+        let mut summary = lines.join("\n");
+        while summary.contains("\n\n\n") {
+            summary = summary.replace("\n\n\n", "\n\n");
+        }
+        if summary == decision.summary {
+            continue;
+        }
+        let Ok(Some(updated)) =
+            store::revise_decision(&state.db, &decision.id, &summary, decision.options.clone())
+        else {
+            continue;
+        };
+        let task_title = store::get_task(&state.db, &updated.task_id)
+            .ok()
+            .flatten()
+            .map(|t| t.title)
+            .unwrap_or_default();
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::DecisionUpdated {
+                decision: updated,
+                task_title,
+            },
+        );
+    }
 }
 
 fn tokenize(text: &str) -> BTreeSet<String> {

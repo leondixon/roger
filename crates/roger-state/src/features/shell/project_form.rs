@@ -79,6 +79,7 @@ pub struct ProjectValues {
     pub color: String,
     pub default_use_worktree: bool,
     pub auto_push_on_merge: bool,
+    pub auto_merge_base: bool,
     pub run_commands: Vec<RunCommandDraft>,
 }
 
@@ -89,6 +90,7 @@ impl ProjectValues {
                 color: DEFAULT_COLOR.to_string(),
                 default_use_worktree: true,
                 auto_push_on_merge: true,
+                auto_merge_base: true,
                 ..Self::default()
             };
         };
@@ -103,6 +105,7 @@ impl ProjectValues {
             color: project.color.clone(),
             default_use_worktree: project.default_use_worktree,
             auto_push_on_merge: project.auto_push_on_merge,
+            auto_merge_base: project.auto_merge_base,
             run_commands: (1..)
                 .zip(&project.run_commands)
                 .map(|(key, run)| RunCommandDraft {
@@ -445,6 +448,9 @@ impl AppState {
             ProjectFormAction::ToggleAutoPush => {
                 form.values.auto_push_on_merge = !form.values.auto_push_on_merge;
             }
+            ProjectFormAction::ToggleAutoMergeBase => {
+                form.values.auto_merge_base = !form.values.auto_merge_base;
+            }
             ProjectFormAction::AddCommand => {
                 if form.values.run_commands.len() < MAX_RUN_COMMANDS {
                     form.last_run_key += 1;
@@ -513,6 +519,7 @@ impl AppState {
                     default_branch: Some(default_branch).filter(|b| !b.is_empty()),
                     default_use_worktree: Some(values.default_use_worktree),
                     auto_push_on_merge: Some(values.auto_push_on_merge),
+                    auto_merge_base: Some(values.auto_merge_base),
                     linear_team_keys: Some(values.team_keys()),
                     run_commands: Some(values.run_specs()),
                     ..UpdateProjectReq::default()
@@ -527,6 +534,7 @@ impl AppState {
                     color,
                     default_use_worktree: Some(values.default_use_worktree),
                     auto_push_on_merge: Some(values.auto_push_on_merge),
+                    auto_merge_base: Some(values.auto_merge_base),
                     linear_team_keys: Some(values.team_keys()),
                     run_commands: Some(values.run_specs()),
                     ..CreateProjectReq::default()
@@ -728,6 +736,7 @@ impl AppState {
             color: DEFAULT_COLOR.to_string(),
             default_use_worktree: Some(true),
             auto_push_on_merge: Some(true),
+            auto_merge_base: Some(true),
             ..CreateProjectReq::default()
         }
     }

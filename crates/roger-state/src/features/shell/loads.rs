@@ -196,6 +196,7 @@ fn changes_orchestrator(event: &OrchEvent) -> bool {
         | OrchEvent::ProjectOriginStatus { .. }
         | OrchEvent::RepoCheckoutUpdated { .. }
         | OrchEvent::ModelChanged { .. }
+        | OrchEvent::TaskBaseSynced { .. }
         | OrchEvent::Unknown => false,
     }
 }

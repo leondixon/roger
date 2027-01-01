@@ -369,6 +369,8 @@ pub struct RemoteTurnDispatch {
     pub skip_permission_prompts: bool,
     #[serde(default)]
     pub may_pause: bool,
+    #[serde(default)]
+    pub auto_merge_base: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recap: Option<String>,
 }
@@ -401,6 +403,7 @@ impl std::fmt::Debug for RemoteTurnDispatch {
             .field("env_override_keys", &env_override_keys)
             .field("skip_permission_prompts", &self.skip_permission_prompts)
             .field("may_pause", &self.may_pause)
+            .field("auto_merge_base", &self.auto_merge_base)
             .field("recap", &self.recap)
             .finish()
     }
@@ -1348,6 +1351,7 @@ mod tests {
             env_overrides,
             skip_permission_prompts: false,
             may_pause: false,
+            auto_merge_base: false,
             recap: None,
         };
         let dispatch_dbg = format!("{dispatch:?}");

@@ -1198,6 +1198,7 @@ async fn follow_up_after_a_failed_push_gets_the_output_and_a_fresh_worktree() {
                     default_branch: None,
                     default_use_worktree: Some(false),
                     auto_push_on_merge: None,
+                    auto_merge_base: None,
                     linear_team_keys: None,
                     linear_project_ids: None,
                     ticket_prefix: None,
