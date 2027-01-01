@@ -43,7 +43,7 @@ use roger_core::{
     ResultsAction, SidePlanView, UiAction,
 };
 use roger_protocol::{
-    Attachment, MachineRunPhase, OrchDecision, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
+    Attachment, MachineRunPhase, OrchDecision, OrchDecisionQuestion, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
     PermissionRequestEvent, PlanCommand, PlanReplyMessageBody, ResolveDecisionBody,
 };
 use serde::{Deserialize, Serialize};
@@ -170,6 +170,9 @@ impl AppState {
                     }
                 }
                 let picking_other = option_id.is_none();
+                if !picking_other && self.is_plan_question_open(&decision_id, &question_id) {
+                    self.plan_step = 0;
+                }
                 if self.option_offers_routing(&decision_id, option_id.as_deref()) {
                     self.draft_mut(&decision_id).routing = None;
                 }
@@ -405,7 +408,7 @@ impl AppState {
                         decision_id: decision.id.clone(),
                     }
                 } else {
-                    UiAction::SetPlanStep(self.plan_step + 1)
+                    UiAction::SetPlanStep(self.plan_next_step(decision))
                 }
             }),
             DeckCardKind::Decision => decision().map(|decision| {
@@ -606,6 +609,42 @@ impl AppState {
         let draft = self.plan_draft_view(decision);
         let files = self.plan_files_by_question(decision);
         unsent_decision_notes(&questions, &draft, &files).len()
+    }
+
+    fn is_plan_question_open(&self, decision_id: &str, question_id: &str) -> bool {
+        self.decision_by_id(decision_id).is_some_and(|decision| {
+            matches!(
+                self.plan_stage(decision),
+                crate::decisions::PlanStage::Question { question, .. } if question.id == question_id
+            )
+        })
+    }
+
+    /// why: recommended options are preselected, so only a draft entry means the user chose.
+    pub fn plan_question_answered(
+        &self,
+        decision_id: &str,
+        question: &OrchDecisionQuestion,
+    ) -> bool {
+        self.decision_draft(decision_id)
+            .and_then(|draft| draft.answers.get(&question.id))
+            .is_some_and(|answer| {
+                let files = self.question_attachments(decision_id, &question.id);
+                is_question_step_valid(question, Some(answer), &files)
+            })
+    }
+
+    /// why: only looks past the open decision, so one left on its default never traps the user.
+    pub fn plan_next_step(&self, decision: &OrchDecision) -> usize {
+        plan_questions(decision)
+            .iter()
+            .enumerate()
+            .skip(self.plan_step)
+            .find(|(_, question)| !self.plan_question_answered(&decision.id, question))
+            .map_or_else(
+                || Self::plan_step_count(decision).saturating_sub(1),
+                |(index, _)| index + 1,
+            )
     }
 
     pub fn unanswered_question(&self, decision_id: &str) -> Option<usize> {

@@ -300,7 +300,11 @@ fn card_widths(ctx: &RenderCtx<'_>, card: &DeckCard) -> (bool, bool) {
             let artifact = ctx.state.plan_artifact(decision_id, &card.task_id);
             let content = artifact.and_then(|artifact| artifact.content.as_deref());
             let documented = content.is_some_and(|content| !content.trim().is_empty());
-            let reading = ctx.state.plan_step == 0 && ctx.state.plan_reading(decision_id).comparing;
+            let approving = ctx
+                .state
+                .decision_by_id(decision_id)
+                .is_some_and(|d| ctx.state.plan_stage(d) == PlanStage::Approve);
+            let reading = !approving && ctx.state.plan_reading(decision_id).comparing;
             (
                 documented,
                 plan_side_chat(ctx, card).is_some() || (documented && reading),
@@ -1060,12 +1064,7 @@ pub(super) fn build_card_head(
 
     let plan = decision.filter(|_| card.kind == DeckCardKind::Plan);
     let has_stepper = plan.is_some_and(|plan| ctx.state.plan_has_stepper(plan));
-    let pos_text = if let Some(plan) = plan.filter(|_| has_stepper) {
-        let steps = AppState::plan_step_count(plan);
-        format!("Step {} / {steps}", ctx.state.plan_step.min(steps - 1) + 1)
-    } else {
-        format!("{} / {}", active_idx + 1, total)
-    };
+    let pos_text = format!("{} / {}", active_idx + 1, total);
     let pos_color = if has_stepper
         && plan.is_some_and(|plan| ctx.state.plan_stage(plan) == PlanStage::Approve)
     {
