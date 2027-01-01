@@ -2105,12 +2105,7 @@ impl WorkerNodeManager {
             }
         }
 
-        let in_hand = self.runs_in_hand().await;
-        for row in store::unsettled_remote_runs_on(&state.db, node_id).unwrap_or_default() {
-            if !reported.contains(&row.run_id) && !in_hand.contains(&row.run_id) {
-                self.requeue_lost_run(state, &row);
-            }
-        }
+        self.requeue_lost_runs(state, node_id, &reported).await;
 
         for task_id in report.worktrees {
             match self.obsolete_worktree(state, node_id, &task_id) {
@@ -2351,6 +2346,18 @@ impl WorkerNodeManager {
         }
     }
 
+    /// why: the rows are read first, as a turn is in hand before its row is written. The other way
+    /// round, a turn sent in between looked lost and its reply was thrown away.
+    async fn requeue_lost_runs(&self, state: &AppState, node_id: &str, reported: &HashSet<String>) {
+        let rows = store::unsettled_remote_runs_on(&state.db, node_id).unwrap_or_default();
+        let in_hand = self.runs_in_hand().await;
+        for row in rows {
+            if !reported.contains(&row.run_id) && !in_hand.contains(&row.run_id) {
+                self.requeue_lost_run(state, &row);
+            }
+        }
+    }
+
     /// why: the worker restarted and lost the turn, so it runs again from the held resume prompt.
     fn requeue_lost_run(&self, state: &AppState, row: &store::RemoteRun) {
         let awaited = store::is_run_awaited(&state.db, row).unwrap_or(false);
@@ -2392,12 +2399,7 @@ impl WorkerNodeManager {
         }
         lock(&self.reporters).remove(node_id);
         lock(&self.returning).remove(node_id);
-        let in_hand = self.runs_in_hand().await;
-        for row in store::unsettled_remote_runs_on(&state.db, node_id).unwrap_or_default() {
-            if !in_hand.contains(&row.run_id) {
-                self.requeue_lost_run(state, &row);
-            }
-        }
+        self.requeue_lost_runs(state, node_id, &HashSet::new()).await;
     }
 
     /// why: a clone cut off by a drop is retried on return, unlike one the worker itself refused.
