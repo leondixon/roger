@@ -56,7 +56,7 @@ impl RogerAppHandler {
             matches!(
                 live.motion,
                 roger_core::LiveMotion::Pulse(wave) if wave.radians_per_sec >= 5.0
-            )
+            ) || matches!(live.motion, roger_core::LiveMotion::Bounce(_))
         })
     }
 
@@ -95,13 +95,12 @@ impl RogerAppHandler {
     }
 
     fn has_live_pulse(&self) -> bool {
-        if self
-            .last_frame
-            .interaction
-            .live
-            .iter()
-            .any(|live| matches!(live.motion, roger_core::LiveMotion::Pulse(_)))
-        {
+        if self.last_frame.interaction.live.iter().any(|live| {
+            matches!(
+                live.motion,
+                roger_core::LiveMotion::Pulse(_) | roger_core::LiveMotion::Bounce(_)
+            )
+        }) {
             return true;
         }
         if self.state.inspector_open() {

@@ -1,8 +1,8 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, ChatsAction, Color, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
-    MdEvent, NativeAction, ObjectFit, Role, Selectable, ShellAction, Size, TextAlign, TextSpan,
-    TextStyle, UiAction, Wave,
+    BlockBreak, Border, Bounce, ChatsAction, Color, DocumentsAction, Edges, FontKind, FontWeight,
+    IconKind, MdEvent, NativeAction, ObjectFit, Role, Selectable, ShellAction, Size, TextAlign,
+    TextSpan, TextStyle, UiAction,
 };
 use roger_kit::rich::{highlight_text, reference_hover, StatusMarks};
 use roger_kit::{
@@ -653,7 +653,6 @@ fn lookups(ctx: &RenderCtx<'_>, count: usize) -> Element {
 }
 
 pub(crate) fn typing_dots(ctx: &RenderCtx<'_>, color: Color) -> Element {
-    let radians_per_sec = std::f32::consts::TAU / 1.2;
     let mut row = Element::row(Role::Region)
         .with_test_id("chat-typing-dots")
         .with_style(
@@ -663,17 +662,19 @@ pub(crate) fn typing_dots(ctx: &RenderCtx<'_>, color: Color) -> Element {
                 .shrink(0.0),
         );
     for step in 0..3 {
-        let wave = Wave {
-            mid: 0.575,
-            swing: 0.425,
-            radians_per_sec,
-            phase: -(step as f32) * (std::f32::consts::TAU / 6.0),
+        let bounce = Bounce {
+            lift: 3.5,
+            min_opacity: 0.45,
+            max_opacity: 1.0,
+            period_sec: 1.2,
+            phase: (step as f32) * 0.16,
+            duty: 0.55,
         };
         let dot = Element::container(Role::Region)
             .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
             .with_background(color)
             .with_radius(2.5);
-        row = row.child(ctx.pulsing(dot, wave));
+        row = row.child(ctx.bouncing(dot, bounce));
     }
     row
 }
