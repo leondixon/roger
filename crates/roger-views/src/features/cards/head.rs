@@ -505,7 +505,8 @@ pub(crate) fn node_chip(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
-    let current_name = task.node_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let current_name = ctx.state.node_name_of(task);
+    let current_name = current_name.as_deref();
     if explicit_req.is_none() && current_name.is_none() && ctx.state.workers.is_empty() {
         return None;
     }

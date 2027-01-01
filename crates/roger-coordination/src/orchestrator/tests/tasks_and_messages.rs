@@ -996,3 +996,68 @@ async fn a_merge_does_not_start_for_a_thread_ended_since_it_was_read() {
     assert_eq!(merge(read_after_cancel).await.status(), StatusCode::NOT_FOUND);
     assert!(!f.state.orchestrator.is_merge_active(&thread.id).await);
 }
+
+#[test]
+fn a_thread_is_named_after_its_worker_and_not_the_hub_it_lives_on() {
+    let tmp = std::env::temp_dir().join(format!("roger-node-name-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let db = Database::open(&tmp).unwrap();
+    let task = store::create_task(
+        &db,
+        CreateOrchTaskParams {
+            title: "Run elsewhere".into(),
+            goal: "Run elsewhere".into(),
+            agent_id: "mock".into(),
+            model: "mock-1".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db.with_conn(|conn| {
+        conn.execute_batch(
+            "INSERT INTO sync_machines (id, name) VALUES ('hub-pi', 'Raspberry Pi 5');
+             INSERT INTO worker_nodes (id, name, tailscale_url, token_secret_key, created_at, updated_at)
+             VALUES ('node_mini', 'Mac Mini', 'mini', '', '', ''), ('node_om', 'omarchy', 'om', '', '', '');",
+        )
+        .map_err(|e| e.to_string())
+    })
+    .unwrap();
+
+    for (node, requested, status, expected) in [
+        (Some("node_om"), None, "running", Some("omarchy")),
+        (
+            Some("node_om"),
+            Some("node_mini"),
+            "queued",
+            Some("omarchy"),
+        ),
+        (None, Some("node_mini"), "queued", Some("Mac Mini")),
+        (Some("node_unpaired"), None, "queued", None),
+        (None, Some("node_unpaired"), "queued", None),
+        (None, Some("node_mini"), "running", Some("Raspberry Pi 5")),
+        (
+            Some("local"),
+            Some("node_mini"),
+            "queued",
+            Some("Raspberry Pi 5"),
+        ),
+        (None, Some("auto"), "queued", Some("Raspberry Pi 5")),
+    ] {
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE orch_tasks SET home_machine_id = 'hub-pi', node_id = ?2,
+                 requested_node_id = ?3, status = ?4 WHERE id = ?1",
+                rusqlite::params![task.id, node, requested, status],
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        let sent = serde_json::to_value(store::get_task(&db, &task.id).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            sent["node_name"].as_str(),
+            expected,
+            "node {node:?}, requested {requested:?}, {status}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

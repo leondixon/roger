@@ -413,9 +413,9 @@ fn badges(dock: &Dock<'_, '_>, task: &OrchTask, open_row: bool) -> Vec<Element> 
             badges.push(tag("Paused · Compute", tokens.warning, None));
         }
     }
-    if let Some(node) = task.node_name.as_deref().filter(|name| !name.is_empty()) {
+    if let Some(node) = dock.ctx.state.node_name_of(task) {
         let mut node_tag = tag(
-            node,
+            &node,
             tokens.text_secondary,
             Some(&format!("Runs on {node}")),
         );
