@@ -1252,6 +1252,10 @@ pub(super) async fn start_conflict_resolution(
         handed_over: false,
         original_summary: request.original_summary,
     };
+    if let Some(unplaced) = super::ticket_manager::unplaced_on_hub(&state, &task.id).await? {
+        return super::ticket_manager::place_resolution(&state, &unplaced, &prompt, resolution)
+            .await;
+    }
     spawn_resolution_turn(state, task.id, prompt, resolution).await
 }
 

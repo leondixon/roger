@@ -9,7 +9,7 @@ use super::turbo::switch_refusal;
 use super::turbo_tests::{
     in_lead_branch, keep_releasing, pair_worker, release, start_slices, wait_until,
 };
-use super::types::{AutonomyMode, OrchDecision, OrchTask, OrchTaskStatus};
+use super::types::{AfterResolve, AutonomyMode, OrchDecision, OrchTask, OrchTaskStatus};
 use crate::app::ServerState;
 use roger_protocol::NodeRoutingMode;
 use serde_json::json;
@@ -688,6 +688,149 @@ async fn resuming_a_failed_hub_thread_on_auto_moves_to_a_worker_when_project_wor
         assert!(
             last_user_message.contains("previous turn was paused or interrupted"),
             "{last_user_message}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn rebase_in_thread_on_unplaced_hub_thread_routes_to_worker_and_returns_409_when_hub_refuses() {
+    within_deadline(async {
+        let f = hub().await;
+
+        let resolved_task = spawn_orchestrator_task(&f.state, ask(&f, Some("hub")))
+            .await
+            .unwrap()
+            .task;
+        let resolved_done = f
+            .wait_for(&resolved_task.id, "first hub turn for resolution", at_rest)
+            .await;
+        let resolved_wt = PathBuf::from(resolved_done.worktree_path.as_deref().unwrap());
+        git(&resolved_wt, &["add", "done.txt"]);
+        git(&resolved_wt, &["commit", "-m", "branch done"]);
+
+        let plain_rebase_task = spawn_orchestrator_task(&f.state, ask(&f, Some("hub")))
+            .await
+            .unwrap()
+            .task;
+        let plain_done = f
+            .wait_for(&plain_rebase_task.id, "second hub turn for plain rebase", at_rest)
+            .await;
+        let plain_wt = PathBuf::from(plain_done.worktree_path.as_deref().unwrap());
+        git(&plain_wt, &["add", "done.txt"]);
+        git(&plain_wt, &["commit", "-m", "branch done 2"]);
+
+        let pinned_task = spawn_orchestrator_task(&f.state, ask(&f, Some("hub")))
+            .await
+            .unwrap()
+            .task;
+        let pinned_done = f
+            .wait_for(&pinned_task.id, "third hub turn for pinned refusal", at_rest)
+            .await;
+        let pinned_wt = PathBuf::from(pinned_done.worktree_path.as_deref().unwrap());
+        git(&pinned_wt, &["add", "done.txt"]);
+        git(&pinned_wt, &["commit", "-m", "branch done 3"]);
+
+        std::fs::write(f.repo.join("done.txt"), "from main\n").unwrap();
+        git(&f.repo, &["add", "done.txt"]);
+        git(&f.repo, &["commit", "-m", "main conflict"]);
+
+        for id in [&resolved_task.id, &plain_rebase_task.id] {
+            f.patch(
+                id,
+                UpdateOrchTaskParams {
+                    requested_node_id: Some(None),
+                    ..Default::default()
+                },
+            );
+        }
+        no_project_work(&f);
+
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/merge", resolved_task.id),
+                Some(json!({
+                    "strategy": "rebase_in_thread",
+                    "after_resolve": "review",
+                    "conflict_files": ["done.txt"]
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["rebased_in_thread"], json!(true));
+        let waiting = f.get(&resolved_task.id);
+        assert_eq!(waiting.status, OrchTaskStatus::Queued);
+        assert_eq!(waiting.queue_reason.as_deref(), Some(WAITS));
+        assert_eq!(
+            waiting.conflict_resolution.as_ref().map(|r| r.mode),
+            Some(AfterResolve::Review)
+        );
+
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/merge", pinned_task.id),
+                Some(json!({
+                    "strategy": "rebase_in_thread",
+                    "after_resolve": "merge",
+                    "conflict_files": ["done.txt"]
+                })),
+            )
+            .await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["error"].as_str(), Some(NO_PROJECT_WORK));
+
+        let node = pair_worker(&f, "mini", 4, None).await;
+        let releasing = keep_releasing(&f);
+        let done_resolved = f
+            .wait_for(&resolved_task.id, "queued resolution turn on worker", at_rest)
+            .await;
+        releasing.abort();
+        assert_eq!(done_resolved.node_id.as_deref(), Some(node.as_str()));
+        assert_eq!(done_resolved.error, None);
+        let resolved_msgs: Vec<String> =
+            store::list_task_messages(&f.state.db, &resolved_task.id)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.role == "user")
+                .map(|m| m.content)
+                .collect();
+        let last_resolved_prompt = resolved_msgs.last().map(String::as_str).unwrap_or("");
+        assert!(
+            last_resolved_prompt.contains("Resolve the conflicts so it can merge"),
+            "{last_resolved_prompt}"
+        );
+
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/merge", plain_rebase_task.id),
+                Some(json!({
+                    "strategy": "rebase_in_thread",
+                    "conflict_files": ["done.txt"]
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["rebased_in_thread"], json!(true));
+        let done_plain = f
+            .wait_for(
+                &plain_rebase_task.id,
+                "immediate plain rebase turn on worker",
+                at_rest,
+            )
+            .await;
+        assert_eq!(done_plain.node_id.as_deref(), Some(node.as_str()));
+        assert_eq!(done_plain.error, None);
+        let plain_msgs: Vec<String> =
+            store::list_task_messages(&f.state.db, &plain_rebase_task.id)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.role == "user")
+                .map(|m| m.content)
+                .collect();
+        let last_plain_prompt = plain_msgs.last().map(String::as_str).unwrap_or("");
+        assert!(
+            last_plain_prompt.contains("resolve the conflicts cleanly"),
+            "{last_plain_prompt}"
         );
     })
     .await;

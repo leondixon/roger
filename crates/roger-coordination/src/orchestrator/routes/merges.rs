@@ -1311,8 +1311,7 @@ pub(in crate::orchestrator) async fn api_merge_task(
                     "rebased_in_thread": true,
                 }))
                 .into_response(),
-                Err(e) if e.contains("already running") => err_resp(StatusCode::CONFLICT, e),
-                Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+                Err(e) => err_resp(super::tasks::turn_start_error_status(&e), e),
             };
         }
         let files_clean: Vec<String> = merge_body
@@ -1335,15 +1334,27 @@ pub(in crate::orchestrator) async fn api_merge_task(
             3. Run the relevant build/lint/test checks to verify everything passes.\n\
             4. When clean and ready to merge, call `task_complete` with a short summary of how the conflicts were resolved."
         );
-        return match spawn_task_turn_with_attachments(state, id, prompt, Vec::new()).await {
+        let started = match super::super::ticket_manager::unplaced_on_hub(&state, &id).await {
+            Ok(Some(unplaced)) => {
+                super::super::ticket_manager::place_follow_up(
+                    &state,
+                    &unplaced,
+                    &prompt,
+                    Vec::new(),
+                )
+                .await
+            }
+            Ok(None) => spawn_task_turn_with_attachments(state, id, prompt, Vec::new()).await,
+            Err(e) => Err(e),
+        };
+        return match started {
             Ok(updated) => Json(json!({
                 "task": updated,
                 "merge": null,
                 "rebased_in_thread": true,
             }))
             .into_response(),
-            Err(e) if e.contains("already running") => err_resp(StatusCode::CONFLICT, e),
-            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+            Err(e) => err_resp(super::tasks::turn_start_error_status(&e), e),
         };
     }
 

@@ -1601,27 +1601,35 @@ pub(super) async fn start_fix(
         None => "main".to_string(),
     };
     let prompt = fix_prompt(&check, &base_branch);
-    spawn_task_turn(state.clone(), task.id.clone(), prompt).await?;
-    let updated = store::update_task(
-        &state.db,
-        &task.id,
-        UpdateOrchTaskParams {
-            merge_queued: Some(true),
-            merge_queued_strategy: Some(Some(MergeStrategy::Default.as_str().to_string())),
-            merge_check: Some(Some(MergeCheck {
-                fix_attempts: attempt,
-                ..check
-            })),
-            ..Default::default()
-        },
-    )?
-    .ok_or("Task not found")?;
-    state.orchestrator.publish_event(
-        state,
-        OrchEvent::TaskUpdated {
-            task: updated.clone(),
-        },
-    );
+    let next_check = MergeCheck {
+        fix_attempts: attempt,
+        ..check
+    };
+    let updated = if let Some(unplaced) =
+        super::ticket_manager::unplaced_on_hub(state, &task.id).await?
+    {
+        super::ticket_manager::place_merge_fix(state, &unplaced, &prompt, next_check).await?
+    } else {
+        spawn_task_turn(state.clone(), task.id.clone(), prompt).await?;
+        let updated = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                merge_queued: Some(true),
+                merge_queued_strategy: Some(Some(MergeStrategy::Default.as_str().to_string())),
+                merge_check: Some(Some(next_check)),
+                ..Default::default()
+            },
+        )?
+        .ok_or("Task not found")?;
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::TaskUpdated {
+                task: updated.clone(),
+            },
+        );
+        updated
+    };
     // why: a very short turn may have ended before the merge was queued behind it.
     let ended = !state.orchestrator.is_task_active(&task.id).await
         && matches!(

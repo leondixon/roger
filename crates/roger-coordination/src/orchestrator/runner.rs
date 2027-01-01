@@ -906,14 +906,28 @@ pub fn drain_queued_messages(
             .collect();
         let ids: Vec<String> = queued.iter().map(|m| m.id.clone()).collect();
         store::delete_queued_messages_by_ids(&state.db, &task_id, &ids)?;
-        match spawn_task_turn_with_attachments(
-            state.clone(),
-            task_id.clone(),
-            combined_content,
-            combined_attachments,
-        )
-        .await
-        {
+        let started = match super::ticket_manager::unplaced_on_hub(&state, &task_id).await {
+            Ok(Some(unplaced)) => {
+                super::ticket_manager::place_follow_up(
+                    &state,
+                    &unplaced,
+                    &combined_content,
+                    combined_attachments,
+                )
+                .await
+            }
+            Ok(None) => {
+                spawn_task_turn_with_attachments(
+                    state.clone(),
+                    task_id.clone(),
+                    combined_content,
+                    combined_attachments,
+                )
+                .await
+            }
+            Err(e) => Err(e),
+        };
+        match started {
             Ok(task) => Ok(Some(task)),
             Err(e) => {
                 let _ = store::restore_queued_messages(&state.db, &queued);
