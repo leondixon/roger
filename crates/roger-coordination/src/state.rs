@@ -1,6 +1,5 @@
 #[cfg(feature = "desktop")]
 use crate::auto_fix::AutoFix;
-#[cfg(feature = "desktop")]
 use crate::orchestrator::pair_card::WorkerPairCards;
 #[cfg(feature = "desktop")]
 use crate::orchestrator::repo_card::WorkspaceRepoCards;
@@ -59,7 +58,6 @@ pub struct AppState {
     pub sandboxes: SandboxManager,
     pub compute: Arc<crate::runtime::compute_monitor::ComputeMonitor>,
     pub workers: Arc<crate::orchestrator::nodes::WorkerNodeManager>,
-    #[cfg(feature = "desktop")]
     pub worker_pair_cards: WorkerPairCards,
     #[cfg(feature = "desktop")]
     pub workspace_repo_cards: WorkspaceRepoCards,
@@ -96,7 +94,6 @@ impl AppState {
             Arc::new(events.clone()),
             port,
         );
-        #[cfg(feature = "desktop")]
         let worker_pair_cards = WorkerPairCards::open(&data_dir, mcp.secrets().clone());
         #[cfg(feature = "desktop")]
         let workspace_repo_cards = WorkspaceRepoCards::open(&data_dir);
@@ -136,7 +133,6 @@ impl AppState {
             sandboxes: SandboxManager::new(),
             compute,
             workers: Arc::new(crate::orchestrator::nodes::WorkerNodeManager::new()),
-            #[cfg(feature = "desktop")]
             worker_pair_cards,
             #[cfg(feature = "desktop")]
             workspace_repo_cards,

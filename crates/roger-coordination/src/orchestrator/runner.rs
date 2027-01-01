@@ -1256,7 +1256,6 @@ async fn supersede_pending_decisions_for_new_turn(
         };
         super::decision_chat::evict_decision_chat_sessions(state, &current.id).await;
         super::plan_replies::close_open_replies(state, &current.id).await?;
-        #[cfg(feature = "desktop")]
         if current.kind == "plan" {
             super::plan_side_chat::close_open_side_chats(state, &current.id).await?;
         }

@@ -31,11 +31,11 @@ pub use roger_worker as worker;
 
 pub fn router<S: Clone + Send + Sync + 'static>(state: state::AppState) -> axum::Router<S> {
     let router = axum::Router::new()
-        .merge(orchestrator::orchestrator_router());
+        .merge(orchestrator::orchestrator_router())
+        .merge(orchestrator::pair_card::router());
     #[cfg(feature = "desktop")]
     let router = router
         .merge(orchestrator::tool_install_router())
-        .merge(orchestrator::pair_card::router())
         .merge(orchestrator::repo_card::router())
         .merge(orchestrator::terminal_card::router())
         .merge(orchestrator::terminal_routes::router())

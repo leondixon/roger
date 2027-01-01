@@ -7,7 +7,6 @@ use super::handoff;
 use super::linear_blockers;
 use super::merging::{resolve_task_primary_repo_dir, without_auto_merge};
 use super::plan_replies;
-#[cfg(feature = "desktop")]
 use super::plan_side_chat;
 use super::runner::ensure_task_worktree;
 use super::settle::{
@@ -595,7 +594,6 @@ async fn settle_interrupted_testing(state: &AppState, task: &OrchTask) -> Result
 /// on backend startup (skipping tasks handed off by a planned dev reload).
 pub async fn reconcile_interrupted_tasks(state: &AppState, skip_task_ids: &HashSet<String>) -> usize {
     super::plan_replies::resume_held_replies(state).await;
-    #[cfg(feature = "desktop")]
     super::plan_side_chat::resume_held_side_chats(state).await;
     let Ok(tasks) = store::list_tasks_here(&state.db) else {
         return 0;
@@ -950,9 +948,9 @@ pub(super) async fn delete_thread(state: &AppState, task: &OrchTask) -> Result<b
     let _ = state.acp_manager.evict_chat_sessions(id).await;
     state.session_tokens.revoke_for_chat(id);
     plan_replies::stop_task_replies(state, id).await;
+    plan_side_chat::stop_task_side_chats(state, id).await;
     #[cfg(feature = "desktop")]
     {
-        plan_side_chat::stop_task_side_chats(state, id).await;
         artifact_side_chat::stop_task_side_chats(state, id).await;
     }
     state.vault.drops().shred_task_drops(id);

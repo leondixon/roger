@@ -3,7 +3,6 @@ use super::blockers;
 use super::bus::{infer_slot_for_task, resolve_agent_for_model_switch};
 use super::model_changes::{self, ProviderProblem};
 use super::plan_replies;
-#[cfg(feature = "desktop")]
 use super::plan_side_chat;
 use super::presets::{self, ResolvedPick};
 use super::runner::{continue_task_turn, ensure_task_worktree};
@@ -579,7 +578,6 @@ pub(super) async fn resolve_decision_locked(
         plan_replies::close_open_replies(state, decision_id)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        #[cfg(feature = "desktop")]
         plan_side_chat::close_open_side_chats(state, decision_id)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -799,7 +797,6 @@ pub(super) async fn dismiss_decision(
     plan_replies::close_open_replies(state, id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    #[cfg(feature = "desktop")]
     plan_side_chat::close_open_side_chats(state, id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;

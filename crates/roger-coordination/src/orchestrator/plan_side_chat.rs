@@ -404,6 +404,7 @@ fn replace_ignoring_formatting(haystack: &str, before: &str, after: &str) -> Opt
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EditMatching {
+    #[cfg_attr(not(feature = "desktop"), expect(dead_code, reason = "only artifact side chats match exactly"))]
     Exact,
     IgnoreFormatting,
 }

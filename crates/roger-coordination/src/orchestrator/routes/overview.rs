@@ -3,7 +3,6 @@ use super::super::bus::{
     ensure_active_orchestrator_chat, resolve_orchestrator_dispatcher_agent_and_model,
 };
 use super::super::plan_replies;
-#[cfg(feature = "desktop")]
 use super::super::plan_side_chat;
 #[cfg(feature = "desktop")]
 use super::super::standalone_chat;
@@ -52,12 +51,11 @@ pub(super) async fn api_get_orchestrator(State(state): State<AppState>) -> Respo
     let pending_permissions = state.acp_manager.list_pending_permissions().await;
     let pending_approvals = state.approval_gate.list_pending().await;
 
-    #[cfg(feature = "desktop")]
     let plan_side_chats = plan_side_chat::list_for_snapshot(&state.db);
     #[cfg(feature = "desktop")]
     let standalone_chats = standalone_chat::list_for_snapshot(&state.db);
     #[cfg(not(feature = "desktop"))]
-    let (plan_side_chats, standalone_chats) = (Vec::<()>::new(), Vec::<()>::new());
+    let standalone_chats = Vec::<()>::new();
 
     Json(json!({
         "chat": chat,

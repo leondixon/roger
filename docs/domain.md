@@ -39,7 +39,7 @@ coordination        runtime       mcp-integrations    distributed-sync
 
 ## Build Features
 
-`roger-coordination` and `roger-backend` have a `desktop` feature (default) and a `hub` feature. Hub and worker self-updates build `--no-default-features --features hub`, which leaves out sandboxes, `sandbox_mode`, `auto_fix`, `plan_explainer` (and so `roger-creator`), side chats and the terminal, pair, repo and vault cards. `roger-protocol`, `roger-db` and the wire routes the hub keeps are identical in both builds. See [sync.md](sync.md#the-hub-build).
+`roger-coordination` and `roger-backend` have a `desktop` feature (default) and a `hub` feature. Hub and worker self-updates build `--no-default-features --features hub`, which leaves out sandboxes, `sandbox_mode`, `auto_fix`, `plan_explainer` (and so `roger-creator`), artifact and standalone side chats and the terminal, repo and vault cards. Plan side chats and pair cards are in both builds. `roger-protocol`, `roger-db` and the wire routes the hub keeps are identical in both builds. See [sync.md](sync.md#the-hub-build).
 
 ## Enforced Dependency Boundaries
 

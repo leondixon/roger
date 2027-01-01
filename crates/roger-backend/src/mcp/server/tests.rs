@@ -872,7 +872,6 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "task_block",
             "task_unblock",
             "mcp_setup_open",
-            #[cfg(feature = "desktop")]
             "worker_pair_open",
             #[cfg(feature = "desktop")]
             "terminal_open",
@@ -923,7 +922,6 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "task_get_subthread",
             "task_get_source",
             "task_send_subthread",
-            #[cfg(feature = "desktop")]
             "worker_pair_open",
             #[cfg(feature = "desktop")]
             "terminal_open",

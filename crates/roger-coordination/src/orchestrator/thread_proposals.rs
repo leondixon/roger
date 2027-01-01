@@ -569,7 +569,6 @@ fn collect_source_task_ids_for_chat(db: &Database, chat_kind: &str, chat_id: &st
                     .collect()
             })
             .unwrap_or_default(),
-        #[cfg(feature = "desktop")]
         "plan_side" => store::get_plan_side_chat(db, chat_id)
             .ok()
             .flatten()
