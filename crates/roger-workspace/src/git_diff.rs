@@ -2355,6 +2355,13 @@ pub enum WorktreeBaseSyncOutcome {
     Conflicted { base_sha: String, files: Vec<String> },
 }
 
+pub async fn rev_parse_sha(repo_dir: &Path, rev: &str) -> Result<String, String> {
+    Ok(run_git(repo_dir, &["rev-parse", "--verify", rev])
+        .await?
+        .trim()
+        .to_string())
+}
+
 pub async fn sync_worktree_with_base(
     repo_dir: &Path,
     worktree_dir: &Path,

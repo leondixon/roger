@@ -149,6 +149,7 @@ pub async fn on_base_advanced(
             continue;
         }
         if task.is_blocked()
+            || !task.blocked_by.is_empty()
             || task.conflict_resolution.is_some()
             || state.orchestrator.is_task_active(&task.id).await
             || state.orchestrator.is_merge_active(&task.id).await
@@ -221,6 +222,17 @@ pub async fn sync_before_turn(state: &AppState, task: &OrchTask) -> Option<Strin
         return None;
     }
     let target = resolve_local_sync_target(state, task).await?;
+    if !task.blocked_by.is_empty() {
+        if let Ok(base_sha) =
+            git_diff::rev_parse_sha(&target.worktree_dir, &target.base_branch).await
+        {
+            state
+                .orchestrator
+                .mark_base_sync_prompted(&task.id, &base_sha, false)
+                .await;
+        }
+        return None;
+    }
     let ff_only = matches!(task.work_stage.as_str(), "planning" | "research");
     match git_diff::sync_worktree_with_base(
         &target.repo_dir,
@@ -325,6 +337,17 @@ pub async fn sync_after_turn(state: &AppState, task: &OrchTask) -> bool {
     let Some(target) = resolve_local_sync_target(state, task).await else {
         return false;
     };
+    if let Ok(base_sha) =
+        git_diff::rev_parse_sha(&target.worktree_dir, &target.base_branch).await
+    {
+        if !state
+            .orchestrator
+            .can_prompt_base_sync(&task.id, &base_sha, false)
+            .await
+        {
+            return false;
+        }
+    }
     match git_diff::sync_worktree_with_base(
         &target.repo_dir,
         &target.worktree_dir,
