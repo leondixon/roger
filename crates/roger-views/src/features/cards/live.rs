@@ -14,7 +14,10 @@ use roger_state::logic::threads::status_ref_text::strip_status_refs;
 pub(super) fn status_line(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
     let tokens = ctx.tokens;
     let status = ctx.state.live_status(task)?;
-    let text = strip_status_refs(&status.text).into_owned();
+    let mut text = strip_status_refs(&status.text).into_owned();
+    if let Some(quiet) = ctx.state.live_quiet_label(task) {
+        text = format!("{text} · {quiet}");
+    }
     let ink = status_ink(ctx, status.tone);
     let mark = if status.working {
         live_spinner(ctx, 12.0, ink)

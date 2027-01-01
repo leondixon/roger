@@ -8,6 +8,7 @@ use crate::logic::integrations::provider_usage::{
 use crate::logic::threads::assignments::{secondary_ticket_id, thread_label, TicketPrefixes};
 use crate::logic::threads::crew::{resolve_crew_identities, CrewIdentities};
 use crate::logic::threads::live_status::{describe_live_status, LiveStatus};
+use crate::logic::threads::subthreads::format_run_duration;
 use crate::logic::threads::routing_feedback::{
     can_switch_thread_model, default_switch_active_thread, infer_task_routing_tier,
     pick_default_expected_tier,
@@ -100,6 +101,8 @@ pub struct DockThreads<'a> {
     pub recent_ended: Vec<&'a OrchTask>,
     pub ended_in_window: usize,
 }
+
+const QUIET_LABEL_AFTER_MS: i64 = 10_000;
 
 impl DockThreads<'_> {
     pub fn card_index(&self, task_id: &str) -> Option<usize> {
@@ -1056,6 +1059,31 @@ impl AppState {
         describe_live_status(task, self.live_activity_of(task))
     }
 
+    pub fn live_quiet_label(&self, task: &OrchTask) -> Option<String> {
+        self.quiet_label_at(task, self.now_ms)
+    }
+
+    fn quiet_label_at(&self, task: &OrchTask, now_ms: i64) -> Option<String> {
+        let runs_a_turn = matches!(
+            task.status,
+            OrchTaskStatus::Running | OrchTaskStatus::Testing
+        );
+        if !runs_a_turn || task.merge_in_progress || !self.live_status(task)?.working {
+            return None;
+        }
+        let quiet_ms = now_ms - self.live_activity_at.get(&task.id)?;
+        if quiet_ms < QUIET_LABEL_AFTER_MS {
+            return None;
+        }
+        format_run_duration(quiet_ms).map(|duration| format!("{duration} since last update"))
+    }
+
+    pub(crate) fn refresh_quiet_labels(&self, previous_now_ms: i64) -> bool {
+        self.tasks.iter().any(|task| {
+            self.quiet_label_at(task, previous_now_ms) != self.quiet_label_at(task, self.now_ms)
+        })
+    }
+
     pub fn blocked_row_detail(&self, task: &OrchTask) -> String {
         let waiting = format_waiting_label(task);
         if task.status.is_live() {
@@ -1098,7 +1126,10 @@ impl AppState {
         } else if let Some(activity) =
             activity.filter(|_| task.status.is_live() || task.status == OrchTaskStatus::ReadyToShip)
         {
-            activity.to_string()
+            match self.live_quiet_label(task) {
+                Some(quiet) => format!("{activity} · {quiet}"),
+                None => activity.to_string(),
+            }
         } else if is_waiting_on_subthreads(task) {
             "Waiting for its sub-threads".to_string()
         } else if is_compute_paused_task(task) {

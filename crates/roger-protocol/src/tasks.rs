@@ -617,6 +617,8 @@ pub struct OrchLiveTaskTelemetry {
     #[serde(default)]
     pub activity: Option<String>,
     #[serde(default)]
+    pub quiet_ms: Option<i64>,
+    #[serde(default)]
     pub tool_calls: Vec<ToolCallRecord>,
     #[serde(default)]
     pub modified_files: Vec<String>,

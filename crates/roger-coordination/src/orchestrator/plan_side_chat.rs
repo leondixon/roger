@@ -1,6 +1,6 @@
 use super::decision_chat::{
     decision_chat_messages_to_history, decision_chat_session_id, read_only_settings,
-    upsert_tool_call,
+    merged_tool_activity, upsert_tool_call,
 };
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
@@ -1646,12 +1646,9 @@ async fn stream_detached_side_chat_turn(
                         thoughts.push(text);
                     }
                     AcpStreamEvent::ToolCall(call) => {
-                        activity = Some(roger_protocol::format_tool_activity_parts(
-                            &call.kind,
-                            &call.title,
-                            call.input.as_ref(),
-                        ));
+                        let id = call.id.clone();
                         upsert_tool_call(&mut tool_calls, call);
+                        activity = merged_tool_activity(&tool_calls, &id);
                         unsent = true;
                     }
                     AcpStreamEvent::Error(err) => {

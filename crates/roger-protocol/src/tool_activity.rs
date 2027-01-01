@@ -5,6 +5,8 @@ const MAX_INTENT_CHARS: usize = 72;
 const MAX_FALLBACK_TITLE_CHARS: usize = 56;
 const MAX_UNBROKEN_TOKEN_CHARS: usize = 32;
 const MAX_BASENAME_CHARS: usize = 40;
+const MAX_TERM_CHARS: usize = 40;
+const MAX_PROGRAM_CHARS: usize = 24;
 
 pub fn format_tool_activity(call: &ToolCallRecord) -> String {
     format_tool_activity_parts(&call.kind, &call.title, call.input.as_ref())
@@ -16,11 +18,15 @@ pub fn format_tool_activity_parts(kind: &str, title: &str, input: Option<&Value>
     }
 
     let kind_lc = kind.trim().to_ascii_lowercase();
-    let title_clean = collapse_whitespace(title);
+    let mut title_clean = collapse_whitespace(title);
+    if title_clean.eq_ignore_ascii_case("tool call") {
+        title_clean.clear();
+    }
     let title_lc = title_clean.to_ascii_lowercase();
     let command = extract_input_str(input, &["command", "CommandLine", "cmd", "script"]);
     let query = extract_input_str(input, &["query", "Query", "search_query", "searchQuery"]);
     let url = extract_input_str(input, &["url", "Url", "URL", "uri"]);
+    let pattern = extract_input_str(input, &["pattern", "Pattern", "regex"]);
     let path = extract_input_str(
         input,
         &[
@@ -66,7 +72,10 @@ pub fn format_tool_activity_parts(kind: &str, title: &str, input: Option<&Value>
                 || query.is_some_and(looks_like_web_search_query)
                 || title_clean.starts_with('"')))
     {
-        return "Searching the web…".to_string();
+        return match query.filter(|q| !looks_like_web_search_query(q) && !looks_like_raw_execution(q)) {
+            Some(q) => format!("Searching the web for {}…", quoted_term(q)),
+            None => "Searching the web…".to_string(),
+        };
     }
 
     if let Some(label) = known_tool_label(&title_lc) {
@@ -79,10 +88,12 @@ pub fn format_tool_activity_parts(kind: &str, title: &str, input: Option<&Value>
     ) || matches!(
         title_lc.as_str(),
         "run_command" | "bash" | "shell" | "terminal" | "execute" | "exec"
-    ) || looks_like_shell_command(&title_clean)
+    ) || (kind_lc != "search" && looks_like_shell_command(&title_clean))
     {
-        let cmd_text = command.unwrap_or(&title_clean);
-        return classify_command_intent(cmd_text).to_string();
+        let cmd_text = command.or_else(|| {
+            looks_like_shell_command(&title_clean).then_some(title_clean.as_str())
+        });
+        return cmd_text.map_or_else(|| "Running command…".to_string(), classify_command_intent);
     }
 
     if kind_lc == "delete"
@@ -152,7 +163,10 @@ pub fn format_tool_activity_parts(kind: &str, title: &str, input: Option<&Value>
         title_lc.as_str(),
         "glob" | "find_by_name" | "list_dir" | "list_directory" | "find_files" | "ls"
     ) {
-        return "Finding files…".to_string();
+        return match pattern {
+            Some(p) => format!("Finding {}…", quoted_term(p)),
+            None => "Finding files…".to_string(),
+        };
     }
 
     if kind_lc == "search"
@@ -161,11 +175,27 @@ pub fn format_tool_activity_parts(kind: &str, title: &str, input: Option<&Value>
             "grep" | "grep_search" | "search" | "code_search" | "search_files"
         )
     {
-        return "Searching codebase…".to_string();
+        return match pattern.or(query) {
+            Some(term) => format!("Searching for {}…", quoted_term(term)),
+            None => "Searching codebase…".to_string(),
+        };
     }
 
     if kind_lc == "think" {
         return "Thinking…".to_string();
+    }
+
+    if let Some(label) = mcp_tool_label(&title_clean) {
+        return label;
+    }
+
+    if let Some(name) = path.and_then(basename_from_token) {
+        let tool = if title_clean.is_empty() || looks_like_raw_execution(&title_clean) {
+            "Working on"
+        } else {
+            &title_clean
+        };
+        return truncate_chars(&format!("{tool} {name}"), MAX_INTENT_CHARS);
     }
 
     if title_clean.is_empty()
@@ -179,6 +209,19 @@ pub fn format_tool_activity_parts(kind: &str, title: &str, input: Option<&Value>
     }
 
     title_clean
+}
+
+fn quoted_term(term: &str) -> String {
+    format!("“{}”", truncate_chars(&collapse_whitespace(term), MAX_TERM_CHARS))
+}
+
+fn mcp_tool_label(title: &str) -> Option<String> {
+    let (server, tool) = title.strip_prefix("mcp__")?.split_once("__")?;
+    let words = tool.replace(['_', '-'], " ");
+    Some(truncate_chars(
+        &format!("{server}: {}…", collapse_whitespace(&words)),
+        MAX_INTENT_CHARS,
+    ))
 }
 
 fn extract_explicit_intent(input: Option<&Value>) -> Option<String> {
@@ -400,14 +443,26 @@ fn known_tool_label(title_lc: &str) -> Option<&'static str> {
         .find_map(|(needle, label)| title_lc.contains(needle).then_some(*label))
 }
 
-fn classify_command_intent(raw: &str) -> &'static str {
+fn classify_command_intent(raw: &str) -> String {
     let cleaned = raw.trim().trim_matches(|c: char| matches!(c, '`' | '"' | '\''));
-    for segment in split_shell_segments(cleaned) {
-        if let Some(intent) = classify_single_command(segment) {
-            return intent;
-        }
+    let segments = split_shell_segments(cleaned);
+    if let Some(intent) = segments.iter().copied().find_map(classify_single_command) {
+        return intent.to_string();
     }
-    "Running command…"
+    match segments.into_iter().find_map(program_name) {
+        Some(program) => format!("Running {program}…"),
+        None => "Running command…".to_string(),
+    }
+}
+
+fn program_name(segment: &str) -> Option<String> {
+    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    let first = strip_command_prefixes(&tokens).first()?;
+    let name = first.rsplit('/').next()?;
+    let is_plain = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.len() <= MAX_PROGRAM_CHARS
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    (is_plain && !matches!(name, "cd" | "export" | "set" | "true" | "pwd")).then(|| name.to_string())
 }
 
 fn split_shell_segments(cmd: &str) -> Vec<&str> {
@@ -605,7 +660,10 @@ mod tests {
             input: Some(json!({ "query": "rust nextest workspaces" })),
             ..Default::default()
         };
-        assert_eq!(format_tool_activity(&search_web_input), "Searching the web…");
+        assert_eq!(
+            format_tool_activity(&search_web_input),
+            "Searching the web for “rust nextest workspaces”…"
+        );
     }
 
     #[test]
@@ -659,7 +717,7 @@ mod tests {
             kind: "execute".into(),
             ..Default::default()
         };
-        assert_eq!(format_tool_activity(&raw_echo_cmd), "Running command…");
+        assert_eq!(format_tool_activity(&raw_echo_cmd), "Running echo…");
 
         let raw_chained_cmd = ToolCallRecord {
             id: "tc-6".into(),
@@ -709,7 +767,7 @@ mod tests {
             title: "mcp__github__list_pull_requests".into(),
             ..Default::default()
         };
-        assert_eq!(format_tool_activity(&mcp_raw), "Working…");
+        assert_eq!(format_tool_activity(&mcp_raw), "github: list pull requests…");
 
         let clean_phrase = ToolCallRecord {
             id: "tc-6".into(),
@@ -728,5 +786,27 @@ mod tests {
             format_tool_activity(&raw_summary_rejected),
             "Searching the web…"
         );
+    }
+
+    #[test]
+    fn names_the_target_of_common_calls_and_never_says_tool_call() {
+        let cases = [
+            ("search", "grep", json!({ "pattern": "fn tick" }), "Searching for “fn tick”…"),
+            ("search", "Find", json!({ "pattern": "**/*.rs" }), "Searching for “**/*.rs”…"),
+            ("", "Glob", json!({ "pattern": "**/*.rs" }), "Finding “**/*.rs”…"),
+            ("execute", "Terminal", json!({ "command": "cd x && ./scripts/dev.sh --headless" }), "Running dev.sh…"),
+            ("execute", "Terminal", json!({}), "Running command…"),
+            ("", "Tool call", json!({ "file_path": "/repo/src/clock.rs" }), "Working on clock.rs"),
+            ("", "Tool call", json!({}), "Working…"),
+            ("", "", json!({}), "Working…"),
+        ];
+        for (kind, title, input, expected) in cases {
+            assert_eq!(
+                format_tool_activity_parts(kind, title, Some(&input)),
+                expected,
+                "{kind} {title} {input}"
+            );
+        }
+        assert_eq!(format_tool_activity_parts("", "Tool call", None), "Working…");
     }
 }

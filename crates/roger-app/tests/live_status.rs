@@ -163,6 +163,25 @@ fn the_card_follows_a_thread_from_work_to_merge() {
 }
 
 #[test]
+fn a_silent_call_shows_how_long_it_has_been_quiet() {
+    let mut app = opened(working());
+    app.state_mut().tick(1_000);
+    progress(&mut app, "Running tests…", None);
+    app.state_mut().tick(5_000);
+    assert_eq!(status_line(&mut app).as_deref(), Some("Running tests…"));
+
+    assert!(app.state_mut().tick(126_000), "the new age must be redrawn");
+    assert_eq!(
+        status_line(&mut app).as_deref(),
+        Some("Running tests… · 2m 5s since last update")
+    );
+    shot(&mut app, "card-quiet");
+
+    progress(&mut app, "Reading till.rs…", None);
+    assert_eq!(status_line(&mut app).as_deref(), Some("Reading till.rs…"));
+}
+
+#[test]
 fn a_queued_thread_says_why_it_waits() {
     let mut app = opened(OrchTask {
         status: OrchTaskStatus::Queued,
