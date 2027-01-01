@@ -372,31 +372,6 @@ pub fn resolve_task_workspace(state: &AppState, task: &OrchTask, settings: &AppS
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-fn upsert_tool_call(list: &mut Vec<ToolCallRecord>, incoming: ToolCallRecord) {
-    if let Some(existing) = list.iter_mut().find(|tc| tc.id == incoming.id) {
-        if !incoming.title.is_empty() && incoming.title != "Tool call" {
-            existing.title = incoming.title;
-        }
-        if !incoming.kind.is_empty() {
-            existing.kind = incoming.kind;
-        }
-        if !incoming.status.is_empty() {
-            existing.status = incoming.status;
-        }
-        if incoming.input.is_some() {
-            existing.input = incoming.input;
-        }
-        if incoming.output.is_some() {
-            existing.output = incoming.output;
-        }
-        if incoming.diff.is_some() {
-            existing.diff = incoming.diff;
-        }
-    } else {
-        list.push(incoming);
-    }
-}
-
 /// Whether the call has finished editing, deleting or moving files. Later updates of a call may
 /// omit its kind, so this reads the merged record.
 fn changed_files(tool_calls: &[ToolCallRecord], id: &str) -> bool {
@@ -1989,7 +1964,7 @@ fn spawn_turn_pipeline(
                     }
                 }
                 AcpStreamEvent::ToolCall(tc) => {
-                    upsert_tool_call(&mut tool_calls, tc.clone());
+                    super::decision_chat::upsert_tool_call(&mut tool_calls, tc.clone());
                     let act = super::decision_chat::merged_tool_activity(&tool_calls, &tc.id)
                         .unwrap_or_default();
                     last_activity = act.clone();
@@ -2017,12 +1992,21 @@ fn spawn_turn_pipeline(
                             },
                         );
                     }
+                    let merged_tc = tool_calls
+                        .iter()
+                        .find(|item| item.id == tc.id)
+                        .cloned()
+                        .map(|mut item| {
+                            item.output = None;
+                            item
+                        })
+                        .unwrap_or(tc);
                     state.orchestrator.publish_event(
                         &state,
                         OrchEvent::TaskProgress {
                             task_id: task.id.clone(),
                             activity: act,
-                            tool_call: Some(tc),
+                            tool_call: Some(merged_tc),
                             delta_preview: if accumulated.is_empty() {
                                 None
                             } else {

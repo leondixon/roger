@@ -8,7 +8,9 @@ use roger_kit::{
     label, rich::MarkdownView, virtual_list_around, wrapping_row, ButtonVariant, Tone,
 };
 use roger_layout::{Align, Dim, Element, LayoutStyle};
-use roger_protocol::{ModelChange, OrchTask, OrchTaskMessage, TaskCommand, ToolCallRecord};
+use roger_protocol::{
+    format_tool_activity, ModelChange, OrchTask, OrchTaskMessage, TaskCommand, ToolCallRecord,
+};
 use roger_state::logic::integrations::models::format_task_model_label;
 use roger_state::logic::threads::activity::format_steps_label;
 use roger_state::logic::threads::model_switch::{is_visible_switch, model_at, switch_line};
@@ -225,8 +227,9 @@ fn flexible(mut element: Element) -> Element {
 
 fn tool_row(ctx: &RenderCtx<'_>, call: &ToolCallRecord) -> Element {
     let tokens = ctx.tokens;
+    let summary = format_tool_activity(call);
     Element::row(Role::ListItem)
-        .with_label(call.title.clone())
+        .with_label(summary.clone())
         .with_value(call.status.clone())
         .with_style(
             LayoutStyle::row()
@@ -240,7 +243,7 @@ fn tool_row(ctx: &RenderCtx<'_>, call: &ToolCallRecord) -> Element {
         .child(Element::icon(IconKind::Wrench, tokens.text_muted, 11.0))
         .child(flexible(
             Element::text(
-                call.title.clone(),
+                summary,
                 TextStyle {
                     font: FontKind::Sans,
                     size: tokens.size_2xs,

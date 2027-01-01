@@ -5,6 +5,7 @@ use roger_core::{
 use roger_kit::Interaction;
 use roger_protocol::{
     OrchEvent, OrchTask, OrchTaskMessage, OrchTaskStatus, OrchTaskStep, Project, StepState,
+    ToolCallRecord,
 };
 use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness};
@@ -268,4 +269,151 @@ fn the_phone_folds_steps_into_one_line_until_tapped() {
             json!([{ "op": "shot", "path": format!("{folder}/progress-compact.png") }]),
         );
     }
+}
+
+fn push_tool_call(app: &mut App, activity: &str, call: ToolCallRecord) {
+    app.state_mut().apply_orch_event(OrchEvent::TaskProgress {
+        task_id: "t1".into(),
+        activity: activity.into(),
+        tool_call: Some(call),
+        delta_preview: None,
+    });
+}
+
+#[test]
+fn a_running_thread_without_plan_steps_derives_high_level_breakdown_and_opens_formatted_log() {
+    let mut app = opened(task(OrchTaskStatus::Running, Vec::new()));
+
+    push_tool_call(
+        &mut app,
+        "Reading tool_activity.rs…",
+        ToolCallRecord {
+            id: "c1".into(),
+            title: "read_file".into(),
+            kind: "read".into(),
+            status: "in_progress".into(),
+            input: Some(json!({ "Path": "crates/roger-protocol/src/tool_activity.rs" })),
+            ..Default::default()
+        },
+    );
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "card-progress" }]),
+    );
+
+    push_tool_call(
+        &mut app,
+        "Working…",
+        ToolCallRecord {
+            id: "c1".into(),
+            title: "Tool call".into(),
+            kind: String::new(),
+            status: "completed".into(),
+            ..Default::default()
+        },
+    );
+    push_tool_call(
+        &mut app,
+        "Searching codebase…",
+        ToolCallRecord {
+            id: "c2".into(),
+            title: "grep".into(),
+            kind: "search".into(),
+            status: "completed".into(),
+            input: Some(json!({ "pattern": "Running command" })),
+            ..Default::default()
+        },
+    );
+    push_tool_call(
+        &mut app,
+        "Editing progress.rs…",
+        ToolCallRecord {
+            id: "c3".into(),
+            title: "edit_file".into(),
+            kind: "edit".into(),
+            status: "completed".into(),
+            input: Some(json!({ "Path": "crates/roger-views/src/features/cards/progress.rs" })),
+            ..Default::default()
+        },
+    );
+    push_tool_call(
+        &mut app,
+        "Editing steps.rs…",
+        ToolCallRecord {
+            id: "c4".into(),
+            title: "edit_file".into(),
+            kind: "edit".into(),
+            status: "completed".into(),
+            input: Some(json!({ "Path": "crates/roger-views/src/features/cards/steps.rs" })),
+            ..Default::default()
+        },
+    );
+    push_tool_call(
+        &mut app,
+        "Running tests (roger-app)…",
+        ToolCallRecord {
+            id: "c5".into(),
+            title: "run_command".into(),
+            kind: "execute".into(),
+            status: "in_progress".into(),
+            input: Some(json!({ "CommandLine": "cargo nextest run -p roger-app" })),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(
+        label_of(&mut app, "card-progress").as_deref(),
+        Some("Progress, 2 of 3")
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "card-progress-step-live-1", "label_contains": "Exploring codebase, completed" },
+            { "op": "assert_node", "test_id": "card-progress-step-live-2", "label_contains": "Updating code, completed" },
+            { "op": "assert_node", "test_id": "card-progress-step-live-3", "label_contains": "Running tests (roger-app), in progress" },
+            { "op": "assert_absent", "test_id": "card-progress-step-live-4" }
+        ]),
+    );
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "card-progress-step-live-2" },
+            { "op": "assert_node", "test_id": "card-live-steps" }
+        ]),
+    );
+    assert!(app.state().steps_shown("t1"));
+    assert_eq!(app.state().focused_step_message("t1"), None);
+
+    let tree = app.render_frame().unwrap().ui_tree;
+    let labels: Vec<&str> = tree.nodes.iter().map(|n| n.label.as_str()).collect();
+    assert!(
+        labels.contains(&"Reading tool_activity.rs…"),
+        "expected preserved formatted read label in steps drawer, got: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"Running tests (roger-app)…"),
+        "expected formatted command label in steps drawer, got: {labels:?}"
+    );
+    assert!(
+        !labels.contains(&"Tool call"),
+        "raw 'Tool call' label must not appear in steps drawer"
+    );
+
+    app.state_mut().apply_orch_event(OrchEvent::TaskSteps {
+        task_id: "t1".into(),
+        steps: seven(2),
+    });
+    assert_eq!(
+        label_of(&mut app, "card-progress").as_deref(),
+        Some("Progress, 2 of 7")
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "card-progress-step-s0", "label_contains": "completed" },
+            { "op": "assert_node", "test_id": "card-progress-step-s2", "label_contains": "in progress" },
+            { "op": "assert_absent", "test_id": "card-progress-step-live-1" }
+        ]),
+    );
 }
