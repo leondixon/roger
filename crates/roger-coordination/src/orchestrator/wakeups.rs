@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 const WAKEUP_DEBOUNCE: Duration = Duration::from_secs(2);
 const WAKEUP_MAX_WAIT: Duration = Duration::from_secs(6);
+const MAX_WAKEUP_RETRIES: u32 = 3;
 pub(super) const WAKEUP_TURN_LIMIT: Duration = Duration::from_secs(120);
 
 /// why: `statuses` are the current ones, so a hand-over still under test is not reported as completed.
@@ -156,8 +157,18 @@ pub(super) async fn try_flush_wakeups(state: &AppState) -> Option<Duration> {
     let now = Instant::now();
     let (chat, events) = {
         let mut guard = state.orchestrator.wakeup_queue.lock().await;
+        state.orchestrator.drain_staged_wakeups(&mut guard);
         if guard.events.is_empty() {
             return None;
+        }
+        if let Some(retry_after) = guard.retry_after {
+            if now < retry_after {
+                return Some(
+                    retry_after
+                        .duration_since(now)
+                        .max(Duration::from_millis(50)),
+                );
+            }
         }
         let since_last = guard
             .last_enqueued_at
@@ -191,17 +202,48 @@ pub(super) async fn try_flush_wakeups(state: &AppState) -> Option<Duration> {
     let result = run_wakeup_turn(state, &session_id, chat, &events).await;
     state.acp_manager.evict_chat_sessions(&session_id).await;
     match result {
-        Ok(text) if !text.is_empty() => state
-            .orchestrator
-            .publish_event(state, OrchEvent::WakeupStatus { text }),
-        Ok(_) => {}
-        Err(e) => eprintln!(
-            "[orchestrator] dropping {} wakeup event(s) after a failed turn: {e}",
-            events.len()
-        ),
+        Ok(text) => {
+            let mut guard = state.orchestrator.wakeup_queue.lock().await;
+            guard.consecutive_failures = 0;
+            guard.retry_after = None;
+            drop(guard);
+            if !text.is_empty() {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::WakeupStatus { text });
+            }
+            None
+        }
+        Err(e) => {
+            let mut guard = state.orchestrator.wakeup_queue.lock().await;
+            state.orchestrator.drain_staged_wakeups(&mut guard);
+            guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
+            if guard.consecutive_failures <= MAX_WAKEUP_RETRIES {
+                let backoff = Duration::from_secs(2u64 << (guard.consecutive_failures - 1));
+                eprintln!(
+                    "[orchestrator] wakeup turn failed (attempt {}/{}), retrying {} event(s) in {}s: {e}",
+                    guard.consecutive_failures,
+                    MAX_WAKEUP_RETRIES,
+                    events.len(),
+                    backoff.as_secs()
+                );
+                guard.requeue_failed_batch(events);
+                guard.retry_after = Some(Instant::now() + backoff);
+                drop(guard);
+                state.orchestrator.wakeup_notify.notify_one();
+                Some(backoff)
+            } else {
+                eprintln!(
+                    "[orchestrator] dropping {} wakeup event(s) after {} failed turn(s): {e}",
+                    events.len(),
+                    guard.consecutive_failures
+                );
+                guard.consecutive_failures = 0;
+                guard.retry_after = None;
+                None
+            }
+        }
     }
-
-    None
 }
 
 async fn run_wakeup_turn(
