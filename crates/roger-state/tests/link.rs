@@ -1,8 +1,9 @@
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
+use roger_core::{InspectorAction, UiAction};
 use roger_protocol::*;
 use roger_state::{
-    AppState, BackendClient, ConnectionStatus, LinkEvent, DEFAULT_BACKEND_URL,
+    AppState, BackendClient, BackendEffect, ConnectionStatus, LinkEvent, DEFAULT_BACKEND_URL,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -87,7 +88,7 @@ async fn serve(
 struct Client {
     state: AppState,
     events: UnboundedReceiver<LinkEvent>,
-    _outbound: UnboundedSender<ClientWsMessage>,
+    outbound: UnboundedSender<ClientWsMessage>,
 }
 
 fn client(url: &str) -> Client {
@@ -102,7 +103,7 @@ fn client(url: &str) -> Client {
     Client {
         state: AppState::empty_live(DEFAULT_BACKEND_URL, false),
         events,
-        _outbound: outbound,
+        outbound,
     }
 }
 
@@ -190,4 +191,115 @@ async fn a_slow_resync_does_not_undo_what_arrived_meanwhile() {
         client.state.task_by_id("c").is_some(),
         "the new thread vanished"
     );
+}
+
+fn input(data: &str) -> ClientWsMessage {
+    ClientWsMessage::TerminalInput {
+        id: "term".into(),
+        data: data.into(),
+    }
+}
+
+async fn next_message(socket: &mut WebSocketStream<TcpStream>) -> serde_json::Value {
+    loop {
+        let message = timeout(WAIT, socket.next()).await.unwrap().unwrap().unwrap();
+        let Message::Text(text) = message else {
+            continue;
+        };
+        let value: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        if value["type"] != "ping" {
+            return value;
+        }
+    }
+}
+
+#[tokio::test]
+async fn keys_typed_while_disconnected_never_reach_the_server() {
+    let mut stub = stub().await;
+    let mut client = client(&stub.url);
+    let mut first = accept(&mut stub).await;
+    client.apply_until(is_connected).await;
+    first.close(None).await.unwrap();
+    drop(first);
+    client.apply_until(is_reconnecting).await;
+
+    let approval = ClientWsMessage::ApprovalRespond {
+        id: "ap1".into(),
+        decision: ApprovalDecisionReq {
+            decision: "approve".into(),
+            ..Default::default()
+        },
+    };
+    let resize = ClientWsMessage::TerminalResize {
+        id: "term".into(),
+        cols: 80,
+        rows: 24,
+    };
+    let permission = ClientWsMessage::PermissionRespond {
+        id: "pm1".into(),
+        decision: PermissionDecisionReq {
+            outcome: "selected".into(),
+            ..Default::default()
+        },
+    };
+    for queued in [input("old"), approval, resize, input("older"), permission] {
+        client.outbound.send(queued).unwrap();
+    }
+    let mut second = accept(&mut stub).await;
+    client.apply_until(is_connected).await;
+    client.outbound.send(input("fresh")).unwrap();
+
+    let mut heard = Vec::new();
+    loop {
+        let message = next_message(&mut second).await;
+        let last = message["payload"]["data"] == "fresh";
+        heard.push(message);
+        if last {
+            break;
+        }
+    }
+    let kinds: Vec<&str> = heard
+        .iter()
+        .map(|message| message["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "approval:respond",
+            "terminal:resize",
+            "permission:respond",
+            "terminal:input"
+        ],
+        "{heard:?}"
+    );
+}
+
+fn type_keys(state: &mut AppState) -> Option<BackendEffect> {
+    state.apply_action(UiAction::from(InspectorAction::TerminalInput {
+        id: "term".into(),
+        data: "rm -rf build\r".into(),
+    }))
+}
+
+#[test]
+fn typing_in_a_terminal_while_reconnecting_sends_nothing() {
+    let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+    state.set_connection(ConnectionStatus::Connected);
+    assert!(type_keys(&mut state).is_some());
+
+    state.set_connection(ConnectionStatus::Reconnecting { attempt: 1 });
+    assert_eq!(type_keys(&mut state), None);
+    assert!(state.take_effects().is_empty());
+
+    let resize = state.apply_action(UiAction::from(InspectorAction::ResizeTerminal {
+        id: "term".into(),
+        cols: 80,
+        rows: 24,
+    }));
+    assert!(matches!(
+        resize,
+        Some(BackendEffect::Socket(
+            ClientWsMessage::TerminalResize { .. }
+        ))
+    ));
 }

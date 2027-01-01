@@ -58,7 +58,8 @@ impl BackendClient {
                 };
                 let connected = tokio::time::timeout(CONNECT_TIMEOUT, connect).await;
                 match connected {
-                    Ok(Ok((socket, _))) => {
+                    Ok(Ok((mut socket, _))) => {
+                        send_queued(&mut socket, &mut outbound).await;
                         if !report(LinkEvent::Status(ConnectionStatus::Connected)) {
                             if let Some(task) = resync_task.take() {
                                 task.abort();
@@ -146,6 +147,32 @@ fn offline(error: &tokio_tungstenite::tungstenite::Error) -> ConnectionStatus {
     )
 }
 
+/// why: keys typed before this connection are stale, but answers and sizes still count.
+async fn send_queued<S>(
+    socket: &mut tokio_tungstenite::WebSocketStream<S>,
+    outbound: &mut UnboundedReceiver<ClientWsMessage>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    while let Ok(message) = outbound.try_recv() {
+        if matches!(message, ClientWsMessage::TerminalInput { .. }) {
+            continue;
+        }
+        if let Err(error) = socket.send(encode(&message)).await {
+            tracing::warn!(%error, "could not send a queued message after reconnecting");
+            return;
+        }
+    }
+}
+
+fn encode(message: &ClientWsMessage) -> Message {
+    Message::Text(
+        serde_json::to_string(message)
+            .expect("socket messages serialize")
+            .into(),
+    )
+}
+
 fn detected_sleep_jump(wall_elapsed: Duration, mono_elapsed: Duration) -> bool {
     wall_elapsed > mono_elapsed.saturating_add(SLEEP_JUMP_THRESHOLD)
 }
@@ -171,13 +198,6 @@ where
     let mut last_wall = SystemTime::now();
     let mut last_mono = Instant::now();
     let mut pong_deadline: Option<Instant> = None;
-    let encode = |message: &ClientWsMessage| {
-        Message::Text(
-            serde_json::to_string(message)
-                .expect("socket messages serialize")
-                .into(),
-        )
-    };
     loop {
         let pong_wait = async {
             match pong_deadline {
