@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 
 pub const WORKER_PROTOCOL_VERSION: u32 = 3;
+/// why: the library default of 16 MiB dropped the connection on one large file or report.
+pub const MAX_SESSION_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_WORKER_PORT: u16 = 47822;
 pub const TURN_OUTCOME_PAUSED_FOR_LOAD: &str = "paused_for_load";
 
@@ -432,7 +434,7 @@ pub struct FinishedTurn {
     pub tool_calls: Vec<ToolCallRecord>,
 }
 
-/// why: sent first on every connection; a worker that never sends it cannot keep a turn's result.
+/// why: sent on every connection, after the kept results; a worker that never sends it cannot keep a turn's result.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReturnReport {
     #[serde(default)]

@@ -30,7 +30,8 @@ use crate::worker::protocol::{
     WorkerRepoSyncResp, WorkerSeedOriginReq, WorkerSetProjectsRootReq, WorkerSyncedSettings,
     WorkerTelemetry, WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateFromGitResp,
     WorkerUpdateState,
-    WorkerUpdateStatus, TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
+    WorkerUpdateStatus, MAX_SESSION_FRAME_BYTES, TURN_OUTCOME_PAUSED_FOR_LOAD,
+    WORKER_PROTOCOL_VERSION,
 };
 use crate::worker::self_update;
 use crate::workspace::git_diff;
@@ -54,6 +55,7 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex, RwLock};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
@@ -454,6 +456,7 @@ pub struct WorkerNodeManager {
     active_runs: Arc<Mutex<HashMap<String, ActiveRemoteRun>>>,
     /// why: the worker drops its copy once told, so a run stays here until its reply is stored.
     saving_runs: std::sync::Mutex<HashSet<String>>,
+    early_results: std::sync::Mutex<HashMap<String, u32>>,
     tunneled_calls: std::sync::Mutex<HashMap<(String, String), TunneledCall>>,
     remote_permissions: Arc<Mutex<HashMap<String, RemotePermissionEntry>>>,
     pending_launcher_node: Arc<std::sync::Mutex<Option<String>>>,
@@ -502,6 +505,7 @@ impl WorkerNodeManager {
             pending_rpcs: Arc::new(Mutex::new(HashMap::new())),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             saving_runs: std::sync::Mutex::default(),
+            early_results: std::sync::Mutex::default(),
             tunneled_calls: std::sync::Mutex::default(),
             remote_permissions: Arc::new(Mutex::new(HashMap::new())),
             pending_launcher_node: Arc::new(std::sync::Mutex::new(None)),
@@ -1298,8 +1302,12 @@ impl WorkerNodeManager {
             };
             req.headers_mut().insert("authorization", auth_header);
 
+            let config = WebSocketConfig::default()
+                .max_message_size(Some(MAX_SESSION_FRAME_BYTES))
+                .max_frame_size(Some(MAX_SESSION_FRAME_BYTES));
+            let connect = tokio_tungstenite::connect_async_with_config(req, Some(config), false);
             let connect_res = tokio::select! {
-                res = tokio::time::timeout(self.ws_connect_timeout, tokio_tungstenite::connect_async(req)) => res,
+                res = tokio::time::timeout(self.ws_connect_timeout, connect) => res,
                 _ = stop_rx.changed() => break,
             };
 
@@ -1510,6 +1518,7 @@ impl WorkerNodeManager {
             .is_some_and(std::mem::take);
         lock(&self.returning).remove(node_id);
         lock(&self.catch_ups).remove(node_id);
+        lock(&self.early_results).remove(node_id);
         let was_online = state
             .db
             .get_worker_node(node_id)
@@ -1641,8 +1650,17 @@ impl WorkerNodeManager {
             }
             WorkerToHubFrame::TurnRecovered(turn) => {
                 let run_id = turn.run_id.clone();
-                if self.apply_finished_turn(state, node_id, *turn).await == TurnReceipt::NotNeeded {
-                    self.accept_result(node_id, &run_id).await;
+                let before_report = lock(&self.reporters).get(node_id) != Some(&true);
+                if before_report {
+                    super::node_routing::dismiss_pending_offline_fallbacks_for_node(state, node_id)
+                        .await;
+                }
+                match self.apply_finished_turn(state, node_id, *turn).await {
+                    TurnReceipt::Applying if before_report => {
+                        *lock(&self.early_results).entry(node_id.to_string()).or_default() += 1;
+                    }
+                    TurnReceipt::Applying | TurnReceipt::BeingSaved => {}
+                    TurnReceipt::NotNeeded => self.accept_result(node_id, &run_id).await,
                 }
             }
             WorkerToHubFrame::WorkerHeartbeat(hb) => {
@@ -2057,7 +2075,7 @@ impl WorkerNodeManager {
         super::node_routing::dismiss_pending_offline_fallbacks_for_node(state, node_id).await;
 
         let mut catch_up = CatchUp::default();
-        let mut turns_received = 0u32;
+        let mut turns_received = lock(&self.early_results).remove(node_id).unwrap_or(0);
         let mut reported: HashSet<String> = HashSet::new();
         for turn in report.finished {
             let run_id = turn.run_id.clone();

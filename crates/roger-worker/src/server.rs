@@ -17,7 +17,7 @@ use crate::exec::{self, ExecStore};
 use crate::git_sync;
 use crate::github_tokens;
 use crate::mcp_proxy::{ProxiedHttpResponse, WorkerMcpProxy};
-use crate::outbox::{Outbox, TurnTranscript};
+use crate::outbox::{self, Outbox, TurnTranscript};
 use crate::protocol::{
     validate_runtime_env_name, CatchUp, CheckoutState, FinishedTurn, HubToWorkerFrame, LoadStage,
     OriginSync, RemoteTurnDispatch, ReturnReport, TurnRef, WorkerAgentCapability, WorkerCapabilities, WorkerCheckoutReq,
@@ -25,7 +25,7 @@ use crate::protocol::{
     WorkerNodeStatus, WorkerProbeResponse, WorkerPushBranchReq, WorkerRepoSyncReq,
     WorkerSeedOriginReq, WorkerSetProjectsRootReq, WorkerSetRepoPathReq, WorkerSetRuntimeEnvReq,
     WorkerSetRuntimeEnvResp, WorkerTelemetry, WorkerToHubFrame, WorkerUpdateFromGitReq,
-    WorkerUpdateFromGitResp, TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
+    WorkerUpdateFromGitResp, TURN_OUTCOME_PAUSED_FOR_LOAD, MAX_SESSION_FRAME_BYTES, WORKER_PROTOCOL_VERSION,
 };
 use crate::terminals::WorkerTerminalManager;
 use roger_workspace::git_diff::{capture_worktree_diff, empty_worktree_trash};
@@ -443,6 +443,7 @@ impl WorkerServerState {
         dispatched_on: &mpsc::UnboundedSender<WorkerToHubFrame>,
         turn: FinishedTurn,
     ) {
+        let turn = outbox::fit_in_frame(turn);
         // why: held until the turn leaves the running list, so a new session's report, built
         // under the write lock, lists every turn exactly once.
         let session = self.ws_outbound.read().unwrap_or_else(|e| e.into_inner());
@@ -500,9 +501,14 @@ impl WorkerServerState {
                 run_id: turn.run_id.clone(),
             })
             .collect();
+        // why: results go first and one by one, as an older hub reruns what the report leaves out.
+        for turn in self.outbox.load() {
+            let turn = Box::new(outbox::fit_in_frame(turn));
+            let _ = tx.send(WorkerToHubFrame::TurnRecovered(turn));
+        }
         let _ = tx.send(WorkerToHubFrame::ReturnReport(Box::new(ReturnReport {
             running,
-            finished: self.outbox.load(),
+            finished: Vec::new(),
             worktrees,
         })));
         *session = Some(tx.clone());
@@ -2286,7 +2292,9 @@ async fn session_ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<WorkerServerState>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_worker_session(socket, state))
+    ws.max_message_size(MAX_SESSION_FRAME_BYTES)
+        .max_frame_size(MAX_SESSION_FRAME_BYTES)
+        .on_upgrade(move |socket| handle_worker_session(socket, state))
 }
 
 async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {

@@ -20,6 +20,30 @@ impl TurnTranscript {
     }
 }
 
+const MAX_RESULT_BYTES: usize = 8 * 1024 * 1024;
+const DROPPED: &str = "Left out, as this turn's result was too large to send.";
+
+/// why: the reply matters most, so the oldest tool calls lose their details first.
+pub fn fit_in_frame(mut turn: FinishedTurn) -> FinishedTurn {
+    let mut size = encoded_len(&turn);
+    for i in 0..turn.tool_calls.len() {
+        if size <= MAX_RESULT_BYTES {
+            break;
+        }
+        let call = &mut turn.tool_calls[i];
+        let before = encoded_len(call);
+        call.input = None;
+        call.diff = None;
+        call.output = Some(DROPPED.into());
+        size = size.saturating_sub(before.saturating_sub(encoded_len(call)));
+    }
+    turn
+}
+
+fn encoded_len(value: &impl serde::Serialize) -> usize {
+    serde_json::to_vec(value).map_or(0, |json| json.len())
+}
+
 #[derive(Clone)]
 pub struct Outbox {
     dir: PathBuf,

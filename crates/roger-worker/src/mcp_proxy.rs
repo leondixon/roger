@@ -21,7 +21,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-const MAX_INLINE_BYTES_PER_CALL: u64 = 15 * 1024 * 1024;
+const MAX_INLINE_BYTES_PER_CALL: u64 = 4 * 1024 * 1024;
 const MAX_PULL_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 

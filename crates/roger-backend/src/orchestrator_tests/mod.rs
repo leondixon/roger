@@ -23,6 +23,7 @@ mod subthreads_tests;
 mod threads;
 mod turbo_tests;
 mod wakeups_tests;
+mod worker_link_tests;
 
 impl lifecycle_fixture::Fixture {
     pub(super) async fn task_complete(&self, id: &str) -> Value {

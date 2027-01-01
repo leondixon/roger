@@ -50,9 +50,16 @@ impl Worker {
             format!("Bearer {TOKEN}").parse().unwrap(),
         );
         let (mut socket, _) = tokio_tungstenite::connect_async(req).await.unwrap();
-        match next_frame(&mut socket).await {
-            WorkerToHubFrame::ReturnReport(report) => (socket, *report),
-            other => panic!("the report must come first, got {other:?}"),
+        let mut finished = Vec::new();
+        loop {
+            match next_frame(&mut socket).await {
+                WorkerToHubFrame::TurnRecovered(turn) => finished.push(*turn),
+                WorkerToHubFrame::ReturnReport(report) => {
+                    assert!(report.finished.is_empty());
+                    return (socket, ReturnReport { finished, ..*report });
+                }
+                other => panic!("only kept results may come before the report, got {other:?}"),
+            }
         }
     }
 
@@ -359,6 +366,54 @@ async fn a_cancel_stops_only_the_run_it_names() {
     };
     send(&mut socket, HubToWorkerFrame::CatchUp(by_run_id)).await;
     frame_where(&mut socket, ends).await;
+
+    worker.handle.abort();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn kept_results_arrive_one_by_one_within_an_older_hubs_limit() {
+    let root = temp_root("worker-large");
+    let data_dir = root.join("data");
+    let outbox = crate::outbox::Outbox::new(&data_dir);
+    let large = |run: usize, size: usize| crate::protocol::FinishedTurn {
+        task_id: format!("task_{run}"),
+        run_id: format!("run_{run}"),
+        outcome: "completed".to_string(),
+        content: "The reply".to_string(),
+        tool_calls: (0..3)
+            .map(|i| roger_backend_models::models::ToolCallRecord {
+                id: format!("tc_{i}"),
+                title: "big".to_string(),
+                kind: "execute".to_string(),
+                status: "completed".to_string(),
+                input: None,
+                output: Some("x".repeat(size).into()),
+                diff: None,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    for run in 0..3 {
+        outbox.save(&large(run, 2 * 1024 * 1024)).unwrap();
+    }
+    outbox.save(&large(3, 7 * 1024 * 1024)).unwrap();
+
+    let worker = Worker::start(&data_dir).await;
+    let (_socket, report) = worker.connect().await;
+    assert_eq!(report.finished.len(), 4);
+    assert!(report.finished.iter().all(|turn| turn.content == "The reply"));
+    let sizes = |run: &str| -> Vec<usize> {
+        let turn = report.finished.iter().find(|turn| turn.run_id == run).unwrap();
+        turn.tool_calls
+            .iter()
+            .map(|call| call.output.as_ref().unwrap().as_str().unwrap().len())
+            .collect()
+    };
+    assert_eq!(sizes("run_0"), [2 * 1024 * 1024; 3]);
+    let trimmed = sizes("run_3");
+    assert!(trimmed[0] < 200 && trimmed[1] < 200, "{trimmed:?}");
+    assert_eq!(trimmed[2], 7 * 1024 * 1024, "the newest output is kept");
 
     worker.handle.abort();
     let _ = std::fs::remove_dir_all(&root);
