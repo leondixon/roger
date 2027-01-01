@@ -54,6 +54,8 @@ pub struct WakeupQueue {
     pub events: Vec<OrchEvent>,
     pub(crate) first_enqueued_at: Option<Instant>,
     pub(crate) last_enqueued_at: Option<Instant>,
+    pub(crate) consecutive_failures: u32,
+    pub(crate) retry_after: Option<Instant>,
 }
 
 impl WakeupQueue {
@@ -63,10 +65,30 @@ impl WakeupQueue {
             self.first_enqueued_at = Some(now);
         }
         self.last_enqueued_at = Some(now);
+        if let Some(tid) = event.task_id() {
+            if let Some(existing) = self
+                .events
+                .iter_mut()
+                .find(|existing| existing.task_id() == Some(tid))
+            {
+                *existing = event;
+                return;
+            }
+        }
         self.events.push(event);
         if self.events.len() > MAX_PENDING_WAKEUPS {
             let overflow = self.events.len() - MAX_PENDING_WAKEUPS;
             self.events.drain(0..overflow);
+        }
+    }
+
+    pub(crate) fn requeue_failed_batch(&mut self, batch: Vec<OrchEvent>) {
+        let newer = std::mem::take(&mut self.events);
+        for event in batch {
+            self.push_bounded(event);
+        }
+        for event in newer {
+            self.push_bounded(event);
         }
     }
 }
@@ -148,8 +170,9 @@ struct PlanReplyTurn {
 #[derive(Clone)]
 pub struct OrchestratorCoordinator {
     bus_tx: broadcast::Sender<OrchEvent>,
-    wakeup_notify: Arc<Notify>,
+    pub(crate) wakeup_notify: Arc<Notify>,
     pub wakeup_queue: Arc<Mutex<WakeupQueue>>,
+    wakeup_staging: Arc<std::sync::Mutex<Vec<OrchEvent>>>,
     pub wakeup_turn_limit: Duration,
     pub(crate) orch_chat_lock: Arc<Mutex<()>>,
     start_lock: Arc<Mutex<()>>,
@@ -159,8 +182,9 @@ pub struct OrchestratorCoordinator {
     live_transcripts: Arc<Mutex<HashMap<String, LiveTaskTranscript>>>,
     repo_merge_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     queued_merge_wip_messages: Arc<Mutex<HashMap<String, Option<String>>>>,
-    queued_merge_runners: Arc<Mutex<HashSet<String>>>,
-    active_merges: Arc<Mutex<HashSet<String>>>,
+    queued_merge_runners: Arc<std::sync::Mutex<HashSet<String>>>,
+    active_merges: Arc<std::sync::Mutex<HashSet<String>>>,
+    clank_advance_locks: Arc<std::sync::Mutex<HashMap<String, bool>>>,
     plan_reply_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     plan_reply_turns: Arc<Mutex<HashMap<String, PlanReplyTurn>>>,
     plan_change_summary_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
@@ -177,6 +201,61 @@ pub struct OrchestratorCoordinator {
     startup_recovery: Arc<AtomicBool>,
     uses_real_engines: Arc<AtomicBool>,
     update_gate: UpdateGate,
+}
+
+pub struct MergeClaimGuard {
+    task_id: String,
+    active_merges: Arc<std::sync::Mutex<HashSet<String>>>,
+}
+
+impl Drop for MergeClaimGuard {
+    fn drop(&mut self) {
+        self.active_merges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.task_id);
+    }
+}
+
+pub struct QueuedMergeRunnerGuard {
+    task_id: String,
+    runners: Arc<std::sync::Mutex<HashSet<String>>>,
+}
+
+impl Drop for QueuedMergeRunnerGuard {
+    fn drop(&mut self) {
+        self.runners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.task_id);
+    }
+}
+
+pub struct ClankAdvanceGuard {
+    lead_id: String,
+    locks: Arc<std::sync::Mutex<HashMap<String, bool>>>,
+}
+
+impl ClankAdvanceGuard {
+    pub fn take_dirty_or_release(&self) -> bool {
+        let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dirty) = guard.get_mut(&self.lead_id) {
+            if *dirty {
+                *dirty = false;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl Drop for ClankAdvanceGuard {
+    fn drop(&mut self) {
+        self.locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.lead_id);
+    }
 }
 
 /// Keeps the stale-thread watchdog off threads that are still in line to resume.
@@ -208,6 +287,7 @@ impl OrchestratorCoordinator {
             bus_tx,
             wakeup_notify: Arc::new(Notify::new()),
             wakeup_queue: Arc::new(Mutex::new(WakeupQueue::default())),
+            wakeup_staging: Arc::new(std::sync::Mutex::new(Vec::new())),
             wakeup_turn_limit: wakeups::WAKEUP_TURN_LIMIT,
             orch_chat_lock: Arc::new(Mutex::new(())),
             start_lock: Arc::new(Mutex::new(())),
@@ -217,8 +297,9 @@ impl OrchestratorCoordinator {
             live_transcripts: Arc::new(Mutex::new(HashMap::new())),
             repo_merge_locks: Arc::new(Mutex::new(HashMap::new())),
             queued_merge_wip_messages: Arc::new(Mutex::new(HashMap::new())),
-            queued_merge_runners: Arc::new(Mutex::new(HashSet::new())),
-            active_merges: Arc::new(Mutex::new(HashSet::new())),
+            queued_merge_runners: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            active_merges: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            clank_advance_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             plan_reply_locks: Arc::new(Mutex::new(HashMap::new())),
             plan_reply_turns: Arc::new(Mutex::new(HashMap::new())),
             plan_change_summary_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -379,21 +460,30 @@ impl OrchestratorCoordinator {
         self.bus_tx.subscribe()
     }
 
-    pub fn queue_wakeup(&self, event: OrchEvent) {
-        let notify = self.wakeup_notify.clone();
-        let queue = self.wakeup_queue.clone();
-        if let Ok(mut guard) = queue.try_lock() {
-            guard.push_bounded(event);
-            drop(guard);
-            notify.notify_one();
-            return;
+    pub(crate) fn drain_staged_wakeups(&self, guard: &mut WakeupQueue) {
+        let mut staged = self
+            .wakeup_staging
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for ev in staged.drain(..) {
+            guard.push_bounded(ev);
         }
-        tokio::spawn(async move {
-            let mut guard = queue.lock().await;
-            guard.push_bounded(event);
-            drop(guard);
-            notify.notify_one();
-        });
+    }
+
+    pub fn queue_wakeup(&self, event: OrchEvent) {
+        {
+            let mut staged = self
+                .wakeup_staging
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            staged.push(event);
+            if let Ok(mut guard) = self.wakeup_queue.try_lock() {
+                for ev in staged.drain(..) {
+                    guard.push_bounded(ev);
+                }
+            }
+        }
+        self.wakeup_notify.notify_one();
     }
 
     pub fn publish_event(&self, state: &AppState, event: OrchEvent) {
@@ -893,35 +983,95 @@ impl OrchestratorCoordinator {
         self.queued_merge_wip_messages.lock().await.remove(task_id);
     }
 
+    pub fn claim_queued_merge_runner(&self, task_id: &str) -> Option<QueuedMergeRunnerGuard> {
+        let inserted = self
+            .queued_merge_runners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id.to_string());
+        inserted.then(|| QueuedMergeRunnerGuard {
+            task_id: task_id.to_string(),
+            runners: self.queued_merge_runners.clone(),
+        })
+    }
+
     pub async fn try_claim_queued_merge_runner(&self, task_id: &str) -> bool {
         self.queued_merge_runners
             .lock()
-            .await
+            .unwrap_or_else(|e| e.into_inner())
             .insert(task_id.to_string())
     }
 
     pub async fn has_queued_merge_runner(&self, task_id: &str) -> bool {
-        self.queued_merge_runners.lock().await.contains(task_id)
+        self.queued_merge_runners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(task_id)
     }
 
     pub async fn release_queued_merge_runner(&self, task_id: &str) {
-        self.queued_merge_runners.lock().await.remove(task_id);
+        self.queued_merge_runners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
+    }
+
+    pub fn claim_active_merge(&self, task_id: &str) -> Option<MergeClaimGuard> {
+        let inserted = self
+            .active_merges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id.to_string());
+        inserted.then(|| MergeClaimGuard {
+            task_id: task_id.to_string(),
+            active_merges: self.active_merges.clone(),
+        })
     }
 
     pub async fn try_claim_active_merge(&self, task_id: &str) -> bool {
-        self.active_merges.lock().await.insert(task_id.to_string())
+        self.active_merges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id.to_string())
     }
 
     pub async fn release_active_merge(&self, task_id: &str) {
-        self.active_merges.lock().await.remove(task_id);
+        self.active_merges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
     }
 
     pub async fn is_merge_active(&self, task_id: &str) -> bool {
-        self.active_merges.lock().await.contains(task_id)
+        self.active_merges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(task_id)
+    }
+
+    pub fn try_claim_clank_advance(&self, lead_id: &str) -> Option<ClankAdvanceGuard> {
+        let mut guard = self
+            .clank_advance_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(dirty) = guard.get_mut(lead_id) {
+            *dirty = true;
+            return None;
+        }
+        guard.insert(lead_id.to_string(), false);
+        Some(ClankAdvanceGuard {
+            lead_id: lead_id.to_string(),
+            locks: self.clank_advance_locks.clone(),
+        })
     }
 
     pub async fn has_active_merges(&self) -> bool {
-        !self.active_merges.lock().await.is_empty() || self.update_gate.has_merge_run()
+        !self
+            .active_merges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+            || self.update_gate.has_merge_run()
     }
 }
 
@@ -1074,12 +1224,139 @@ pub(crate) async fn has_remaining_pending_gates(state: &AppState, task_id: &str)
         .any(|a| a.chat_id.as_deref() == Some(task_id))
 }
 
-/// Whether a permission or approval request moves the thread to `needs_approval`.
 fn is_interrupted_by_gate(task: &OrchTask) -> bool {
     matches!(
         task.status,
         OrchTaskStatus::Running | OrchTaskStatus::Queued | OrchTaskStatus::Testing
-    ) || (task.merge_queued && task.status != OrchTaskStatus::Shipping)
+    ) || (task.merge_queued
+        && !matches!(
+            task.status,
+            OrchTaskStatus::Shipping | OrchTaskStatus::Completed | OrchTaskStatus::Cancelled
+        ))
+}
+
+const GATE_INTERRUPTIBLE_STATUSES: &[OrchTaskStatus] = &[
+    OrchTaskStatus::Running,
+    OrchTaskStatus::Queued,
+    OrchTaskStatus::Testing,
+    OrchTaskStatus::ReadyToShip,
+    OrchTaskStatus::Paused,
+    OrchTaskStatus::NeedsDecision,
+];
+
+pub(crate) async fn reconcile_pending_gates(state: &AppState) {
+    let pending_perms = state.acp_manager.list_pending_permissions().await;
+    let pending_approvals = state.approval_gate.list_pending().await;
+    let mut gated_tasks: HashSet<String> = HashSet::new();
+
+    for perm in pending_perms {
+        if !perm.chat_id.starts_with("otask_") {
+            continue;
+        }
+        let task_id = perm.chat_id.clone();
+        gated_tasks.insert(task_id.clone());
+        let Some(task) = store::get_task(&state.db, &task_id).ok().flatten() else {
+            continue;
+        };
+        if is_interrupted_by_gate(&task) {
+            state.orchestrator.clear_queued_merge_state(&task_id).await;
+            if let Ok(updated) = store::transition_task(
+                &state.db,
+                &task_id,
+                GATE_INTERRUPTIBLE_STATUSES,
+                OrchTaskStatus::NeedsApproval,
+                UpdateOrchTaskParams {
+                    current_activity: Some(Some(format!("Waiting for permission: {}", perm.title))),
+                    merge_queued: Some(false),
+                    merge_queued_strategy: Some(None),
+                    ..Default::default()
+                },
+            ) {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                state.orchestrator.publish_event(
+                    state,
+                    OrchEvent::PermissionRequested {
+                        task_id,
+                        task_title: task.title,
+                        permission: perm,
+                    },
+                );
+            }
+        }
+    }
+
+    for approval in pending_approvals {
+        let Some(task_id) = approval
+            .chat_id
+            .clone()
+            .filter(|id| id.starts_with("otask_"))
+        else {
+            continue;
+        };
+        gated_tasks.insert(task_id.clone());
+        let Some(task) = store::get_task(&state.db, &task_id).ok().flatten() else {
+            continue;
+        };
+        if is_interrupted_by_gate(&task) {
+            state.orchestrator.clear_queued_merge_state(&task_id).await;
+            if let Ok(updated) = store::transition_task(
+                &state.db,
+                &task_id,
+                GATE_INTERRUPTIBLE_STATUSES,
+                OrchTaskStatus::NeedsApproval,
+                UpdateOrchTaskParams {
+                    current_activity: Some(Some(format!(
+                        "Waiting for approval: {}",
+                        approval.summary
+                    ))),
+                    merge_queued: Some(false),
+                    merge_queued_strategy: Some(None),
+                    ..Default::default()
+                },
+            ) {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                state.orchestrator.publish_event(
+                    state,
+                    OrchEvent::ApprovalRequested {
+                        task_id,
+                        task_title: task.title,
+                        approval,
+                    },
+                );
+            }
+        }
+    }
+
+    if let Ok(tasks) = store::list_tasks(&state.db, Some(OrchTaskStatus::NeedsApproval), None, None) {
+        for task in tasks {
+            if gated_tasks.contains(&task.id) {
+                continue;
+            }
+            let next_status = status_after_gate(state, &task.id).await;
+            if let Ok(updated) = store::transition_task(
+                &state.db,
+                &task.id,
+                &[OrchTaskStatus::NeedsApproval],
+                next_status,
+                UpdateOrchTaskParams {
+                    current_activity: Some(if next_status == OrchTaskStatus::Paused {
+                        Some("Paused after gate resolved".to_string())
+                    } else {
+                        None
+                    }),
+                    ..Default::default()
+                },
+            ) {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+            }
+        }
+    }
 }
 
 async fn status_after_gate(state: &AppState, task_id: &str) -> OrchTaskStatus {
@@ -1113,11 +1390,12 @@ pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
                             .orchestrator
                             .clear_queued_merge_state(&task_id)
                             .await;
-                        if let Ok(Some(updated)) = store::update_task(
+                        if let Ok(updated) = store::transition_task(
                             &bridge_state.db,
                             &task_id,
+                            GATE_INTERRUPTIBLE_STATUSES,
+                            OrchTaskStatus::NeedsApproval,
                             UpdateOrchTaskParams {
-                                status: Some(OrchTaskStatus::NeedsApproval),
                                 current_activity: Some(Some(format!(
                                     "Waiting for permission: {}",
                                     perm.title
@@ -1166,11 +1444,12 @@ pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
                         && !has_remaining_pending_gates(&bridge_state, &chat_id).await
                     {
                         let next_status = status_after_gate(&bridge_state, &chat_id).await;
-                        if let Ok(Some(updated)) = store::update_task(
+                        if let Ok(updated) = store::transition_task(
                             &bridge_state.db,
                             &chat_id,
+                            &[OrchTaskStatus::NeedsApproval],
+                            next_status,
                             UpdateOrchTaskParams {
-                                status: Some(next_status),
                                 current_activity: Some(if next_status == OrchTaskStatus::Paused {
                                     Some("Paused after permission resolved".to_string())
                                 } else {
@@ -1202,11 +1481,12 @@ pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
                             .orchestrator
                             .clear_queued_merge_state(&task_id)
                             .await;
-                        if let Ok(Some(updated)) = store::update_task(
+                        if let Ok(updated) = store::transition_task(
                             &bridge_state.db,
                             &task_id,
+                            GATE_INTERRUPTIBLE_STATUSES,
+                            OrchTaskStatus::NeedsApproval,
                             UpdateOrchTaskParams {
-                                status: Some(OrchTaskStatus::NeedsApproval),
                                 current_activity: Some(Some(format!(
                                     "Waiting for approval: {}",
                                     approval.summary
@@ -1253,11 +1533,12 @@ pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
                         && !has_remaining_pending_gates(&bridge_state, &task_id).await
                     {
                         let next_status = status_after_gate(&bridge_state, &task_id).await;
-                        if let Ok(Some(updated)) = store::update_task(
+                        if let Ok(updated) = store::transition_task(
                             &bridge_state.db,
                             &task_id,
+                            &[OrchTaskStatus::NeedsApproval],
+                            next_status,
                             UpdateOrchTaskParams {
-                                status: Some(next_status),
                                 current_activity: Some(if next_status == OrchTaskStatus::Paused {
                                     Some("Paused after approval resolved".to_string())
                                 } else {
@@ -1273,7 +1554,12 @@ pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
                     }
                 }
                 Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    eprintln!(
+                        "[orchestrator] EventHub bridge lagged by {skipped} events; reconciling pending gates"
+                    );
+                    reconcile_pending_gates(&bridge_state).await;
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
