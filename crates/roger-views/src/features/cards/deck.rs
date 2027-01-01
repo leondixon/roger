@@ -1010,6 +1010,12 @@ pub(super) fn build_card_head(
     }
 
     if let Some(t) = task {
+        if let Some((chip, width)) = super::head::clank_chip(ctx, t) {
+            items.push(HeadItem::new(chip, width));
+        }
+    }
+
+    if let Some(t) = task {
         if let Some(flag) = model_flag(ctx, t) {
             let models = ctx.state.features.settings.models.as_ref();
             let shown = format_task_routing_badge(t, models);
