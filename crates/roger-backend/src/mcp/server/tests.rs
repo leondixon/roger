@@ -2183,10 +2183,17 @@ fn task_complete_describes_the_review_card_and_its_suggested_actions() {
         .find(|t| t.name == "task_complete")
         .expect("task_complete tool");
     assert!(complete.description.contains("plain-English"));
+    assert!(complete.description.contains("task_request_decision"));
     let summary_desc = complete.input_schema["properties"]["summary"]["description"]
         .as_str()
         .unwrap_or_default();
     assert!(summary_desc.contains("Review Card"));
+    assert!(summary_desc.contains("task_request_decision"));
+    let decision = tools
+        .iter()
+        .find(|t| t.name == "task_request_decision")
+        .expect("task_request_decision tool");
+    assert!(decision.description.contains("open questions"));
 
     let schema = crate::mcp::server::orchestrator::task_worker_tools()
         .into_iter()

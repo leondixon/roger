@@ -1552,3 +1552,128 @@ async fn accept_reports_actionable_conflict_when_deleted_base_branch_leaves_unme
     })
     .await;
 }
+
+#[tokio::test]
+async fn task_complete_refuses_open_questions_and_unapproved_planning_passes() {
+    within_deadline(async {
+        let f = fixture().await;
+
+        let (rearch, _) = f
+            .thread("Replace roger-web with TS client", Some("repo_rearchitecture"))
+            .await;
+        let err = f
+            .tool(
+                "task-worker",
+                "task_complete",
+                json!({
+                    "task_id": rearch.id,
+                    "summary": "Mapped roger-web.\n\n### Open Questions\n- Should we use Vite or esbuild?\n- Should we keep the old WASM fallback?",
+                    "artifacts": [{ "kind": "spec", "title": "Plan", "content": "## Overview\nReplace WASM." }]
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("task_request_decision"), "{err}");
+        assert_eq!(f.get(&rearch.id).status, rearch.status);
+        assert!(store::list_artifacts(&f.state.db, Some(&rearch.id)).unwrap().is_empty());
+
+        let err_plain = f
+            .tool(
+                "task-worker",
+                "task_complete",
+                json!({
+                    "task_id": rearch.id,
+                    "summary": "Drafted the plan and ready for your sign-off."
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err_plain.contains("task_request_decision"), "{err_plain}");
+        assert_eq!(f.get(&rearch.id).status, rearch.status);
+
+        let plan = f
+            .tool(
+                "task-worker",
+                "task_request_decision",
+                json!({
+                    "task_id": rearch.id,
+                    "kind": "plan",
+                    "artifacts": [{ "kind": "spec", "title": "Plan", "content": "## Overview\nReplace WASM." }],
+                    "questions": [{
+                        "prompt": "Which bundler should we use?",
+                        "options": [
+                            { "id": "vite", "label": "Vite", "recommended": true },
+                            { "id": "esbuild", "label": "esbuild" }
+                        ]
+                    }]
+                }),
+            )
+            .await
+            .unwrap();
+        let decision_id = plan["decision"]["id"].as_str().unwrap().to_string();
+        assert_eq!(f.get(&rearch.id).status, OrchTaskStatus::NeedsDecision);
+
+        super::routes::resolve_decision_with_attachments(
+            &f.state,
+            &decision_id,
+            "Use Vite",
+            None,
+            Some("approve"),
+            false,
+            Vec::new(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(f.get(&rearch.id).work_stage, "building");
+        assert_eq!(f.task_complete(&rearch.id).await["status"], "completed");
+
+        let (research, _) = f
+            .thread("Audit routing", Some("codebase_research"))
+            .await;
+        let err_bullets = f
+            .tool(
+                "task-worker",
+                "task_complete",
+                json!({
+                    "task_id": research.id,
+                    "summary": "Before I proceed:\n- Should we keep legacy routes?\n- Do you want a migration?"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err_bullets.contains("task_request_decision"), "{err_bullets}");
+
+        let ok = f
+            .tool(
+                "task-worker",
+                "task_complete",
+                json!({
+                    "task_id": research.id,
+                    "summary": "### Findings\n- Why did routing fail? Because the fallback map skipped empty keys.\n```rust\nlet x = foo()?;\n```"
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok["task"]["status"], "completed");
+
+        let (redteam, _) = f
+            .thread("Redteam rollout", Some("plan_redteam"))
+            .await;
+        let ok_redteam = f
+            .tool(
+                "task-worker",
+                "task_complete",
+                json!({
+                    "task_id": redteam.id,
+                    "summary": "### Findings\n- Rollback path is safe under partial writes."
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_redteam["task"]["status"], "completed");
+    })
+    .await;
+}
