@@ -945,7 +945,7 @@ fn a_plan_links_to_the_linear_issue_it_is_for() {
     run(
         &mut app,
         json!([
-            { "op": "assert_node", "test_id": "plan-ticket-open", "label_contains": "Open TILL-12 in Linear" }
+            { "op": "assert_node", "test_id": "card-ticket-open", "label_contains": "Open TILL-12 in Linear" }
         ]),
     );
     let frame = app.render_frame().unwrap();
@@ -2875,7 +2875,7 @@ fn a_plan_head_keeps_its_whole_title_and_copies_the_branch() {
         }
         let title = painted_text(&mut app, "Round till totals once").unwrap();
         let head = bounds(&mut app, "card-head");
-        let branch = bounds(&mut app, "plan-branch-copy");
+        let branch = bounds(&mut app, "card-branch-copy");
         let auto = bounds(&mut app, "card-autonomy-toggle");
         assert!(title.height > 40.0, "{width}: {title:?}");
         assert!(title.y + title.height <= branch.y, "{width}: {title:?} {branch:?}");
@@ -2884,7 +2884,7 @@ fn a_plan_head_keeps_its_whole_title_and_copies_the_branch() {
         if width > 500.0 {
             assert!(auto.y < title.y + title.height && auto.x >= title.x + title.width);
         }
-        run(&mut app, json!([{ "op": "click", "test_id": "plan-branch-copy" }]));
+        run(&mut app, json!([{ "op": "click", "test_id": "card-branch-copy" }]));
         let branch = app.state().tasks[0].branch.clone().unwrap();
         assert!(app.take_effects().into_iter().any(|effect| matches!(
             effect,
@@ -2892,7 +2892,7 @@ fn a_plan_head_keeps_its_whole_title_and_copies_the_branch() {
         )));
         run(
             &mut app,
-            json!([{ "op": "assert_node", "test_id": "plan-branch-copy", "label_contains": "Copied" }]),
+            json!([{ "op": "assert_node", "test_id": "card-branch-copy", "label_contains": "Copied" }]),
         );
         shots(&mut app, &format!("plan-head-{width}"));
     }
@@ -2924,4 +2924,59 @@ fn a_revised_plan_still_shows_contracts_that_did_not_change() {
     run(&mut app, json!([{ "op": "click", "test_id": "plan-compare" }]));
     let tree = app.dump_tree().unwrap();
     assert!(tree.contains("one slice") && tree.contains("two slices"), "{tree}");
+}
+
+#[test]
+fn every_kind_of_thread_card_can_change_its_machine_from_the_header() {
+    for (status, name) in [
+        (OrchTaskStatus::Failed, "failed"),
+        (OrchTaskStatus::Running, "building"),
+        (OrchTaskStatus::Queued, "queued"),
+        (OrchTaskStatus::Completed, "review"),
+        (OrchTaskStatus::NeedsApproval, "permission"),
+    ] {
+        let mut state = live();
+        state.workers = vec![roger_protocol::WorkerNodeView {
+            id: "worker_attic".into(),
+            name: "attic".into(),
+            enabled: true,
+            status: roger_protocol::WorkerNodeStatus::Online,
+            ..Default::default()
+        }];
+        state.tasks = vec![OrchTask {
+            id: "otask_7".into(),
+            ticket_number: 7,
+            title: "Fix how the till rounds split bills".into(),
+            status,
+            project_id: Some("p1".into()),
+            branch: Some("roger/till-rounding-for-split-bills".into()),
+            requested_node_id: Some("worker_attic".into()),
+            model: "claude-opus-4-5".into(),
+            ..Default::default()
+        }];
+        if status == OrchTaskStatus::NeedsApproval {
+            permission(&mut state, "otask_7");
+        }
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        if status != OrchTaskStatus::NeedsApproval {
+            state.apply_action(UiAction::OpenThreadCard("otask_7".into()));
+        }
+        let mut app = harness(state);
+        run(
+            &mut app,
+            json!([
+                { "op": "assert_node", "test_id": "card-title" },
+                { "op": "assert_node", "test_id": "card-node-chip", "label_contains": "attic" }
+            ]),
+        );
+        shots(&mut app, &format!("header-{name}"));
+        run(
+            &mut app,
+            json!([
+                { "op": "click", "test_id": "card-node-chip" },
+                { "op": "click", "test_id": "card-node-opt-local" },
+                { "op": "assert_node", "test_id": "card-node-chip", "label_contains": "This " }
+            ]),
+        );
+    }
 }

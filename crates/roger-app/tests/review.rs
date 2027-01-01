@@ -208,7 +208,7 @@ fn merge_sends_a_plain_merge_for_the_thread_on_the_card() {
         &mut app,
         json!([
             { "op": "assert_node", "test_id": "task-merge-t1", "label_contains": "Merge to main" },
-            { "op": "assert_node", "test_id": "review-title", "label_contains": "Round till totals" },
+            { "op": "assert_node", "test_id": "card-title", "label_contains": "Round till totals" },
             { "op": "assert_node", "test_id": "review-status", "label_contains": "+18 · -4 · 2 files" },
             { "op": "assert_absent", "test_id": "review-ship-now" }
         ]),
@@ -541,7 +541,7 @@ fn a_failed_push_is_retried_or_left_for_later() {
     run(
         &mut app,
         json!([
-            { "op": "assert_node", "test_id": "review-kind", "label_contains": "Push failed" },
+            { "op": "assert_node", "test_id": "card-status", "label_contains": "Push failed" },
             { "op": "assert_node", "test_id": "review-push-recovery", "value_contains": "fetch first" }
         ]),
     );
@@ -721,7 +721,7 @@ fn picked_work_starts_as_its_own_threads_and_then_closes_the_card() {
     run(
         &mut app,
         json!([
-            { "op": "assert_node", "test_id": "review-kind", "label_contains": "Research" },
+            { "op": "assert_node", "test_id": "card-status", "label_contains": "Research" },
             { "op": "click", "test_id": "audit-select-all" },
             { "op": "assert_node", "test_id": "audit-selection-hint", "label_contains": "2 of 2 selected" },
             { "op": "assert_node", "test_id": "audit-start-thread", "label_contains": "Start 2 threads" }
@@ -1761,7 +1761,7 @@ const total: number = 1;
         let bounds = tree
             .nodes
             .iter()
-            .find(|node| node.role == Role::Button && node.label.starts_with("Copy"))
+            .find(|node| node.role == Role::Button && node.label.starts_with("Copy") && !node.label.starts_with("Copy branch"))
             .unwrap_or_else(|| panic!("no Copy button in {labels:?}"))
             .bounds;
         app.take_effects();

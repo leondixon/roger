@@ -1,20 +1,21 @@
+use super::card_header::{card_header, CardHeader};
 use super::controls::thread_controls;
-use super::shell::{body, footer, heading, markdown, CardButton};
+use super::shell::{body, footer, markdown, CardButton};
 use super::progress::progress;
 use super::steps::steps;
-use super::thread::{status_ink, thread_details};
+use super::thread::status_ink;
 use crate::features::composer::{composer, Composer};
 use crate::features::inspector::followup::queued_tray;
 use crate::main_view::RenderCtx;
-use roger_core::{DockAction, Edges, FontWeight, IconKind, Role};
-use roger_kit::{divider, label, modal, split_wrapping_row, wrapping_row, ButtonVariant};
+use roger_core::{DockAction, Edges, IconKind, Role};
+use roger_kit::{divider, modal, ButtonVariant};
 use roger_layout::{Element, LayoutStyle};
 use roger_protocol::TaskCommand;
 use roger_state::features::composer::composer_field;
-use roger_state::logic::threads::status_ref_text::strip_status_refs;
 use roger_state::logic::threads::thread_status::describe_thread_status;
 
 const PAUSED_MODAL: &str = "paused-card";
+const PANEL_WIDTH: f32 = 560.0;
 
 pub(crate) fn build_paused_card(ctx: &RenderCtx<'_>) -> Option<Element> {
     let task = ctx.state.paused_card_task()?;
@@ -29,27 +30,33 @@ pub(crate) fn build_paused_card(ctx: &RenderCtx<'_>) -> Option<Element> {
         true,
         Some(DockAction::ClosePaused.into()),
         || {
-            let mut left = wrapping_row(8.0)
-                .child(label(status.label, 12.0, FontWeight::SemiBold, ink));
-            for detail in thread_details(ctx, task) {
-                left = left.child(detail);
-            }
-            let mut head = split_wrapping_row(8.0).child(left).child(
-                CardButton::new("paused-close", "Close", DockAction::ClosePaused)
-                    .variant(ButtonVariant::Ghost)
-                    .icon(IconKind::X)
-                    .build(ctx),
+            let close = CardButton::new("paused-close", "Close", DockAction::ClosePaused)
+                .variant(ButtonVariant::Ghost)
+                .icon(IconKind::X)
+                .build(ctx);
+            let head = card_header(
+                ctx,
+                CardHeader {
+                    id,
+                    prefix: "paused-",
+                    task: Some(task),
+                    title: &task.title,
+                    status: status.label,
+                    ink,
+                    icon: None,
+                    extras: Vec::new(),
+                    controls: Vec::new(),
+                    close: Some(close),
+                    position: None,
+                    width: PANEL_WIDTH - 46.0,
+                    machine: true,
+                },
             );
-            head.style = head
-                .style
-                .padding(Edges::new(11.0, 14.0, 11.0, 22.0))
-                .shrink(0.0);
 
             let summary = Some(task.latest_summary.trim())
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| task.goal.trim());
-            let mut content = body(ctx, &format!("paused-body-{id}"))
-                .child(heading(ctx, &strip_status_refs(&task.title)));
+            let mut content = body(ctx, &format!("paused-body-{id}"));
             if !summary.is_empty() {
                 content = content.child(markdown(
                     ctx,
@@ -110,7 +117,7 @@ pub(crate) fn build_paused_card(ctx: &RenderCtx<'_>) -> Option<Element> {
                 .build(ctx)],
             );
 
-            let mut style = LayoutStyle::column().w_full().max_w(560.0).min_h(0.0).clip();
+            let mut style = LayoutStyle::column().w_full().max_w(PANEL_WIDTH).min_h(0.0).clip();
             style.max_height = roger_layout::Dim::Percent(100.0);
             Element::column(Role::Region)
                 .with_test_id("paused-card-panel")

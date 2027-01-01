@@ -1,11 +1,11 @@
-use super::head::{compact_head, head_text_style, measure_head_text, meta_sep};
+use super::head::measure_head_text;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CardsAction, Color, CursorKind, DockAction, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
     Role, ScrollAxis, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{
-    button_with_kbd, hstack, label, rich::MarkdownView, scroll_axis, scroll_into_view, spacer,
+    button_with_kbd, label, rich::MarkdownView, scroll_axis, scroll_into_view, spacer,
     split_wrapping_row, wrapping_row, ButtonVariant,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -73,101 +73,6 @@ pub(super) fn close_question(ctx: &RenderCtx<'_>, card_id: &str, detail: &str) -
             .child(actions)
             .on_escape(keep),
     )
-}
-
-pub(super) fn head(
-    ctx: &RenderCtx<'_>,
-    kind: &str,
-    ink: Color,
-    details: Vec<Element>,
-    position: (usize, usize),
-) -> Element {
-    head_with_controls(ctx, kind, ink, details, None, position)
-}
-
-pub(super) fn head_with_controls(
-    ctx: &RenderCtx<'_>,
-    kind: &str,
-    ink: Color,
-    details: Vec<Element>,
-    controls: Option<Element>,
-    (index, total): (usize, usize),
-) -> Element {
-    let tokens = ctx.tokens;
-    let label_ink = if kind == "Blocked" {
-        tokens.text_secondary
-    } else {
-        ink
-    };
-    let kind_row = hstack(6.0)
-        .child(
-            Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
-                .with_background(ink)
-                .with_radius(3.0),
-        )
-        .child(
-            Element::text(
-                kind,
-                head_text_style(FontKind::Sans, FontWeight::SemiBold, label_ink),
-            )
-            .with_letter_spacing_em(0.02),
-        );
-    if ctx.is_compact() {
-        let mut details = details.into_iter();
-        let lead = std::iter::once(kind_row).chain(details.next()).collect();
-        return compact_head(
-            ctx,
-            "card-head",
-            kind,
-            lead,
-            controls.into_iter().collect(),
-            None,
-            details.collect(),
-        );
-    }
-    let mut left = Element::row(Role::Region)
-        .with_normal_tracking()
-        .with_style(
-            LayoutStyle::row()
-                .gap(7.0)
-                .align(Align::Center)
-                .min_w(0.0)
-                .shrink(1.0)
-                .clip(),
-        )
-        .child(kind_row);
-    for detail in details {
-        left = left.child(meta_sep(tokens)).child(detail);
-    }
-    let pos = Element::text(
-        format!("{} / {total}", index + 1),
-        TextStyle {
-            align: TextAlign::Right,
-            ..head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted)
-        },
-    )
-    .with_style(LayoutStyle::default().shrink(0.0));
-    let right_gap = if kind == "MCP setup" { 14.0 } else { 8.0 };
-    let mut right = hstack(right_gap);
-    if let Some(controls) = controls {
-        right = right.child(controls);
-    }
-    right = right.child(pos);
-
-    Element::row(Role::Region)
-        .with_test_id("card-head")
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .gap(12.0)
-                .shrink(0.0),
-        )
-        .child(left)
-        .child(spacer())
-        .child(right)
 }
 
 pub(super) fn body(ctx: &RenderCtx<'_>, id: &str) -> Element {
