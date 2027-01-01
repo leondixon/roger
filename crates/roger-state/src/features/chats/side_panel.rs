@@ -1,6 +1,7 @@
 use crate::logic::threads::status_ref_text::strip_status_refs;
 use crate::AppState;
 use roger_protocol::{OrchStandaloneChat, OrchTaskStatus, StreamTarget};
+use std::cmp::Reverse;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadBadge {
@@ -49,14 +50,22 @@ fn linked_thread(chat: &OrchStandaloneChat) -> Option<&str> {
     })
 }
 
+fn last_activity(chat: &OrchStandaloneChat) -> &str {
+    chat.messages
+        .iter()
+        .map(|message| message.created_at.as_str())
+        .fold(chat.updated_at.as_str(), Ord::max)
+}
+
 impl AppState {
     pub fn thread_badge(&self, task_id: &str) -> Option<ThreadBadge> {
         ThreadBadge::from_status(self.task_by_id(task_id)?.status)
     }
 
     pub fn side_chat_rows(&self) -> Vec<ChatRow> {
-        let mut rows: Vec<ChatRow> = self
-            .open_standalone_chats()
+        let mut chats = self.open_standalone_chats();
+        chats.sort_by_key(|chat| Reverse(last_activity(chat)));
+        chats
             .into_iter()
             .map(|chat| {
                 let target = StreamTarget::StandaloneChat {
@@ -72,9 +81,7 @@ impl AppState {
                     thread,
                 }
             })
-            .collect();
-        rows.sort_by_key(|row| row.thread != Some(ThreadBadge::Decision));
-        rows
+            .collect()
     }
 
     pub fn active_chat_decision_thread(&self) -> Option<&str> {
