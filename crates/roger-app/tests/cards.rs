@@ -3091,6 +3091,141 @@ fn every_kind_of_thread_card_can_change_its_machine_from_the_header() {
 }
 
 #[test]
+fn plan_side_chat_renders_change_cards_inline_at_their_turn() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.artifacts = vec![OrchArtifact {
+        id: "spec".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        content: Some("## Totals\n\nSales and refunds.\n\n## Rollout\n\n7-day preview.".into()),
+        ..Default::default()
+    }];
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_inline".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Totals & rollout".into(),
+        section_heading: Some("Totals".into()),
+        status: "open".into(),
+        applied_live: true,
+        messages: vec![
+            OrchDecisionChatMessage {
+                id: "u1".into(),
+                role: "user".into(),
+                content: "Include refunds in the totals rule.".into(),
+                created_at: "2027-01-01T10:00:00Z".into(),
+                ..Default::default()
+            },
+            OrchDecisionChatMessage {
+                id: "a1".into(),
+                role: "assistant".into(),
+                content: "Updated Totals to cover refunds.".into(),
+                created_at: "2027-01-01T10:00:10Z".into(),
+                ..Default::default()
+            },
+            OrchDecisionChatMessage {
+                id: "u2".into(),
+                role: "user".into(),
+                content: "Shorten the rollout preview.".into(),
+                created_at: "2027-01-01T10:01:00Z".into(),
+                ..Default::default()
+            },
+            OrchDecisionChatMessage {
+                id: "a2".into(),
+                role: "assistant".into(),
+                content: "Shortened the preview window to 7 days.".into(),
+                created_at: "2027-01-01T10:01:10Z".into(),
+                ..Default::default()
+            },
+            OrchDecisionChatMessage {
+                id: "u3".into(),
+                role: "user".into(),
+                content: "Any risks left?".into(),
+                created_at: "2027-01-01T10:02:00Z".into(),
+                ..Default::default()
+            },
+            OrchDecisionChatMessage {
+                id: "a3".into(),
+                role: "assistant".into(),
+                content: "None beyond normal rollout monitoring.".into(),
+                created_at: "2027-01-01T10:02:10Z".into(),
+                ..Default::default()
+            },
+        ],
+        edits: vec![
+            OrchPlanSideChatEdit {
+                id: "ed_1".into(),
+                summary: "Include refunds in Totals".into(),
+                spec_edits: vec![OrchPlanEdit {
+                    section_heading: Some("Totals".into()),
+                    before: "Sales only.".into(),
+                    after: "Sales and refunds.".into(),
+                }],
+                message_id: Some("a1".into()),
+                created_at: "2027-01-01T10:00:05Z".into(),
+                ..Default::default()
+            },
+            OrchPlanSideChatEdit {
+                id: "ed_2".into(),
+                summary: "Shorten preview to 7 days".into(),
+                spec_edits: vec![OrchPlanEdit {
+                    section_heading: Some("Rollout".into()),
+                    before: "30-day preview.".into(),
+                    after: "7-day preview.".into(),
+                }],
+                message_id: None,
+                created_at: "2027-01-01T10:01:05Z".into(),
+                ..Default::default()
+            },
+            OrchPlanSideChatEdit {
+                id: "ed_legacy".into(),
+                summary: "Legacy unanchored tweak".into(),
+                spec_edits: vec![OrchPlanEdit {
+                    section_heading: Some("Totals".into()),
+                    before: "Old".into(),
+                    after: "New".into(),
+                }],
+                message_id: None,
+                created_at: String::new(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1440.0, 1100.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-pill-side_inline" },
+            { "op": "assert_node", "test_id": "plan-split-side" },
+            { "op": "assert_node", "test_id": "plan-side-edit-ed_1" },
+            { "op": "assert_node", "test_id": "plan-side-undo-ed_1" },
+            { "op": "assert_node", "test_id": "plan-side-edit-jump-ed_1" },
+            { "op": "assert_node", "test_id": "plan-side-edit-ed_2" },
+            { "op": "assert_node", "test_id": "plan-side-edit-ed_legacy" }
+        ]),
+    );
+    shots(&mut app, "plan-side-chat-inline-edits");
+
+    let a1 = bounds(&mut app, "plan-side:side_inline-msg-a1");
+    let ed1 = bounds(&mut app, "plan-side-edit-ed_1");
+    let u2 = bounds(&mut app, "plan-side:side_inline-msg-u2");
+    let a2 = bounds(&mut app, "plan-side:side_inline-msg-a2");
+    let ed2 = bounds(&mut app, "plan-side-edit-ed_2");
+    let u3 = bounds(&mut app, "plan-side:side_inline-msg-u3");
+    let a3 = bounds(&mut app, "plan-side:side_inline-msg-a3");
+    let ed_legacy = bounds(&mut app, "plan-side-edit-ed_legacy");
+
+    assert!(ed1.y >= a1.y && ed1.y + ed1.height <= u2.y, "ed1={ed1:?} a1={a1:?} u2={u2:?}");
+    assert!(ed2.y >= a2.y && ed2.y + ed2.height <= u3.y, "ed2={ed2:?} a2={a2:?} u3={u3:?}");
+    assert!(ed_legacy.y >= a3.y + a3.height, "ed_legacy={ed_legacy:?} a3={a3:?}");
+}
+
+#[test]
 fn plan_side_chat_shows_animated_typing_dots_below_user_message_while_working() {
     let mut state = live();
     three_question_plan(&mut state);
