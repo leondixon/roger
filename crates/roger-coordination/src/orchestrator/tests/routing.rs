@@ -1775,3 +1775,52 @@ async fn routing_feedback_state_specific_reroute_behavior() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn routing_corrections_resolve_model_through_active_preset_slot() {
+    let (_base, state, tmp) = spawn_test_server().await;
+
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_hard_agent: Some("claude".into()),
+            orchestration_hard_model: Some("opus-medium".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    store::create_routing_feedback(
+        &state.db,
+        store::CreateOrchRoutingFeedbackParams {
+            task_title: "Draft the feature spec".into(),
+            actual_agent_id: "claude".into(),
+            actual_model: "sonnet-medium".into(),
+            actual_slot: Some(RoutingSlot::Medium),
+            actual_work_type: Some("feature_spec".into()),
+            expected_agent_id: Some("claude".into()),
+            expected_model: Some("opus-medium".into()),
+            expected_slot: Some(RoutingSlot::Hard),
+            expected_work_type: Some("feature_spec".into()),
+            reason: "spec needs the hard slot".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let before = super::super::work_types::format_routing_feedback_prompt(&state.db, 15).unwrap();
+    assert!(before.contains("`hard` -> `opus-medium`"));
+
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_hard_agent: Some("agy".into()),
+            orchestration_hard_model: Some("gemini-4-neon-high".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let after = super::super::work_types::format_routing_feedback_prompt(&state.db, 15).unwrap();
+    assert!(after.contains("`hard` -> `gemini-4-neon-high`"), "{after}");
+    assert!(!after.contains("-> `opus-medium`"), "{after}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

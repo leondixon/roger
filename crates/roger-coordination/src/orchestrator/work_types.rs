@@ -202,10 +202,15 @@ pub fn format_routing_feedback_prompt(db: &Database, limit: usize) -> Option<Str
             (None, Some(wt)) => format!(" (work_type `{wt}`)"),
             (None, None) => String::new(),
         };
+        let active_slot_model = fb
+            .expected_slot
+            .filter(|slot| slot.is_worker_slot())
+            .map(|slot| super::bus::resolve_model_for_slot(db, slot).1);
+        let expected_model = active_slot_model.as_deref().or(fb.expected_model.as_deref());
         let expected_target = match (
             fb.expected_slot,
             fb.expected_work_type.as_deref(),
-            fb.expected_model.as_deref(),
+            expected_model,
         ) {
             (Some(slot), Some(wt), Some(model)) => {
                 format!("`work_type: \"{wt}\"` (`{}` -> `{model}`)", slot.as_str())
