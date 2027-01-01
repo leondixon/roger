@@ -18,6 +18,7 @@ use crate::build_team::{self, ClaudeBuilder};
 use crate::engine_errors;
 use crate::provider_limits::{self, ClaudeUsageUpdate, LimitObservation, LimitProvider};
 use crate::providers;
+use crate::reply_text::ReplyText;
 use crate::secret_redactor::{SecretRedactor, StreamRedactor};
 use roger_workspace::skills::{self, SkillInfo, SkillsResponse};
 use roger_backend_models::events::{CoreEvent, CoreEventPublisher};
@@ -1632,6 +1633,7 @@ impl AcpSessionManager {
             let mut emitted_turn_usage = false;
             let mut quota_error: Option<Value> = None;
             let mut emitted_any_delta = false;
+            let mut reply_text = ReplyText::default();
             let mut emitted_any_activity = false;
             let mut denied_decision_chat_permission = false;
             let mut recovered_permission_denial = false;
@@ -1731,7 +1733,8 @@ impl AcpSessionManager {
                                 _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
                             }
                             if emitted_any_delta {
-                                let _ = tx.send(AcpStreamEvent::Delta("\n\n".into())).await;
+                                let text = reply_text.push("\n\n".into(), None);
+                                let _ = tx.send(AcpStreamEvent::Delta(text)).await;
                             }
                             emitted_turn_usage = false;
                             match session.transport.send_prompt(&sid, RECONNECT_PROMPT).await {
@@ -1828,12 +1831,16 @@ impl AcpSessionManager {
                                         if !text.trim().is_empty() {
                                             emitted_any_delta = true;
                                         }
+                                        let message_id =
+                                            update.get("messageId").and_then(Value::as_str);
+                                        let text = reply_text.push(text, message_id);
                                         let _ = tx.send(AcpStreamEvent::Delta(text)).await;
                                     }
                                 }
                             }
                         }
                         "agent_thought_chunk" => {
+                            reply_text.end_block();
                             if !cancelled {
                                 if let Some(text) = extract_content_text(update) {
                                     if !text.is_empty() {
@@ -1844,6 +1851,7 @@ impl AcpSessionManager {
                             }
                         }
                         "plan" | "plan_update" => {
+                            reply_text.end_block();
                             if !cancelled {
                                 let entries = parse_plan_entries(update);
                                 let _ = tx.send(AcpStreamEvent::Plan(entries)).await;
@@ -1862,7 +1870,8 @@ impl AcpSessionManager {
                             if !held.is_empty() {
                                 session.mcp_notices.held_mcp_notices.extend(held);
                             } else if !cancelled {
-                                let _ = tx.send(AcpStreamEvent::Delta(notice_markdown(update, None))).await;
+                                let text = reply_text.push(notice_markdown(update, None), None);
+                                let _ = tx.send(AcpStreamEvent::Delta(text)).await;
                             }
                         }
                         "usage_update" => {
@@ -1886,12 +1895,14 @@ impl AcpSessionManager {
                                 continue;
                             }
                             emitted_any_activity = true;
+                            reply_text.end_block();
                             reconnects = 0;
                             for notice in release_mcp_notices_for(
                                 &mut session.mcp_notices.held_mcp_notices,
                                 update,
                             ) {
                                 let text = session.show_mcp_notice(notice).await;
+                                let text = reply_text.push(text, None);
                                 let _ = tx.send(AcpStreamEvent::Delta(text)).await;
                             }
                             let tc = parse_tool_call_record(update, kind == "tool_call");
@@ -1933,6 +1944,7 @@ impl AcpSessionManager {
                     if let Some(notice) = session.receive_elicitation(&msg).await {
                         let text = session.show_mcp_notice(notice).await;
                         if !cancelled {
+                            let text = reply_text.push(text, None);
                             let _ = tx.send(AcpStreamEvent::Delta(text)).await;
                         }
                     }
@@ -1942,6 +1954,7 @@ impl AcpSessionManager {
                     if let Some(server) = session.mcp_notices.shown_mcp_sign_ins.remove(id) {
                         if !cancelled {
                             let text = transcript_block(&format!("**Signed in to MCP server \"{server}\".**"));
+                            let text = reply_text.push(text, None);
                             let _ = tx.send(AcpStreamEvent::Delta(text)).await;
                         }
                     }
