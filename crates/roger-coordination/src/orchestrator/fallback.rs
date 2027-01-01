@@ -477,6 +477,7 @@ pub fn status(db: &Database) -> ProviderLimitsStatus {
 
 pub fn refresh_routing(state: &AppState) {
     sync_active_orchestrator_chat_model(state);
+    super::work_types::refresh_pending_index_proposals(state);
     state
         .events
         .publish(ServerEvent::ProviderLimitsUpdated(status(&state.db)));
