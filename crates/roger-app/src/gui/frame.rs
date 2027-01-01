@@ -11,6 +11,9 @@ use roger_state::features::shell::InlineAlert;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+// why: orbit and spinners drift slowly, so drawing them at a 120 Hz refresh spent a third of a core for no visible gain.
+const AMBIENT_FRAME_INTERVAL: Duration = Duration::from_nanos(33_333_333);
+
 pub(super) fn frame_interval_for_refresh(
     override_hz: Option<f32>,
     monitor_millihertz: Option<u32>,
@@ -143,6 +146,13 @@ impl RogerAppHandler {
             self.input.ui.hovered_dock_task(),
             |task_id| self.state.canvas_tracks_thread(task_id),
         )
+    }
+
+    pub(super) fn animation_interval(&self, gliding: bool) -> Duration {
+        if gliding || self.fps_override.is_some() {
+            return self.frame_interval;
+        }
+        self.frame_interval.max(AMBIENT_FRAME_INTERVAL)
     }
 
     pub(super) fn refresh_frame_interval(&mut self) {
