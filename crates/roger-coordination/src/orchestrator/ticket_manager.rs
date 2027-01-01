@@ -1030,6 +1030,9 @@ pub async fn refresh_compute_paused_reasons(state: &AppState, reason: &str) {
 }
 
 pub async fn release_next_compute_queued(state: &AppState) -> bool {
+    if state.orchestrator.in_startup_recovery() {
+        return false;
+    }
     let _starts = state.orchestrator.lock_starts().await;
     let settings = state.db.get_settings().unwrap_or_default();
     let mut queued = match store::list_compute_queued_tasks(&state.db) {
