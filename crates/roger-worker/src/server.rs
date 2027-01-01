@@ -2875,9 +2875,30 @@ async fn run_remote_turn(
             .await
         };
         match made {
-            Ok(wt_path) => take_merged_work(&state, &dispatch, &wt_path)
-                .await
-                .map(|()| wt_path),
+            Ok(wt_path) => match take_merged_work(&state, &dispatch, &wt_path).await {
+                Ok(()) => {
+                    if dispatch.auto_merge_base && !dispatch.base_sha.trim().is_empty() {
+                        if let Ok(source_repo_dir) =
+                            git_sync::repo_dir(&state.data_dir, &dispatch.project_id)
+                        {
+                            if let Err(err) = git_sync::merge_base_into_worktree(
+                                &wt_path,
+                                &source_repo_dir,
+                                &dispatch.base_sha,
+                            )
+                            .await
+                            {
+                                eprintln!(
+                                    "[worker] auto-merge base into {} failed: {err}",
+                                    wt_path.display()
+                                );
+                            }
+                        }
+                    }
+                    Ok(wt_path)
+                }
+                Err(err) => Err(err),
+            },
             failed => failed,
         }
     };
@@ -2941,6 +2962,7 @@ async fn run_remote_turn(
         default_branch: Some(dispatch.base_branch.clone()),
         default_use_worktree: dispatch.use_worktree,
         auto_push_on_merge: false,
+        auto_merge_base: true,
         linear_team_keys: Vec::new(),
         linear_project_ids: Vec::new(),
         run_commands: Vec::new(),
@@ -4110,6 +4132,7 @@ for raw in sys.stdin:
                     env_overrides: HashMap::new(),
                     skip_permission_prompts: true,
                     may_pause: false,
+                    auto_merge_base: false,
                     recap: Some("RECAP_MARKER_12345".to_string()),
                 };
                 run_remote_turn(state, tx, dispatch).await;

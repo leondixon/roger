@@ -147,6 +147,12 @@ struct PlanReplyTurn {
     counted: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+struct BaseSyncLoopGuard {
+    last_prompted_base_sha: Option<String>,
+    consecutive_auto_turns: u32,
+}
+
 #[derive(Clone)]
 pub struct OrchestratorCoordinator {
     bus_tx: broadcast::Sender<OrchEvent>,
@@ -163,6 +169,8 @@ pub struct OrchestratorCoordinator {
     queued_merge_wip_messages: Arc<Mutex<HashMap<String, Option<String>>>>,
     queued_merge_runners: Arc<Mutex<HashSet<String>>>,
     active_merges: Arc<Mutex<HashSet<String>>>,
+    active_base_syncs: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    base_sync_guards: Arc<Mutex<HashMap<String, BaseSyncLoopGuard>>>,
     plan_reply_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     plan_reply_turns: Arc<Mutex<HashMap<String, PlanReplyTurn>>>,
     plan_change_summary_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
@@ -221,6 +229,8 @@ impl OrchestratorCoordinator {
             queued_merge_wip_messages: Arc::new(Mutex::new(HashMap::new())),
             queued_merge_runners: Arc::new(Mutex::new(HashSet::new())),
             active_merges: Arc::new(Mutex::new(HashSet::new())),
+            active_base_syncs: Arc::new(Mutex::new(HashMap::new())),
+            base_sync_guards: Arc::new(Mutex::new(HashMap::new())),
             plan_reply_locks: Arc::new(Mutex::new(HashMap::new())),
             plan_reply_turns: Arc::new(Mutex::new(HashMap::new())),
             plan_change_summary_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -924,6 +934,87 @@ impl OrchestratorCoordinator {
 
     pub async fn has_active_merges(&self) -> bool {
         !self.active_merges.lock().await.is_empty() || self.update_gate.has_merge_run()
+    }
+
+    pub async fn try_claim_base_sync(&self, task_id: &str) -> Option<Arc<Notify>> {
+        let tasks = self.active_tasks.lock().await;
+        let checks = self.active_loop_checks.lock().await;
+        let merges = self.active_merges.lock().await;
+        let mut syncs = self.active_base_syncs.lock().await;
+        if tasks.contains_key(task_id)
+            || checks.contains_key(task_id)
+            || merges.contains(task_id)
+            || syncs.contains_key(task_id)
+        {
+            return None;
+        }
+        let notify = Arc::new(Notify::new());
+        syncs.insert(task_id.to_string(), notify.clone());
+        Some(notify)
+    }
+
+    pub async fn release_base_sync(&self, task_id: &str) {
+        if let Some(notify) = self.active_base_syncs.lock().await.remove(task_id) {
+            notify.notify_waiters();
+        }
+    }
+
+    pub async fn await_base_sync(&self, task_id: &str) {
+        let notify = {
+            let syncs = self.active_base_syncs.lock().await;
+            syncs.get(task_id).cloned()
+        };
+        if let Some(notify) = notify {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.active_base_syncs.lock().await.contains_key(task_id) {
+                let _ = tokio::time::timeout(Duration::from_secs(15), notified).await;
+            }
+        }
+    }
+
+    pub async fn record_base_sync_merged(&self, task_id: &str) {
+        self.base_sync_guards.lock().await.remove(task_id);
+    }
+
+    pub async fn reset_base_sync_auto_turns(&self, task_id: &str) {
+        if let Some(entry) = self.base_sync_guards.lock().await.get_mut(task_id) {
+            entry.consecutive_auto_turns = 0;
+        }
+    }
+
+    pub async fn can_prompt_base_sync(
+        &self,
+        task_id: &str,
+        base_sha: &str,
+        is_auto_turn: bool,
+    ) -> bool {
+        let guards = self.base_sync_guards.lock().await;
+        let Some(entry) = guards.get(task_id) else {
+            return true;
+        };
+        if entry.last_prompted_base_sha.as_deref() == Some(base_sha) {
+            return false;
+        }
+        if is_auto_turn && entry.consecutive_auto_turns >= 2 {
+            return false;
+        }
+        true
+    }
+
+    pub async fn mark_base_sync_prompted(
+        &self,
+        task_id: &str,
+        base_sha: &str,
+        is_auto_turn: bool,
+    ) {
+        let mut guards = self.base_sync_guards.lock().await;
+        let entry = guards.entry(task_id.to_string()).or_default();
+        entry.last_prompted_base_sha = Some(base_sha.to_string());
+        if is_auto_turn {
+            entry.consecutive_auto_turns = entry.consecutive_auto_turns.saturating_add(1);
+        }
     }
 }
 
@@ -1989,6 +2080,7 @@ mod tests {
                     color: "#3b82f6".into(),
                     default_use_worktree: Some(true),
                     auto_push_on_merge: None,
+                    auto_merge_base: None,
                     linear_team_keys: None,
                     linear_project_ids: None,
                     ticket_prefix: None,

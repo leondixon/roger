@@ -1356,6 +1356,19 @@ pub async fn catch_up_worktree(wt_path: &Path, mirror: &Path, sha: &str) -> Resu
     Ok(())
 }
 
+pub async fn merge_base_into_worktree(
+    wt_path: &Path,
+    repo_dir: &Path,
+    base_sha: &str,
+) -> Result<roger_workspace::git_diff::WorktreeBaseSyncOutcome, String> {
+    if base_sha.trim().is_empty() {
+        return Ok(roger_workspace::git_diff::WorktreeBaseSyncOutcome::UpToDate);
+    }
+    let sha = validate_commit_ish(base_sha)?;
+    ensure_commit(wt_path, repo_dir, sha).await?;
+    roger_workspace::git_diff::sync_worktree_with_base(wt_path, wt_path, sha, false).await
+}
+
 pub async fn export_task_bundle_at_path(
     wt_path: &Path,
     branch: &str,

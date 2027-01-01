@@ -543,6 +543,7 @@ async fn attached_thread_context_hydrates_live_sqlite_telemetry_and_fallback() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            auto_merge_base: None,
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,

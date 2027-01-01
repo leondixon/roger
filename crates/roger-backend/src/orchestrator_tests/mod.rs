@@ -7,6 +7,7 @@ mod lifecycle_fixture;
 mod fallback_fixture;
 
 mod autonomy_tests;
+mod base_sync_tests;
 mod blocker_tests;
 mod card_routing_tests;
 mod clank_tests;

@@ -170,6 +170,7 @@ fn dispatch(task_id: &str, run_id: &str, prompt: &str) -> RemoteTurnDispatch {
         env_overrides: HashMap::new(),
         skip_permission_prompts: false,
         may_pause: false,
+        auto_merge_base: false,
         recap: None,
     }
 }
