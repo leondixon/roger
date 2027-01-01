@@ -3619,3 +3619,109 @@ async fn a_turn_that_loses_its_connection_carries_on_in_the_same_session() {
 
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn streamed_reply_blocks_never_run_together() {
+    let (_addr, state, server_handle) = spawn_test_server("").await;
+    let said = |id: &str, text: &str| {
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": id,
+            "content": { "type": "text", "text": text }
+        })
+    };
+    let thought = json!({
+        "sessionUpdate": "agent_thought_chunk",
+        "content": { "type": "text", "text": "" }
+    });
+    let tool = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tc-1",
+        "title": "Read",
+        "kind": "read",
+        "status": "completed"
+    });
+    let assumed = || said("a", "My last answer assumed it.");
+    let good_shape = || said("a", "That's a good shape");
+    let cases = [
+        (
+            vec![assumed(), good_shape()],
+            "My last answer assumed it. That's a good shape",
+        ),
+        (
+            vec![assumed(), thought.clone(), good_shape()],
+            "My last answer assumed it.\n\nThat's a good shape",
+        ),
+        (
+            vec![assumed(), tool, good_shape()],
+            "My last answer assumed it.\n\nThat's a good shape",
+        ),
+        (
+            vec![assumed(), said("b", "That's a good shape")],
+            "My last answer assumed it.\n\nThat's a good shape",
+        ),
+        (
+            vec![said("a", "I **assumed it.**"), good_shape()],
+            "I **assumed it.** That's a good shape",
+        ),
+        (
+            vec![said("a", "I **assumed it."), said("a", "**That's a good shape")],
+            "I **assumed it.** That's a good shape",
+        ),
+        (
+            vec![assumed(), said("a", "**That's** a good shape")],
+            "My last answer assumed it. **That's** a good shape",
+        ),
+        (
+            vec![assumed(), said("a", "\n\nThat's a good shape")],
+            "My last answer assumed it.\n\nThat's a good shape",
+        ),
+        (
+            vec![said("a", "Call `System."), said("a", "Out` or https://a.b/c."), said("a", "Md")],
+            "Call `System.Out` or https://a.b/c.Md",
+        ),
+        (
+            vec![said("a", "A wo"), thought, said("a", "rd split in two")],
+            "A word split in two",
+        ),
+    ];
+
+    for (index, (updates, expected)) in cases.into_iter().enumerate() {
+        let chat_id = format!("chat-blocks-{index}");
+        let prompt = updates
+            .iter()
+            .map(|update| format!("stream_update: {update}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let request = AcpTurnRequest {
+            chat_id: chat_id.clone(),
+            agent_id: "mock".into(),
+            model: Some("mock-default".into()),
+            project: None,
+            workspace_override: None,
+            branch: None,
+            extra_dirs: Vec::new(),
+            history: vec![mock_user_message("m1", &chat_id, &prompt)],
+            context_block: String::new(),
+            settings: AppSettings::default(),
+            attachments_dir: state.db.attachments_dir.clone(),
+            env_overrides: Default::default(),
+        };
+        let (tx, mut rx) = mpsc::channel::<AcpStreamEvent>(64);
+        let (_cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        state
+            .acp_manager
+            .stream_turn(request, tx, cancel_rx)
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        while let Some(event) = rx.recv().await {
+            if let AcpStreamEvent::Delta(text) = event {
+                reply.push_str(&text);
+            }
+        }
+        assert_eq!(reply, expected);
+    }
+
+    server_handle.abort();
+}
