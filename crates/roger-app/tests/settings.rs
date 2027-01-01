@@ -2138,6 +2138,78 @@ fn hub_away_auto_prompts_before_starting_on_this_mac_while_explicit_local_works_
 }
 
 #[test]
+fn member_connecting_or_unprobed_startup_does_not_prompt_hub_away() {
+    let mut state = live();
+    state.chat = Some(Chat {
+        id: "chat-1".into(),
+        is_orchestrator: true,
+        ..Default::default()
+    });
+    state.features.settings.hub.connected = true;
+    state.features.settings.hub.hub_name = Some("Raspberry Pi 5".into());
+    state.apply_bootstrap(StateSnapshotBundle {
+        this_machine: HubInfo {
+            hub: false,
+            name: "MacBook Pro".into(),
+            role: MachineRole::NotSetUp,
+            ..Default::default()
+        },
+        hub_workers: HubWorkersResponse {
+            hub_name: String::new(),
+            reachable: false,
+            as_of: None,
+            workers: Vec::new(),
+            held: Vec::new(),
+        },
+        orchestrator: OrchestratorSnapshot {
+            chat: Some(Chat {
+                id: "chat-1".into(),
+                is_orchestrator: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    state.apply_hub_event(roger_state::HubEvent::SyncStatusUpdated {
+        status: SyncStatus {
+            on: true,
+            hub_name: Some("Raspberry Pi 5".into()),
+            state: SyncState::Connecting,
+            ..Default::default()
+        },
+    });
+
+    assert!(
+        !state.is_member_hub_away(),
+        "startup bootstrap before sync connects and SyncState::Connecting must not mark hub away"
+    );
+    assert!(!state.features.settings.hub.is_unreachable());
+
+    state.composer_text = "Start a thread right after reload".into();
+    let dispatched = state.apply_action(UiAction::SubmitComposer);
+    assert!(
+        state.features.composer.hub_away_prompt.is_none(),
+        "Auto submit while connecting must not show the hub-away prompt"
+    );
+    assert!(
+        dispatched.is_some(),
+        "Auto submit while connecting should dispatch to the backend"
+    );
+
+    state.apply_hub_event(roger_state::HubEvent::SyncStatusUpdated {
+        status: SyncStatus {
+            on: true,
+            hub_name: Some("Raspberry Pi 5".into()),
+            state: SyncState::Unreachable,
+            ..Default::default()
+        },
+    });
+    assert!(state.is_member_hub_away());
+    assert!(state.features.settings.hub.is_unreachable());
+}
+
+#[test]
 fn workers_collapsed_and_expanded_cards_with_hub_toggle() {
     use roger_state::{HubEvent, HubProbeOutcome};
 

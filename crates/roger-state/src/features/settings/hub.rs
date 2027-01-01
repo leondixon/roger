@@ -338,10 +338,7 @@ impl HubState {
                     self.status,
                     HubStatus::Unreachable | HubStatus::TimedOut | HubStatus::Refused(_)
                 ) || self.sync_status.as_ref().is_some_and(|sync| {
-                    matches!(
-                        sync.state,
-                        SyncState::Unreachable | SyncState::Connecting | SyncState::Refused
-                    )
+                    matches!(sync.state, SyncState::Unreachable | SyncState::Refused)
                 })))
     }
 
@@ -545,10 +542,7 @@ impl AppState {
                 HubStatus::Unreachable | HubStatus::TimedOut | HubStatus::Refused(_)
             )
             || hub.sync_status.as_ref().is_some_and(|sync| {
-                matches!(
-                    sync.state,
-                    SyncState::Unreachable | SyncState::Connecting | SyncState::Refused
-                )
+                matches!(sync.state, SyncState::Unreachable | SyncState::Refused)
             })
     }
 
@@ -559,7 +553,13 @@ impl AppState {
         if !name.is_empty() && hub.hub_name.as_deref().is_none_or(|n| n.trim().is_empty()) {
             hub.hub_name = Some(name.to_string());
         }
-        hub.workers_reachable = Some(roster.reachable);
+        let unprobed_startup = self.this_machine.role != MachineRole::Member
+            && !roster.reachable
+            && name.is_empty()
+            && roster.as_of.is_none();
+        if !unprobed_startup {
+            hub.workers_reachable = Some(roster.reachable);
+        }
         hub.workers_as_of = roster.as_of;
         hub.workers = roster.workers;
         hub.held = roster.held;
