@@ -21,7 +21,9 @@ use roger_state::features::composer::{
     LAUNCHER_DRAFT, LAUNCHER_REPO_FIELD, LOOP_COMMAND_FIELD, LOOP_CRITERIA_FIELD, LOOP_POPOVER,
     LOOP_TIMEOUT_FIELD, LOOP_TOGGLE,
 };
-use roger_state::features::settings::hub::HUB_NODE;
+use roger_state::features::settings::hub::{
+    ACTION_AWAY_DISMISS, ACTION_AWAY_START_LOCAL, HUB_NODE,
+};
 use roger_state::features::shell::ProjectForm;
 use roger_state::logic::integrations::engine_setup::saved_tier_choices;
 use roger_state::logic::integrations::model_presets::find_matching_preset;
@@ -205,6 +207,63 @@ fn secret_notice(ctx: &RenderCtx<'_>) -> Option<Element> {
             .child(Element::icon(IconKind::AlertTriangle, tokens.warning, 13.0))
             .child(paragraph(text, 12.0, tokens.text_primary, 1.4))
     })
+}
+
+pub(crate) fn hub_away_notice(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let pending = ctx.state.features.composer.hub_away_prompt.as_ref()?;
+    let tokens = ctx.tokens;
+    let hub_name = ctx.state.effective_hub_name().unwrap_or("The hub");
+    let text = match pending
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(reason) => format!("{reason} Start on this Mac instead?"),
+        None => format!(
+            "{hub_name} is away. Auto placement needs the hub, or you can start this thread on this Mac."
+        ),
+    };
+    Some(
+        Element::row(Role::Alert)
+            .with_test_id("launcher-hub-away")
+            .with_label(text.clone())
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(8.0)
+                    .p(10.0)
+                    .align(Align::Center)
+                    .wrapping()
+                    .shrink(0.0),
+            )
+            .with_background(tokens.bg_elevated)
+            .with_border(Border::new(1.0, tokens.warning))
+            .with_radius(tokens.radius_md)
+            .child(Element::icon(IconKind::AlertTriangle, tokens.warning, 13.0))
+            .child(
+                paragraph(text, 12.0, tokens.text_primary, 1.4)
+                    .with_style(LayoutStyle::default().grow(1.0).min_w(160.0)),
+            )
+            .child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+                    .child(xs_button(
+                        ctx,
+                        "launcher-hub-away-start-local",
+                        "Start on this Mac",
+                        ButtonVariant::Primary,
+                        UiAction::Custom(ACTION_AWAY_START_LOCAL.to_string()),
+                    ))
+                    .child(xs_button(
+                        ctx,
+                        "launcher-hub-away-dismiss",
+                        "Cancel",
+                        ButtonVariant::Ghost,
+                        UiAction::Custom(ACTION_AWAY_DISMISS.to_string()),
+                    )),
+            ),
+    )
 }
 
 fn chat_chip(ctx: &RenderCtx<'_>) -> Element {
@@ -1802,6 +1861,9 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         stack = stack.child(echo);
     }
     if let Some(notice) = secret_notice(ctx) {
+        stack = stack.child(notice);
+    }
+    if let Some(notice) = hub_away_notice(ctx) {
         stack = stack.child(notice);
     }
     stack = stack.child(composer(ctx, &props)).child(options);

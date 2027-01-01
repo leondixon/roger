@@ -13,18 +13,21 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    AgentProblemKind, CatchUpState, HubCommand, HubUpdateAction, HubUpdateState, HubUpdateStatus,
-    LoadStage, NodeRoutingMode, OrchTaskStatus, OriginSync, PatchWorkerReq,
-    SetWorkerProjectsRootReq, SyncState,
+    AgentProblemKind, CatchUpState, HeldWorker, HubCommand, HubSetup, HubUpdateAction,
+    HubUpdateState, HubUpdateStatus, HubWorkerView, LoadStage, MachineRole, NodeRoutingMode,
+    OrchTaskStatus, OriginSync, PatchWorkerReq, SetWorkerProjectsRootReq, SyncState,
     TerminalTarget, UpsertWorkerGithubTokenReq, WorkerCapabilities, WorkerCommand,
     WorkerGithubTokenStatus, WorkerGithubTokenView, WorkerHubBuildInfo, WorkerMismatchKind,
-    WorkerNodeStatus,
-    WorkerNodeView, WorkerPairReq, WorkerTelemetry, WorkerUpdateState,
+    WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerTelemetry, WorkerUpdateState,
 };
 use roger_state::features::settings::{
-    catch_up_summary, field, worker_status_line, HubBusy, HubStatus, HubStatusTone,
-    HUB_ACTION_CONNECT, HUB_ACTION_DISCONNECT, HUB_ACTION_TEST,
+    catch_up_summary, field, format_last_seen, status_label, worker_status_line, HubBusy,
+    HubStatus, HubStatusTone, HUB_ACTION_CONNECT, HUB_ACTION_CONNECT_OPEN, HUB_ACTION_DISCONNECT,
+    HUB_ACTION_MEMBER_PAIR_TOGGLE, HUB_ACTION_SETUP_CLOSE, HUB_ACTION_SETUP_OPEN,
+    HUB_ACTION_SETUP_SUBMIT, HUB_ACTION_SETUP_TOGGLE_PROJECT_WORK, HUB_ACTION_STOP_SETUP,
+    HUB_ACTION_TEST,
 };
+use roger_state::logic::integrations::dates::parse_iso_ms;
 
 use roger_state::AppState;
 
@@ -1091,13 +1094,49 @@ fn hub(view: &View<'_>) -> Element {
     if let Some(update) = &state.features.settings.hub.update {
         card = card.children(hub_update(view, update)).child(divider(tokens));
     }
-    card.child(view.setting_custom(
-            local_no_project_work_label,
-            "Allows terminals, machine actions, and hub coordination on this machine while keeping project threads on workers. A new hub with less than 15 GB of memory starts with this on.",
-            local_no_project_work_switch,
-            true,
-        ))
-        .children(super::phone::section(view))
+    card = card.child(view.setting_custom(
+        local_no_project_work_label,
+        "Allows terminals, machine actions, and hub coordination on this machine while keeping project threads on workers. A new hub with less than 15 GB of memory starts with this on.",
+        local_no_project_work_switch,
+        true,
+    ));
+    if state.machine_role() == MachineRole::Hub && state.this_machine.can_stop_hub {
+        let stopping = state.is_loading(HubCommand::StopSetup {});
+        let stop_btn = if stopping || state.hub_transfer_locked() {
+            view.disabled_button_sized(
+                "hub-stop-setup",
+                if stopping {
+                    "Stopping…"
+                } else {
+                    "Stop being a hub"
+                },
+                ButtonVariant::Secondary,
+                BtnSize::Sm,
+                true,
+            )
+        } else {
+            view.card_button(
+                "hub-stop-setup",
+                "Stop being a hub",
+                ButtonVariant::Secondary,
+                None,
+                UiAction::Custom(HUB_ACTION_STOP_SETUP.to_string()),
+            )
+        };
+        let mut stop_block = column(6.0)
+            .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+            .child(view.setting_custom(
+                "Stop being a hub",
+                "Turn off hub mode on this machine.",
+                stop_btn,
+                true,
+            ));
+        if let Some(error) = &hub.stop_error {
+            stop_block = stop_block.child(view.error(error).with_test_id("hub-stop-error"));
+        }
+        card = card.child(divider(tokens)).child(stop_block);
+    }
+    card.children(super::phone::section(view))
         .children(super::devices::section(view))
         .children(super::transfer::section(view))
 }
@@ -2581,10 +2620,365 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         ))
 }
 
+fn not_set_up(view: &View<'_>) -> Element {
+    let state = view.state;
+    let tokens = view.tokens;
+    let hub = &state.features.settings.hub;
+    let demo = state.connection.is_demo();
+    let setup_btn = if demo {
+        view.disabled_button_sized(
+            "hub-setup-open",
+            "Set up as hub",
+            ButtonVariant::Primary,
+            BtnSize::Sm,
+            false,
+        )
+    } else {
+        view.btn_sized(
+            "hub-setup-open",
+            "Set up as hub",
+            ButtonVariant::Primary,
+            BtnSize::Sm,
+            None,
+            UiAction::Custom(HUB_ACTION_SETUP_OPEN.to_string()),
+            false,
+        )
+    };
+    let connect_btn = if demo {
+        view.disabled_button_sized(
+            "hub-connect-open",
+            "Connect to a hub",
+            ButtonVariant::Secondary,
+            BtnSize::Sm,
+            true,
+        )
+    } else {
+        view.card_button(
+            "hub-connect-open",
+            "Connect to a hub",
+            ButtonVariant::Secondary,
+            None,
+            UiAction::Custom(HUB_ACTION_CONNECT_OPEN.to_string()),
+        )
+    };
+    let actions = wrapping_row(8.0)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .align(Align::Center)
+                .wrapping()
+                .shrink(0.0),
+        )
+        .child(setup_btn)
+        .child(connect_btn);
+
+    let mut card = view
+        .card("workers-not-set-up")
+        .with_label("No hub yet")
+        .child(view.card_header_desc(
+            IconKind::Server,
+            "No hub yet",
+            "Workers belong to a hub.",
+            Vec::new(),
+        ))
+        .child(actions);
+
+    if hub.setup_open {
+        let submitting = state.is_loading(HubCommand::Setup {
+            body: HubSetup::default(),
+        });
+        let submit_btn = if submitting {
+            view.disabled_button_sized(
+                "hub-setup-submit",
+                "Setting up…",
+                ButtonVariant::Primary,
+                BtnSize::Sm,
+                false,
+            )
+        } else {
+            view.btn_sized(
+                "hub-setup-submit",
+                "Set up hub",
+                ButtonVariant::Primary,
+                BtnSize::Sm,
+                None,
+                UiAction::Custom(HUB_ACTION_SETUP_SUBMIT.to_string()),
+                false,
+            )
+        };
+        let cancel_btn = view.btn_sized(
+            "hub-setup-cancel",
+            "Cancel",
+            ButtonVariant::Ghost,
+            BtnSize::Sm,
+            None,
+            UiAction::Custom(HUB_ACTION_SETUP_CLOSE.to_string()),
+            false,
+        );
+        let mut form = column(8.0)
+            .with_test_id("hub-setup-form")
+            .with_label("Set up as hub")
+            .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0));
+        if let Some(error) = &hub.setup_error {
+            form = form.child(view.error(error).with_test_id("hub-setup-error"));
+        }
+        form = form
+            .child(view.form_row(
+                "Name",
+                view.field(
+                    Field::new(field::HUB_SETUP_NAME, "Name", "Mac Studio")
+                        .submit(UiAction::Custom(HUB_ACTION_SETUP_SUBMIT.to_string())),
+                ),
+            ))
+            .child(view.checkbox(
+                "hub-setup-project-work",
+                "Run project threads here too",
+                hub.setup_project_work,
+                UiAction::Custom(HUB_ACTION_SETUP_TOGGLE_PROJECT_WORK.to_string()),
+            ))
+            .child(
+                row(6.0)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .gap(6.0)
+                            .align(Align::Center)
+                            .justify(Justify::End)
+                            .shrink(0.0),
+                    )
+                    .child(cancel_btn)
+                    .child(submit_btn),
+            );
+        card = card.child(divider(tokens)).child(form);
+    }
+    card
+}
+
+fn held_worker_detail(held: &HeldWorker, moving: bool) -> String {
+    let reason = held
+        .waiting_for
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if moving {
+        if held.unfinished_threads > 0 {
+            let noun = if held.unfinished_threads == 1 {
+                "thread"
+            } else {
+                "threads"
+            };
+            format!("{} {noun} to finish", held.unfinished_threads)
+        } else if let Some(reason) = reason {
+            reason.to_string()
+        } else {
+            "Waiting to move".to_string()
+        }
+    } else if let Some(reason) = reason {
+        format!("{reason} · no new threads")
+    } else if held.unfinished_threads > 0 {
+        format!("{} unfinished · no new threads", held.unfinished_threads)
+    } else {
+        "no new threads".to_string()
+    }
+}
+
+fn held_workers(view: &View<'_>, title: &str, moving: bool) -> Element {
+    let tokens = view.tokens;
+    let desc = if moving {
+        "Finishing existing threads before moving to the hub."
+    } else {
+        "No new threads start on these workers until this Mac has a hub."
+    };
+    let mut list = column(6.0).with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
+    for (idx, held) in view.state.features.settings.hub.held.iter().enumerate() {
+        if idx > 0 {
+            list = list.child(divider(tokens));
+        }
+        let detail = held_worker_detail(held, moving);
+        let mut item = split_wrapping_row(8.0)
+            .with_test_id(format!("worker-held-{}", held.id))
+            .with_label(format!("{} · {detail}", held.name))
+            .child(label(&held.name, 12.5, FontWeight::SemiBold, tokens.text_strong).ellipsis())
+            .child(view.status_badge(Tone::Neutral, detail));
+        item.style.flex_shrink = 0.0;
+        list = list.child(item);
+    }
+    view.card("workers-held")
+        .with_label(title.to_string())
+        .child(view.card_header_desc(IconKind::Clock, title, desc, Vec::new()))
+        .child(list)
+}
+
+fn member_hub_worker_row(view: &View<'_>, worker: &HubWorkerView, away: bool) -> Element {
+    let tokens = view.tokens;
+    let tone = if away {
+        Tone::Muted
+    } else {
+        match worker.status {
+            WorkerNodeStatus::Online => Tone::Success,
+            WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => Tone::Warning,
+            WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => Tone::Muted,
+        }
+    };
+    let mut badges = vec![view
+        .status_badge(tone, status_label(worker.status))
+        .with_test_id(format!("hub-worker-status-{}", worker.id))];
+    if worker.no_project_work {
+        badges.push(view.status_badge(Tone::Neutral, "Machine actions only"));
+    }
+    let slots = format!("{}/{} slots", worker.active_slots, worker.max_slots);
+    let mut meta = wrapping_row(6.0)
+        .child(label(slots, 11.5, FontWeight::Regular, tokens.text_muted));
+    for provider in &worker.providers {
+        meta = meta.child(view.status_badge(Tone::Neutral, provider));
+    }
+    let mut row_el = column(6.0)
+        .with_test_id(format!("hub-worker-{}", worker.id))
+        .with_label(worker.name.clone())
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(10.0, 8.0))
+                .gap(6.0)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_md)
+        .child(
+            split_wrapping_row(8.0)
+                .child(
+                    wrapping_row(6.0)
+                        .child(Element::icon(IconKind::Server, tokens.text_muted, 13.0))
+                        .child(
+                            label(&worker.name, 13.0, FontWeight::SemiBold, tokens.text_strong)
+                                .ellipsis(),
+                        ),
+                )
+                .child(wrapping_row(6.0).children(badges)),
+        )
+        .child(meta);
+    if away {
+        row_el = row_el.with_effects(0.55, 0.0, 0.0);
+    }
+    row_el
+}
+
+fn member_hub_workers(view: &View<'_>) -> Element {
+    let state = view.state;
+    let tokens = view.tokens;
+    let hub = &state.features.settings.hub;
+    let hub_name = state.effective_hub_name().unwrap_or("Hub");
+    let away = state.is_member_hub_away();
+    let (status_tone, status_text) = if !away {
+        (Tone::Success, "Up to date".to_string())
+    } else {
+        let seen_ms = hub
+            .workers_as_of
+            .as_deref()
+            .and_then(parse_iso_ms)
+            .or(hub.last_seen_ms);
+        let text = match seen_ms {
+            Some(ms) => format!(
+                "Hub away · Last seen {}",
+                format_last_seen((state.now_ms - ms).max(0))
+            ),
+            None => "Hub away".to_string(),
+        };
+        (Tone::Warning, text)
+    };
+    let add_label = format!("+ Add worker to {hub_name}");
+    let add_btn = if away || state.hub_transfer_locked() {
+        view.disabled_button_sized(
+            "member-add-worker",
+            &add_label,
+            ButtonVariant::Primary,
+            BtnSize::Sm,
+            false,
+        )
+    } else {
+        view.btn_sized(
+            "member-add-worker",
+            &add_label,
+            ButtonVariant::Primary,
+            BtnSize::Sm,
+            None,
+            UiAction::Custom(HUB_ACTION_MEMBER_PAIR_TOGGLE.to_string()),
+            false,
+        )
+    };
+    let header_title = format!("{hub_name} (hub)");
+    let header = view.card_header_titled(
+        IconKind::Server,
+        label(
+            header_title.clone(),
+            13.5,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        )
+        .with_test_id("workers-hub-group-header")
+        .with_label(header_title)
+        .ellipsis(),
+        vec![view
+            .status_badge(status_tone, status_text)
+            .with_test_id("workers-hub-group-status")],
+        vec![add_btn],
+    );
+    let mut card = view.card("workers-hub-group").child(header);
+    if hub.workers.is_empty() {
+        card = card.child(
+            paragraph(
+                format!("No workers paired to {hub_name} yet."),
+                12.0,
+                tokens.text_muted,
+                1.4,
+            )
+            .with_test_id("workers-hub-group-empty"),
+        );
+    } else {
+        let mut list = column(8.0)
+            .with_test_id("workers-hub-group-list")
+            .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+            .children(
+                hub.workers
+                    .iter()
+                    .map(|w| member_hub_worker_row(view, w, away)),
+            );
+        if away {
+            list = list.with_effects(0.55, 0.0, 0.0);
+        }
+        card = card.child(list);
+    }
+    card
+}
+
+fn worker_role(view: &View<'_>) -> Element {
+    view.card("workers-role-worker")
+        .with_label("This machine is a worker")
+        .child(view.card_header_desc(
+            IconKind::Server,
+            "This machine is a worker",
+            "Its hub gives it threads.",
+            Vec::new(),
+        ))
+        .child(
+            paragraph(
+                "Add workers on the hub.",
+                12.5,
+                view.tokens.text_secondary,
+                1.45,
+            )
+            .with_test_id("workers-role-worker-note")
+            .with_label("Add workers on the hub."),
+        )
+}
+
 pub(super) fn build(view: &View<'_>) -> Section {
     let state = view.state;
+    let role = state.machine_role();
     let mut actions = Vec::new();
-    if state.workers.len() > 1 {
+    if role == MachineRole::Hub && state.workers.len() > 1 {
         let command = WorkerCommand::SyncAll {
             include_mcp_secrets: true,
         };
@@ -2600,71 +2994,110 @@ pub(super) fn build(view: &View<'_>) -> Section {
             )
         });
     }
-    actions.push(busy_button(
-        view,
-        "workers-refresh",
-        "Refresh",
-        IconKind::Refresh,
-        WorkerCommand::List {},
-        false,
-    ));
+    if role != MachineRole::Worker {
+        actions.push(busy_button(
+            view,
+            "workers-refresh",
+            "Refresh",
+            IconKind::Refresh,
+            WorkerCommand::List {},
+            false,
+        ));
+    }
 
     let mut blocks = Vec::new();
-    if view.show("workers-hub") {
-        blocks.push(hub(view));
-    }
-    if view.show("workers-routing") {
-        blocks.push(routing(view));
-    }
-    if show_workers_extra(
-        view,
-        "github access for workers tokens clone push pat personal access token owner",
-    ) {
-        blocks.push(github_tokens(view));
-    }
-    if show_workers_extra(
-        view,
-        "projects folders root coding documents clone repositories this mac worker",
-    ) {
-        blocks.push(projects_folders(view));
-    }
-    if view.show("workers-pair") {
-        blocks.push(pair(view));
-    }
-    if view.show("workers-install") {
-        blocks.push(install(view));
-    }
-    if view.show("workers-list") {
-        let entry = super::search::entry("workers-list");
-        let mut block = column(10.0)
-            .with_test_id("workers-list")
-            .with_label(entry.label)
-            .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
-            .child(
-                column(2.0)
-                    .child(view.title(entry.label))
-                    .child(view.detail(entry.description)),
-            );
-        if let Some(error) = state.load_error(WorkerCommand::List {}) {
-            block = block.child(view.error(error));
+    match role {
+        MachineRole::NotSetUp | MachineRole::Unknown => {
+            blocks.push(not_set_up(view));
+            if !state.features.settings.hub.held.is_empty() {
+                blocks.push(held_workers(view, "Waiting for a hub", false));
+            }
+            if view.show("workers-hub") {
+                blocks.push(hub(view));
+            }
         }
-        if state.workers.is_empty() {
-            block = block.child(view.empty_with_icon(
-                "workers-empty",
-                Some(IconKind::Cloud),
-                "No worker nodes paired yet",
-                Some(
-                    "Install roger-backend on another Mac over Tailscale, run worker init, and pair it above to offload threads.",
-                ),
-            ));
-        } else {
-            block = block.child(
-                column(8.0)
-                    .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
-                    .children(state.workers.iter().map(|w| worker(view, w))),
-            );
+        MachineRole::Worker => {
+            blocks.push(worker_role(view));
         }
-        blocks.push(block);
+        MachineRole::Member => {
+            if view.show("workers-hub") {
+                blocks.push(hub(view));
+            }
+            blocks.push(member_hub_workers(view));
+            if state.features.settings.hub.member_pair_open && !state.is_member_hub_away() {
+                blocks.push(pair(view));
+            }
+            if !state.features.settings.hub.held.is_empty() {
+                let hub_name = state.effective_hub_name().unwrap_or("hub");
+                blocks.push(held_workers(view, &format!("Moving to {hub_name}"), true));
+            }
+        }
+        MachineRole::Hub => {
+            if view.show("workers-hub") {
+                blocks.push(hub(view));
+            }
+            if view.show("workers-routing") {
+                blocks.push(routing(view));
+            }
+            if show_workers_extra(
+                view,
+                "github access for workers tokens clone push pat personal access token owner",
+            ) {
+                blocks.push(github_tokens(view));
+            }
+            if show_workers_extra(
+                view,
+                "projects folders root coding documents clone repositories this mac worker",
+            ) {
+                blocks.push(projects_folders(view));
+            }
+            if view.show("workers-pair") {
+                blocks.push(pair(view));
+            }
+            if view.show("workers-install") {
+                blocks.push(install(view));
+            }
+            if view.show("workers-list") {
+                let entry = super::search::entry("workers-list");
+                let hub_heading = {
+                    let name = state.this_machine.name.trim();
+                    if name.is_empty() {
+                        entry.label.to_string()
+                    } else {
+                        format!("{name} (hub)")
+                    }
+                };
+                let mut block = column(10.0)
+                    .with_test_id("workers-list")
+                    .with_label(hub_heading.clone())
+                    .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
+                    .child(
+                        column(2.0)
+                            .child(view.title(&hub_heading))
+                            .child(view.detail(entry.description)),
+                    );
+                if let Some(error) = state.load_error(WorkerCommand::List {}) {
+                    block = block.child(view.error(error));
+                }
+                if state.workers.is_empty() {
+                    block = block.child(view.empty_with_icon(
+                        "workers-empty",
+                        Some(IconKind::Cloud),
+                        "No worker nodes paired yet",
+                        Some(
+                            "Install roger-backend on another Mac over Tailscale, run worker init, and pair it above to offload threads.",
+                        ),
+                    ));
+                } else {
+                    block = block.child(
+                        column(8.0)
+                            .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+                            .children(state.workers.iter().map(|w| worker(view, w))),
+                    );
+                }
+                blocks.push(block);
+            }
+        }
     }
     Section { actions, blocks }
 }
@@ -2697,6 +3130,7 @@ mod tests {
                 version: "0.1.0".into(),
                 commit: None,
                 no_project_work: false,
+                ..Default::default()
             }),
             saved_token: true,
             at_ms: state.now_ms,
@@ -2796,6 +3230,8 @@ mod tests {
     fn routing_mode_control_renders_and_updates_in_dark_and_light() {
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
         state.connection = ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.settings_open = true;
         state.settings_section = SettingsSection::Workers;
 
@@ -2861,6 +3297,8 @@ mod tests {
 
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
         state.connection = ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.settings_open = true;
         state.settings_section = SettingsSection::Workers;
         state.workers = vec![
@@ -3019,6 +3457,8 @@ mod tests {
 
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
         state.connection = ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.settings_open = true;
         state.settings_section = SettingsSection::Workers;
         state.workers = vec![
@@ -3320,6 +3760,8 @@ mod tests {
 
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
         state.connection = ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.settings_open = true;
         state.settings_section = SettingsSection::Workers;
         state.settings = Some(AppSettings {
@@ -3404,6 +3846,8 @@ mod tests {
 
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
         state.connection = ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.settings_open = true;
         state.settings_section = SettingsSection::Workers;
         state.settings = Some(AppSettings {
@@ -3553,6 +3997,8 @@ mod tests {
     fn no_project_work_badge_and_toggles_render_for_workers_and_hub() {
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
         state.connection = ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.settings_open = true;
         state.settings_section = SettingsSection::Workers;
         state.settings = Some(AppSettings {

@@ -93,7 +93,8 @@ impl AppState {
             }
             ServerEvent::DevicesUpdated(devices) => self.devices = devices,
             ServerEvent::HubTransferUpdated(status) => self.apply_transfer_status(status),
-            ServerEvent::HubWorkersUpdated(roster) => self.features.settings.hub.workers = roster.workers,
+            ServerEvent::HubInfoUpdated(info) => self.apply_hub_info(info, true),
+            ServerEvent::HubWorkersUpdated(roster) => self.apply_hub_workers(roster),
             ServerEvent::HubUpdateChanged(status) => self.features.settings.hub.update = Some(status),
             ServerEvent::RepoIndexUpdated(index) => self.receive_repo_index(index),
             ServerEvent::SlackThreadUpdated(thread) => self.receive_slack_thread(thread),

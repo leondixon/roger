@@ -383,6 +383,8 @@ fn a_signed_out_worker_offers_the_sign_in_there() {
 #[test]
 fn worker_settings_list_missing_tools_and_install_them_in_the_terminal_section() {
     let mut app = app(held(), worker());
+    app.state_mut().this_machine.hub = true;
+    app.state_mut().this_machine.role = roger_protocol::MachineRole::Hub;
     app.state_mut()
         .apply_action(UiAction::OpenSettings(SettingsSection::Workers));
     app.take_effects();

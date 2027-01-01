@@ -98,6 +98,38 @@ pub struct Outgoing {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
+pub struct PendingHubAway {
+    pub turn: PendingReplyTurn,
+    pub content: String,
+    pub draft: String,
+    pub extras: DraftExtras,
+    pub repo_id: Option<String>,
+    pub reason: Option<String>,
+}
+
+fn is_auto_placement(node_id: Option<&str>) -> bool {
+    node_id
+        .map(str::trim)
+        .is_none_or(|id| id.is_empty() || id.eq_ignore_ascii_case("auto"))
+}
+
+fn is_hub_away_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("hub")
+        && [
+            "away",
+            "unreachable",
+            "can't reach",
+            "cannot reach",
+            "offline",
+            "timed out",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ComposerState {
     /// why: draft keys are `launcher`, `decision:<id>`, a thread id or a chat's stream key.
     pub extras: HashMap<String, DraftExtras>,
@@ -110,6 +142,7 @@ pub struct ComposerState {
     pub queue: Vec<Outgoing>,
     pub(crate) sending: Option<Outgoing>,
     pub failed: Option<Outgoing>,
+    pub hub_away_prompt: Option<PendingHubAway>,
     pub(crate) turns: Vec<PendingReplyTurn>,
     pub echo: Option<String>,
     pub loop_draft: LoopDraft,
@@ -387,6 +420,7 @@ impl AppState {
     }
 
     pub(crate) fn submit_launcher(&mut self) -> Option<BackendEffect> {
+        self.features.composer.hub_away_prompt = None;
         let draft = self.composer_text.trim().to_string();
         let extras = self.features.composer.extras.get(LAUNCHER_DRAFT);
         if draft.is_empty() && extras.is_none_or(|e| *e == DraftExtras::default()) {
@@ -403,7 +437,9 @@ impl AppState {
             self.set_error_toast_no_autofix("Not sent: Roger hasn't loaded yet");
             return None;
         }
-        let card_id = self.features.composer.reply_card_id.take();
+        let repo_id = self.selected_launcher_repo_id();
+        let node_id = self.launcher_node_id().map(str::to_string);
+        let card_id = self.features.composer.reply_card_id.clone();
         let card = card_id.as_ref().and_then(|id| {
             let cards = &self.features.cards.reply_cards;
             cards.iter().find(|card| card.id == *id)
@@ -422,6 +458,32 @@ impl AppState {
             let config = serde_json::to_string(config).expect("loop settings serialize");
             content = format!("[Loop config: {config}]\n{content}");
         }
+        if self.is_member_hub_away() && is_auto_placement(node_id.as_deref()) {
+            let extras = self
+                .features
+                .composer
+                .extras
+                .get(LAUNCHER_DRAFT)
+                .cloned()
+                .unwrap_or_default();
+            let turn = PendingReplyTurn {
+                target_reply_card_id: card_id,
+                submitted_at_ms: self.now_ms,
+                prompt_text: draft.clone(),
+                attached_threads: extras.context.clone(),
+                ..Default::default()
+            };
+            self.features.composer.hub_away_prompt = Some(PendingHubAway {
+                turn,
+                content,
+                draft,
+                extras,
+                repo_id,
+                reason: None,
+            });
+            return None;
+        }
+        self.features.composer.reply_card_id = None;
         self.composer_text.clear();
         self.forget_new_thread_draft();
         self.dispatched_messages.push(draft.clone());
@@ -433,8 +495,6 @@ impl AppState {
             .remove(LAUNCHER_DRAFT)
             .unwrap_or_default();
         let checking = extras.context.iter().any(|item| item.kind == "thread");
-        let repo_id = self.selected_launcher_repo_id();
-        let node_id = self.launcher_node_id().map(str::to_string);
         let picked = self.features.composer.node_id.as_deref();
         if picked.is_some_and(|id| self.is_hub_node(id)) {
             self.features.composer.node_id = None;
@@ -452,6 +512,52 @@ impl AppState {
         self.autonomous_mode = false;
         self.turbo_mode = false;
         self.dispatch_turn_with_repo(turn, content, draft, extras, node_id, repo_id)
+    }
+
+    pub(crate) fn start_hub_away_on_local(&mut self) -> Option<BackendEffect> {
+        let pending = self.features.composer.hub_away_prompt.take()?;
+        self.features.composer.reply_card_id = None;
+        if self.composer_text.trim() == pending.draft.trim() {
+            self.composer_text.clear();
+        }
+        self.forget_new_thread_draft();
+        self.dispatched_messages.push(pending.draft.clone());
+        self.nod_roger();
+        self.features.composer.extras.remove(LAUNCHER_DRAFT);
+        let checking = pending.extras.context.iter().any(|item| item.kind == "thread");
+        self.features.composer.echo = Some(launch_echo(&pending.draft, &pending.extras, checking));
+        self.features.composer.loop_config = None;
+        self.autonomous_mode = false;
+        self.turbo_mode = false;
+        self.dispatch_turn_with_repo(
+            pending.turn,
+            pending.content,
+            pending.draft,
+            pending.extras,
+            Some("local".to_string()),
+            pending.repo_id,
+        )
+    }
+
+    pub(crate) fn dismiss_hub_away_prompt(&mut self) {
+        let Some(pending) = self.features.composer.hub_away_prompt.take() else {
+            return;
+        };
+        if self.composer_text.trim().is_empty() && !pending.draft.trim().is_empty() {
+            self.composer_text = pending.draft;
+            let launcher = self
+                .features
+                .composer
+                .extras
+                .entry(LAUNCHER_DRAFT.to_string())
+                .or_default();
+            if launcher.attachments.is_empty() {
+                launcher.attachments = pending.extras.attachments;
+            }
+            if launcher.context.is_empty() {
+                launcher.context = pending.extras.context;
+            }
+        }
     }
 
     pub(crate) fn dispatch_turn(
@@ -539,6 +645,35 @@ impl AppState {
         let accepted = message.accepted;
         match error {
             Some(error) if !accepted => {
+                if self.machine_role() == roger_protocol::MachineRole::Member
+                    && is_auto_placement(message.node_id.as_deref())
+                    && is_hub_away_error(&error)
+                {
+                    let turn = self
+                        .features
+                        .composer
+                        .turns
+                        .iter()
+                        .find(|turn| turn.id == id)
+                        .cloned()
+                        .unwrap_or_else(|| PendingReplyTurn {
+                            submitted_at_ms: self.now_ms,
+                            prompt_text: message.draft.clone(),
+                            attached_threads: message.extras.context.clone(),
+                            ..Default::default()
+                        });
+                    self.cancel_reply_turn(&id);
+                    self.features.composer.hub_away_prompt = Some(PendingHubAway {
+                        turn,
+                        content: message.content,
+                        draft: message.draft,
+                        extras: message.extras,
+                        repo_id: message.repo_id,
+                        reason: Some(error),
+                    });
+                    self.clear_launch_echo();
+                    return;
+                }
                 // why: quick entry still holds this text, so the launcher must not get a copy.
                 if !self.settle_quick_send(&id, Err(format!("Not sent: {error}"))) {
                     self.return_to_launcher(message, &error);

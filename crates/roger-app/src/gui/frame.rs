@@ -685,6 +685,8 @@ mod tests {
     fn markdown_callouts_are_not_reported_as_inline_errors() {
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.projects = vec![roger_protocol::Project {
             id: "p1".into(),
             name: "Orchard".into(),
@@ -769,6 +771,8 @@ mod tests {
     fn merge_recovery_bars_are_not_reported_as_inline_errors() {
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.projects = vec![roger_protocol::Project {
             id: "p1".into(),
             name: "Orchard".into(),
@@ -844,6 +848,8 @@ mod tests {
     fn non_danger_inspector_banners_are_not_reported_as_inline_errors() {
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.projects = vec![roger_protocol::Project {
             id: "p1".into(),
             name: "Orchard".into(),
@@ -933,6 +939,8 @@ mod tests {
 
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.apply_action(roger_core::UiAction::OpenSetup(
             roger_core::SetupStep::Engines,
         ));
@@ -1048,6 +1056,8 @@ mod tests {
         };
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
 
         for (section, action, id, message) in [
             (
@@ -1139,6 +1149,8 @@ mod tests {
 
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.dev_backend_status.enabled = true;
         state.now_ms = 1_000_000;
         state.projects = vec![roger_protocol::Project {
@@ -1245,6 +1257,8 @@ mod tests {
 
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.now_ms = 1_000_000;
         state.projects = vec![roger_protocol::Project {
             id: "p1".into(),
@@ -1346,6 +1360,8 @@ mod tests {
 
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
+        state.this_machine.hub = true;
+        state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.dev_backend_status.enabled = true;
         state.now_ms = 1_000_000;
         state.workers = vec![

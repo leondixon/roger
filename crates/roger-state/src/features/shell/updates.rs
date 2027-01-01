@@ -618,6 +618,7 @@ mod tests {
                 version: "0.2.0".into(),
                 commit: Some("abcdef1".into()),
                 no_project_work: false,
+                ..Default::default()
             }),
             saved_token: true,
             at_ms: 1000,

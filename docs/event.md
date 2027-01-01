@@ -48,7 +48,8 @@ Defined in `crates/roger-coordination/src/events.rs` and `crates/roger-protocol/
 | `slack_thread:updated` | `SlackThreadUpdated` | `orchestrator/slack_threads.rs` | `roger-state` | `SlackThread` |
 | `system:compute_updated` | `ComputeStatsUpdated` / `SystemComputeUpdated` | `server.rs::spawn_compute_monitor` (3s / notify) | `roger-state`, `plan_explainer.rs` | `ComputeSnapshot` |
 | `workers:updated` | `WorkersUpdated` | `orchestrator/nodes.rs` | `roger-state`; not sent to device sockets | `Vec<WorkerNodeView>` |
-| `hub:workers_updated` | `HubWorkersUpdated` | `orchestrator/nodes.rs::publish_views` (with every `workers:updated`) | `roger-state` (`features.settings.hub.workers`), phones | `HubWorkersResponse` (no URL, token or telemetry) |
+| `hub:info_updated` | `HubInfoUpdated` | `hub/setup.rs` | `roger-state` (`this_machine`) | `HubInfo` (includes `role`, `can_stop_hub`) |
+| `hub:workers_updated` | `HubWorkersUpdated` | `orchestrator/nodes.rs::publish_views`, `sync/workers.rs` | `roger-state` (`features.settings.hub`), phones | `HubWorkersResponse` (hub workers + local `held` workers) |
 | `hub:update_changed` | `HubUpdateChanged` | `hub/updater.rs` | `roger-state` (`features.settings.hub.update`) | `HubUpdateStatus` |
 | `devices:updated` | `DevicesUpdated` | `http/devices.rs` (pair, revoke) | desktop client; not sent to device sockets | `DevicesResponse` (`{"devices":[DeviceView…]}`) |
 | `orchestrator:event` | `OrchestratorEvent` | `orchestrator/bus.rs`, `sync/arrivals.rs` | `roger-state`, `sandbox-client` | `OrchEvent` (tagged by `kind`) |

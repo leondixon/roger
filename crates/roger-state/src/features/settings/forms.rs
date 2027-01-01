@@ -67,6 +67,7 @@ pub mod field {
     }
     pub const HUB_ADDRESS: &str = "settings-field-hub-address";
     pub const HUB_TOKEN: &str = "settings-field-hub-token";
+    pub const HUB_SETUP_NAME: &str = "settings-field-hub-setup-name";
     pub const LINEAR_KEY: &str = "settings-field-linear-key";
     pub const SLACK_TOKEN: &str = "settings-field-slack-token";
     pub const BWS_ACCESS_TOKEN: &str = "settings-field-bws-access-token";
