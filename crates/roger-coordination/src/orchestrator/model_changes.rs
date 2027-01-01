@@ -1,8 +1,8 @@
 use super::bus::SUPERSEDE_RELEASE_TIMEOUT;
 use super::store::{self, UpdateOrchTaskParams};
 use super::types::{
-    compact_single_line, ModelChange, ModelChangeCause, OrchEvent, OrchTask, OrchTaskMessage,
-    OrchTaskStatus,
+    compact_single_line, ModelChange, ModelChangeCause, ModelSource, OrchEvent, OrchTask,
+    OrchTaskMessage, OrchTaskStatus,
 };
 use crate::db::Database;
 use crate::models::{AgentConfig, Attachment, ChatMessage, ToolCallRecord};
@@ -41,6 +41,43 @@ pub fn is_pinned(db: &Database, task_id: &str) -> Result<bool, String> {
     let changes = list(db, task_id)?;
     Ok(is_model_pinned(&changes)
         || pending_model_change(&changes).is_some_and(|c| c.cause == ModelChangeCause::User))
+}
+
+fn is_user_pick_cause(cause: ModelChangeCause) -> bool {
+    matches!(
+        cause,
+        ModelChangeCause::User | ModelChangeCause::PlanApproval | ModelChangeCause::Feedback
+    )
+}
+
+pub fn has_user_pick(db: &Database, task_id: &str) -> Result<bool, String> {
+    let changes = list(db, task_id)?;
+    let latest_applied = changes
+        .iter()
+        .rev()
+        .find(|c| {
+            c.applied
+                && !matches!(
+                    c.cause,
+                    ModelChangeCause::ProviderLimit | ModelChangeCause::LimitCleared
+                )
+        })
+        .is_some_and(|c| is_user_pick_cause(c.cause));
+    let pending = pending_model_change(&changes).is_some_and(|c| is_user_pick_cause(c.cause));
+    Ok(latest_applied || pending)
+}
+
+pub fn model_source_for_cause(cause: ModelChangeCause) -> Option<Option<ModelSource>> {
+    match cause {
+        ModelChangeCause::User
+        | ModelChangeCause::PlanApproval
+        | ModelChangeCause::Feedback => Some(Some(ModelSource::Explicit)),
+        ModelChangeCause::RoutingDefault => Some(Some(ModelSource::Slot)),
+        ModelChangeCause::Escalation
+        | ModelChangeCause::ProviderLimit
+        | ModelChangeCause::LimitCleared
+        | ModelChangeCause::Unknown => None,
+    }
 }
 
 fn record(
@@ -114,12 +151,16 @@ pub async fn apply_with(
     cause: ModelChangeCause,
     patch: UpdateOrchTaskParams,
 ) -> Result<(OrchTask, ModelChange), String> {
+    let model_source = patch
+        .model_source
+        .or_else(|| model_source_for_cause(cause));
     let updated = store::update_task(
         &state.db,
         &task.id,
         UpdateOrchTaskParams {
             agent_id: Some(agent_id.to_string()),
             model: Some(model.to_string()),
+            model_source,
             preferred_agent_id: Some(None),
             preferred_model: Some(None),
             verification_failures_on_slot: Some(0),

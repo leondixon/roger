@@ -5,7 +5,9 @@ use super::super::bus::{
 use super::super::runner::continue_task_turn;
 use super::super::store::{self, CreateOrchRoutingFeedbackParams, UpdateOrchTaskParams};
 use super::super::model_changes;
-use super::super::types::{cap_text, ModelChangeCause, OrchEvent, OrchTaskStatus, RoutingSlot};
+use super::super::types::{
+    cap_text, ModelChangeCause, ModelSource, OrchEvent, OrchTaskStatus, RoutingSlot,
+};
 use super::super::work_types;
 use crate::state::AppState;
 use axum::{
@@ -63,6 +65,7 @@ pub(super) async fn api_create_task_routing_feedback(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let has_explicit_pick = explicit_model.is_some() || explicit_agent.is_some();
 
     let settings = state.db.get_settings().unwrap_or_default();
     let work_type_default_slot = if let Some(ref wt) = normalized_expected_work_type {
@@ -186,9 +189,16 @@ pub(super) async fn api_create_task_routing_feedback(
             .is_some_and(|wt| task.work_type.as_deref() != Some(wt));
         let any_changed = model_or_agent_changed || slot_changed || work_type_changed;
 
+        let next_model_source = if has_explicit_pick {
+            ModelSource::Explicit
+        } else {
+            ModelSource::Slot
+        };
+
         let build_patch = |restart_running: bool| UpdateOrchTaskParams {
             agent_id: Some(resolved_expected_agent.clone()),
             model: Some(resolved_expected_model.clone()),
+            model_source: Some(Some(next_model_source)),
             work_type: normalized_expected_work_type.clone().map(Some),
             routing_slot: Some(final_expected_slot),
             base_routing_slot: Some(final_expected_slot),

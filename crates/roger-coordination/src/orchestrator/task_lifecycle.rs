@@ -1216,6 +1216,7 @@ pub(super) async fn spawn_followup_task(
             worktree_path: None,
             agent_id: resolved.agent_id,
             model: resolved.model,
+            model_source: Some(resolved.model_source),
             work_type: Some(resolved.work_type),
             routing_slot: Some(resolved.slot),
             base_routing_slot: Some(resolved.base_slot),
