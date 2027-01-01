@@ -396,16 +396,9 @@ async fn slices_spread_over_every_machine_and_survive_one_dropping_out() {
 async fn a_worker_lost_while_being_sent_work_keeps_the_thread_waiting() {
     within_deadline(async {
         let f = fixture().await;
-        let link = Link::to(serve_worker_for(&f, "pi").await).await;
-        let node = pair_worker(&f, "pi", 2, Some(link.url.clone())).await;
         let lead = turbo_lead(&f, 1).await;
-        f.patch(
-            &lead.id,
-            UpdateOrchTaskParams {
-                requested_node_id: Some(Some(node.clone())),
-                ..Default::default()
-            },
-        );
+        let link = Link::to(serve_worker_for(&f, "pi").await).await;
+        let _node = pair_worker(&f, "pi", 2, Some(link.url.clone())).await;
         link.cut_requests();
         let releasing = keep_releasing(&f);
 
@@ -417,8 +410,8 @@ async fn a_worker_lost_while_being_sent_work_keeps_the_thread_waiting() {
         .await;
         link.restore();
 
-        f.wait_for(&slices[0].id, "the slice to be merged", |t| {
-            t.acknowledged_at.is_some()
+        wait_until("the slice to be merged", || {
+            f.get(&slices[0].id).acknowledged_at.is_some()
         })
         .await;
         assert_eq!(f.get(&slices[0].id).error, None);

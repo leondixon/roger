@@ -7,6 +7,7 @@ mod lifecycle_fixture;
 mod fallback_fixture;
 
 mod autonomy_tests;
+mod base_sync_tests;
 mod blocker_tests;
 mod card_routing_tests;
 mod clank_tests;
@@ -24,6 +25,7 @@ mod subthreads_tests;
 mod threads;
 mod turbo_tests;
 mod wakeups_tests;
+mod worker_link_tests;
 
 impl lifecycle_fixture::Fixture {
     pub(super) async fn task_complete(&self, id: &str) -> Value {

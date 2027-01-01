@@ -4,12 +4,35 @@ use roger_db::Database;
 use chrono::Utc;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+tokio::task_local! {
+    static CALLER: Caller;
+}
+
+/// why: a caller on another machine can go away while its call runs here.
+#[derive(Clone, Default)]
+pub struct Caller {
+    gone: Arc<AtomicBool>,
+}
+
+impl Caller {
+    pub async fn run<F: Future>(&self, work: F) -> F::Output {
+        CALLER.scope(self.clone(), work).await
+    }
+
+    fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.gone, &other.gone)
+    }
+}
+
 struct PendingApproval {
     record: ApprovalRequestRecord,
+    caller: Option<Caller>,
     tx: oneshot::Sender<ApprovalDecisionReq>,
 }
 
@@ -82,6 +105,22 @@ impl ApprovalGate {
         list
     }
 
+    /// why: only unanswered requests are closed; an approved action must run to its end.
+    pub fn withdraw(&self, caller: &Caller, reason: &str) {
+        let mut pending = self.lock_pending();
+        caller.gone.store(true, Ordering::SeqCst);
+        let unanswered = pending.extract_if(|_, entry| {
+            entry.caller.as_ref().is_some_and(|by| by.is(caller))
+        });
+        for (_, entry) in unanswered {
+            let _ = entry.tx.send(ApprovalDecisionReq {
+                decision: "reject".to_string(),
+                edited_payload: None,
+                reason: Some(reason.to_string()),
+            });
+        }
+    }
+
     pub async fn resolve(
         &self,
         id: &str,
@@ -138,6 +177,7 @@ impl ApprovalGate {
                 });
             }
         }
+        let caller = CALLER.try_with(Clone::clone).ok();
         let id = format!("appr-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
         let mut record = ApprovalRequestRecord {
@@ -153,16 +193,24 @@ impl ApprovalGate {
             resolved_at: None,
         };
 
-        let _ = db.upsert_approval_record(&record);
-
         let (tx, rx) = oneshot::channel::<ApprovalDecisionReq>();
-        self.lock_pending().insert(
-            id,
-            PendingApproval {
-                record: record.clone(),
-                tx,
-            },
-        );
+        {
+            let mut pending = self.lock_pending();
+            if caller.as_ref().is_some_and(|by| by.gone.load(Ordering::SeqCst)) {
+                return Ok(ApprovalOutcome::Rejected {
+                    reason: Some("The caller is gone".to_string()),
+                });
+            }
+            pending.insert(
+                id,
+                PendingApproval {
+                    record: record.clone(),
+                    caller,
+                    tx,
+                },
+            );
+        }
+        let _ = db.upsert_approval_record(&record);
         let mut cancel_guard = CancelOnDrop {
             gate: self,
             db,
@@ -354,6 +402,29 @@ mod tests {
         assert_eq!(record.status, "rejected");
         assert_eq!(record.reason.as_deref(), Some("Request cancelled"));
         assert_eq!(db.list_approval_records(10).unwrap()[0].status, "rejected");
+    }
+
+    #[tokio::test]
+    async fn a_withdrawn_caller_can_ask_for_nothing_more() {
+        let db = Database::open_in_memory().unwrap();
+        let events = CoreEventHub::new();
+        let gate = ApprovalGate::new();
+        let caller = Caller::default();
+        let ask = || {
+            gate.request_approval(&db, &events, None, "slack", "slack.post", "Post".into(), json!({}))
+        };
+        let local = spawn_slack_post(&gate, &db, &events);
+
+        let (asked, ()) = tokio::join!(caller.run(ask()), async {
+            while gate.list_pending().await.len() < 2 {
+                tokio::task::yield_now().await;
+            }
+            gate.withdraw(&caller, "lost");
+        });
+        assert!(matches!(asked, Ok(ApprovalOutcome::Rejected { .. })));
+        assert!(matches!(caller.run(ask()).await, Ok(ApprovalOutcome::Rejected { .. })));
+        assert_eq!(gate.list_pending().await.len(), 1, "the local request is untouched");
+        local.abort();
     }
 
     fn spawn_slack_post(

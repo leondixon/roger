@@ -2,7 +2,7 @@ use super::now_rfc3339;
 use super::super::types::{OrchQueuedMessage, OrchTaskMessage};
 use crate::db::Database;
 use crate::models::{Attachment, ToolCallRecord};
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Deserialize};
 use uuid::Uuid;
 
@@ -86,43 +86,80 @@ pub fn add_task_message_with_attachments(
     thoughts: Vec<String>,
     tool_calls: Vec<ToolCallRecord>,
 ) -> Result<OrchTaskMessage, String> {
+    let message = new_message(task_id, role, content, attachments, thoughts, tool_calls)?;
+    db.with_conn(|conn| insert_message(conn, &message))?;
+    Ok(message)
+}
+
+/// why: one transaction, so a result sent again always finds the reply it has to replace.
+pub fn add_remote_reply(
+    db: &Database,
+    task_id: &str,
+    run_id: &str,
+    content: &str,
+    thoughts: Vec<String>,
+    tool_calls: Vec<ToolCallRecord>,
+) -> Result<OrchTaskMessage, String> {
+    let message = new_message(task_id, "assistant", content, Vec::new(), thoughts, tool_calls)?;
+    db.with_conn(|conn| {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        insert_message(&tx, &message)?;
+        tx.execute(
+            "UPDATE orch_remote_runs
+             SET partial_message_ids_json = json_insert(partial_message_ids_json, '$[#]', ?3)
+             WHERE task_id = ?1 AND run_id = ?2",
+            params![task_id, run_id, message.id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    Ok(message)
+}
+
+fn new_message(
+    task_id: &str,
+    role: &str,
+    content: &str,
+    attachments: Vec<Attachment>,
+    thoughts: Vec<String>,
+    tool_calls: Vec<ToolCallRecord>,
+) -> Result<OrchTaskMessage, String> {
     let role = match role {
         "user" | "assistant" => role.to_string(),
         other => return Err(format!("Invalid task message role '{other}'")),
     };
-    let id = format!("omsg_{}", Uuid::new_v4());
-    let now = now_rfc3339();
-    let attachments_json = serde_json::to_string(&attachments).map_err(|e| e.to_string())?;
-    let thoughts_json = serde_json::to_string(&thoughts).map_err(|e| e.to_string())?;
-    let tool_calls_json = serde_json::to_string(&tool_calls).map_err(|e| e.to_string())?;
-    db.with_conn(|conn| {
-        conn.execute(
-            "INSERT INTO orch_task_messages (id, task_id, role, content, attachments_json, thoughts_json, tool_calls_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                id,
-                task_id,
-                role,
-                content,
-                attachments_json,
-                thoughts_json,
-                tool_calls_json,
-                now
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    })?;
     Ok(OrchTaskMessage {
-        id,
+        id: format!("omsg_{}", Uuid::new_v4()),
         task_id: task_id.to_string(),
         role,
         content: content.to_string(),
         attachments,
         thoughts,
         tool_calls,
-        created_at: now,
+        created_at: now_rfc3339(),
     })
+}
+
+fn insert_message(conn: &Connection, message: &OrchTaskMessage) -> Result<(), String> {
+    let attachments_json = serde_json::to_string(&message.attachments).map_err(|e| e.to_string())?;
+    let thoughts_json = serde_json::to_string(&message.thoughts).map_err(|e| e.to_string())?;
+    let tool_calls_json = serde_json::to_string(&message.tool_calls).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO orch_task_messages (id, task_id, role, content, attachments_json, thoughts_json, tool_calls_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            message.id,
+            message.task_id,
+            message.role,
+            message.content,
+            attachments_json,
+            thoughts_json,
+            tool_calls_json,
+            message.created_at
+        ],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 

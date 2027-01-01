@@ -174,6 +174,7 @@ pub async fn sync_project_origin_for_branch(
     .await;
 
     let hub = git_diff::sync_primary_base_with_origin(&repo_path, &base_branch).await;
+    let hub_fast_forwarded = matches!(hub, BaseSyncOutcome::FastForwarded { .. });
     let origin_url = git_diff::get_origin_url(&repo_path).await;
 
     let mut workers = Vec::new();
@@ -205,6 +206,12 @@ pub async fn sync_project_origin_for_branch(
         workers,
     };
     record_and_emit_status(state, status.clone()).await;
+    if hub_fast_forwarded {
+        let st = state.clone();
+        tokio::spawn(async move {
+            super::base_sync::on_base_advanced(st, repo_path, base_branch, None).await;
+        });
+    }
     Ok(status)
 }
 

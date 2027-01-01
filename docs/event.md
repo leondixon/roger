@@ -12,7 +12,7 @@ Agent-first reference of events, wire frames, streams, and internal buses across
 | **Client WS Inbound** | `ClientWsMessage` JSON `{ "type", "payload" }` on `/api/ws` | UI / Sandbox client -> Backend | `http/ws.rs` -> `acp_manager`, `approval_gate`, `terminals` |
 | **HTTP SSE Streams** | `POST /api/chats/{id}/messages/stream` & side/decision/standalone chat stream endpoints | Backend -> UI | `roger-state` (`SseParser` -> `StreamEvent`) |
 | **ACP JSON-RPC Stdio** | Line-delimited JSON-RPC 2.0 on child `stdin`/`stdout` | Backend / Worker <-> `claude`, `agy`, custom ACP | `AcpSessionManager`, `providers/*`, `mcp/sign_in.rs` |
-| **Hub <-> Worker WS** | `ws(s)://<worker>/worker/session` JSON `{ "type", "payload" }` (`WORKER_PROTOCOL_VERSION = 2`) | Coordinator <-> Worker daemon | `WorkerNodeManager` (`nodes.rs`) <-> `WorkerServerState` (`worker/server.rs`) |
+| **Hub <-> Worker WS** | `ws(s)://<worker>/worker/session` JSON `{ "type", "payload" }` (`WORKER_PROTOCOL_VERSION = 3`) | Coordinator <-> Worker daemon | `WorkerNodeManager` (`nodes.rs`) <-> `WorkerServerState` (`worker/server.rs`) |
 | **Hub <-> Member Sync** | `POST /api/sync/{pull,push,run,repo-updated}` + SQLite `AFTER` triggers (`sync_rows`) | Member Mac <-> Hub Mac | `SyncService` (`sync/member.rs`, `sync/hub_side.rs`, `sync/arrivals.rs`) |
 | **Desktop / Native Loop** | `EventLoopProxy<AppUserEvent>`, `UiAction` -> `BackendEffect`, `BackendEvent`, iframe `postMessage` | OS / User / Dev Supervisor <-> `roger-app` | `NativeApp`, `RogerAppHandler`, `AppState`, `WebHost` |
 

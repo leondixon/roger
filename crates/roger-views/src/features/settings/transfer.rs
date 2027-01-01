@@ -452,6 +452,12 @@ mod tests {
         state.this_machine.role = roger_protocol::MachineRole::Hub;
         state.settings_open = true;
         state.settings_section = SettingsSection::Workers;
+        state
+            .features
+            .settings
+            .draft
+            .expanded_workers
+            .insert(super::super::workers::HUB_EXPAND_ID.into());
         state.workers = ["Linux Box", "Mac mini"]
             .into_iter()
             .map(|name| WorkerNodeView {

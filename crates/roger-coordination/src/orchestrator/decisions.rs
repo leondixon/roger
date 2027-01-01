@@ -522,7 +522,20 @@ pub(super) async fn resolve_decision_locked(
                     }
                     None => prompt,
                 };
-                if let Err(e) = continue_task_turn(state.clone(), t.id, prompt, attachments).await {
+                let turn_result = match super::ticket_manager::unplaced_on_hub(state, &t.id).await {
+                    Ok(Some(unplaced)) => {
+                        super::ticket_manager::place_follow_up(
+                            state,
+                            &unplaced,
+                            &prompt,
+                            attachments,
+                        )
+                        .await
+                    }
+                    Ok(None) => continue_task_turn(state.clone(), t.id, prompt, attachments).await,
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = turn_result {
                     let lost = if agreed.is_some() {
                         "the agreed plan changes"
                     } else {

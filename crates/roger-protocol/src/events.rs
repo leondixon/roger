@@ -7,6 +7,15 @@ fn default_explainer_scope() -> String {
     "plan".to_string()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaseSyncStatus {
+    FastForwarded,
+    Merged,
+    ConflictPrompted,
+    DirtyDeferred,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OrchEvent {
@@ -232,6 +241,14 @@ pub enum OrchEvent {
         task_id: String,
         #[serde(default)]
         steps: Vec<OrchTaskStep>,
+    },
+    TaskBaseSynced {
+        task_id: String,
+        base_branch: String,
+        base_sha: String,
+        status: BaseSyncStatus,
+        #[serde(default)]
+        conflict_files: Vec<String>,
     },
     #[serde(other)]
     Unknown,

@@ -883,6 +883,7 @@ mod tests {
                 github: Some(github_repo.to_string()),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                auto_merge_base: None,
                 ..Default::default()
             })
             .unwrap();

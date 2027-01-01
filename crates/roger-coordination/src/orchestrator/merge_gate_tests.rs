@@ -52,8 +52,16 @@ fn leave_the_real_build_queue() {
     std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
 }
 
+// why: every fixture has crates of the same names, so in one shared folder they run each other's builds.
+fn leave_the_shared_target_folder() {
+    for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"] {
+        std::env::remove_var(name);
+    }
+}
+
 pub(super) async fn gated(rules: &str) -> Fixture {
     leave_the_real_build_queue();
+    leave_the_shared_target_folder();
     let f = fixture().await;
     write(
         &f.repo,

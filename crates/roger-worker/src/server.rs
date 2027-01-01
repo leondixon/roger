@@ -17,7 +17,7 @@ use crate::exec::{self, ExecStore};
 use crate::git_sync;
 use crate::github_tokens;
 use crate::mcp_proxy::{ProxiedHttpResponse, WorkerMcpProxy};
-use crate::outbox::{Outbox, TurnTranscript};
+use crate::outbox::{self, Outbox, TurnTranscript};
 use crate::protocol::{
     validate_runtime_env_name, CatchUp, CheckoutState, FinishedTurn, HubToWorkerFrame, LoadStage,
     OriginSync, RemoteTurnDispatch, ReturnReport, TurnRef, WorkerAgentCapability, WorkerCapabilities, WorkerCheckoutReq,
@@ -25,7 +25,7 @@ use crate::protocol::{
     WorkerNodeStatus, WorkerProbeResponse, WorkerPushBranchReq, WorkerRepoSyncReq,
     WorkerSeedOriginReq, WorkerSetProjectsRootReq, WorkerSetRepoPathReq, WorkerSetRuntimeEnvReq,
     WorkerSetRuntimeEnvResp, WorkerTelemetry, WorkerToHubFrame, WorkerUpdateFromGitReq,
-    WorkerUpdateFromGitResp, TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
+    WorkerUpdateFromGitResp, TURN_OUTCOME_PAUSED_FOR_LOAD, MAX_SESSION_FRAME_BYTES, WORKER_PROTOCOL_VERSION,
 };
 use crate::terminals::WorkerTerminalManager;
 use roger_workspace::git_diff::{capture_worktree_diff, empty_worktree_trash};
@@ -69,7 +69,6 @@ const HEARTBEAT_INTERVAL_SECS: u64 = 3;
 const LOAD_SAMPLE_INTERVAL_SECS: u64 = 3;
 const DELTA_FLUSH_MS: u64 = 200;
 const AGENT_CAPS_CACHE_TTL_SECS: u64 = 60;
-const MAX_PING_PAYLOAD_BYTES: usize = 125;
 const WORKER_SAFETY_CAP_TURNS: u32 = 32;
 const TURN_PAUSE_COOLDOWN: Duration = Duration::from_secs(30);
 
@@ -444,6 +443,7 @@ impl WorkerServerState {
         dispatched_on: &mpsc::UnboundedSender<WorkerToHubFrame>,
         turn: FinishedTurn,
     ) {
+        let turn = outbox::fit_in_frame(turn);
         // why: held until the turn leaves the running list, so a new session's report, built
         // under the write lock, lists every turn exactly once.
         let session = self.ws_outbound.read().unwrap_or_else(|e| e.into_inner());
@@ -501,9 +501,14 @@ impl WorkerServerState {
                 run_id: turn.run_id.clone(),
             })
             .collect();
+        // why: results go first and one by one, as an older hub reruns what the report leaves out.
+        for turn in self.outbox.load() {
+            let turn = Box::new(outbox::fit_in_frame(turn));
+            let _ = tx.send(WorkerToHubFrame::TurnRecovered(turn));
+        }
         let _ = tx.send(WorkerToHubFrame::ReturnReport(Box::new(ReturnReport {
             running,
-            finished: self.outbox.load(),
+            finished: Vec::new(),
             worktrees,
         })));
         *session = Some(tx.clone());
@@ -765,8 +770,16 @@ impl WorkerServerState {
         for run_id in &catch_up.accepted {
             self.outbox.remove(run_id);
         }
-        for task_id in &catch_up.cancel {
-            self.cancel_active_turn(task_id).await;
+        for id in &catch_up.cancel {
+            // why: older hubs send run ids here, though the field was read as task ids.
+            let task_id = self
+                .running_turns()
+                .iter()
+                .find(|(task_id, turn)| turn.run_id == *id || *task_id == id)
+                .map(|(task_id, _)| task_id.clone());
+            if let Some(task_id) = task_id {
+                self.cancel_active_turn(&task_id).await;
+            }
         }
         let state = self.clone();
         tokio::spawn(async move {
@@ -911,6 +924,17 @@ impl WorkerServerState {
             ));
         }
         Ok(())
+    }
+
+    /// why: a cancel can arrive after the thread has moved on to a newer turn.
+    async fn cancel_run(&self, task_id: &str, run_id: &str) {
+        let current = self
+            .running_turns()
+            .get(task_id)
+            .is_some_and(|turn| turn.run_id == run_id);
+        if current {
+            self.cancel_active_turn(task_id).await;
+        }
     }
 
     async fn cancel_active_turn(&self, task_id: &str) {
@@ -2205,7 +2229,9 @@ async fn task_media_handler(
         allowed_roots.push(tmp_root);
     }
 
-    if !allowed_roots.iter().any(|root| canon_path.starts_with(root)) {
+    if !allowed_roots.iter().any(|root| canon_path.starts_with(root))
+        && !state.mcp_proxy.is_staged(&task_id, &canon_path)
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "Path is outside allowed worker directories" })),
@@ -2291,7 +2317,9 @@ async fn session_ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<WorkerServerState>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_worker_session(socket, state))
+    ws.max_message_size(MAX_SESSION_FRAME_BYTES)
+        .max_frame_size(MAX_SESSION_FRAME_BYTES)
+        .on_upgrade(move |socket| handle_worker_session(socket, state))
 }
 
 async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
@@ -2300,7 +2328,7 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
     let mut shutdown_rx = state.ws_shutdown.subscribe();
 
     state.open_session(&tx).await;
-    state.mcp_proxy.set_outbound(Some(tx.clone()));
+    state.mcp_proxy.open_session(&tx);
 
     let (close_tx, mut close_rx) = oneshot::channel::<Option<CloseFrame>>();
     let writer = tokio::spawn(async move {
@@ -2313,14 +2341,6 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
                         if let Ok(text) = serde_json::to_string(&frame) {
                             if sender.send(Message::Text(text.into())).await.is_err() {
                                 return;
-                            }
-                            // why: the pong proves the hub's socket read past the result.
-                            if let WorkerToHubFrame::TaskTurnFinished { run_id, .. } = frame {
-                                if run_id.len() <= MAX_PING_PAYLOAD_BYTES
-                                    && sender.send(Message::Ping(run_id.into())).await.is_err()
-                                {
-                                    return;
-                                }
                             }
                         }
                     }
@@ -2388,13 +2408,6 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
                             handle_hub_frame(state.clone(), tx.clone(), frame).await;
                         }
                     }
-                    Some(Ok(Message::Pong(payload))) => {
-                        if let Ok(run_id) = std::str::from_utf8(&payload) {
-                            if !run_id.is_empty() {
-                                state.outbox.remove(run_id);
-                            }
-                        }
-                    }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(_)) => {}
                 }
@@ -2416,6 +2429,7 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
             writer.abort();
         }
     }
+    state.mcp_proxy.close_session(&tx);
     drop(tx);
 
     if let Ok(mut guard) = state.ws_outbound.write() {
@@ -2423,8 +2437,6 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
             *guard = None;
         }
     }
-    state.mcp_proxy.clear_outbound_if_closed();
-    state.mcp_proxy.fail_all_pending().await;
     state.ws_session_closed.notify_waiters();
 }
 
@@ -2440,8 +2452,8 @@ async fn handle_hub_frame(
         HubToWorkerFrame::TaskStartTurn { dispatch, .. } => {
             tokio::spawn(run_remote_turn(state, tx, dispatch));
         }
-        HubToWorkerFrame::TaskCancel { task_id, .. } => {
-            state.cancel_active_turn(&task_id).await;
+        HubToWorkerFrame::TaskCancel { task_id, run_id, .. } => {
+            state.cancel_run(&task_id, &run_id).await;
         }
         HubToWorkerFrame::TaskPermissionRespond {
             request_id,
@@ -2649,8 +2661,7 @@ async fn handle_hub_frame(
                         headers,
                         body,
                     },
-                )
-                .await;
+                );
         }
         HubToWorkerFrame::RepoSync {
             project_id,
@@ -2900,9 +2911,30 @@ async fn run_remote_turn(
             .await
         };
         match made {
-            Ok(wt_path) => take_merged_work(&state, &dispatch, &wt_path)
-                .await
-                .map(|()| wt_path),
+            Ok(wt_path) => match take_merged_work(&state, &dispatch, &wt_path).await {
+                Ok(()) => {
+                    if dispatch.auto_merge_base && !dispatch.base_sha.trim().is_empty() {
+                        if let Ok(source_repo_dir) =
+                            git_sync::repo_dir(&state.data_dir, &dispatch.project_id)
+                        {
+                            if let Err(err) = git_sync::merge_base_into_worktree(
+                                &wt_path,
+                                &source_repo_dir,
+                                &dispatch.base_sha,
+                            )
+                            .await
+                            {
+                                eprintln!(
+                                    "[worker] auto-merge base into {} failed: {err}",
+                                    wt_path.display()
+                                );
+                            }
+                        }
+                    }
+                    Ok(wt_path)
+                }
+                Err(err) => Err(err),
+            },
             failed => failed,
         }
     };
@@ -2966,6 +2998,7 @@ async fn run_remote_turn(
         default_branch: Some(dispatch.base_branch.clone()),
         default_use_worktree: dispatch.use_worktree,
         auto_push_on_merge: false,
+        auto_merge_base: true,
         linear_team_keys: Vec::new(),
         linear_project_ids: Vec::new(),
         run_commands: Vec::new(),
@@ -4135,6 +4168,7 @@ for raw in sys.stdin:
                     env_overrides: HashMap::new(),
                     skip_permission_prompts: true,
                     may_pause: false,
+                    auto_merge_base: false,
                     recap: Some("RECAP_MARKER_12345".to_string()),
                 };
                 run_remote_turn(state, tx, dispatch).await;

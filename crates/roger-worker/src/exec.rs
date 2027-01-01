@@ -207,20 +207,29 @@ impl Run {
                     format!("Commit {} is not on this worker", req.head_sha),
                 )
             })?;
-        let tree = self.tree().to_string_lossy().to_string();
-        run_git_with_timeout(
-            &self.checkout,
-            &["worktree", "add", "--detach", &tree, &req.head_sha],
-            GIT_TIMEOUT_SECS,
-        )
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         for (name, contents) in &req.inputs {
             tokio::fs::write(scratch.join(name), contents)
                 .await
                 .map_err(internal)?;
         }
         Ok(())
+    }
+
+    /// why: runs share a target folder and cargo trusts file times, so files checked out before
+    /// another run's build would count as already built.
+    async fn check_out(&self, state: &WorkerServerState, head_sha: &str) -> Result<(), String> {
+        let lock = state
+            .repo_write_lock(&format!("checkout:{}", self.checkout.display()))
+            .await;
+        let _writing = lock.lock().await;
+        let tree = self.tree().to_string_lossy().to_string();
+        run_git_with_timeout(
+            &self.checkout,
+            &["worktree", "add", "--detach", &tree, head_sha],
+            GIT_TIMEOUT_SECS,
+        )
+        .await
+        .map(|_| ())
     }
 }
 
@@ -337,7 +346,14 @@ async fn execute(
     let status = match one_exec {
         Some(_one_exec) => {
             let target_dir = state.execs.root.join("targets").join(&slug);
-            run_script(&target_dir, &run, &req, cancelled).await
+            match run.check_out(&state, &req.head_sha).await {
+                Ok(()) => run_script(&target_dir, &run, &req, cancelled).await,
+                Err(e) => Some(WorkerExecStatus {
+                    state: WorkerExecState::Finished,
+                    output: format!("Failed to check out {}: {e}", req.head_sha),
+                    ..Default::default()
+                }),
+            }
         }
         None => None,
     };

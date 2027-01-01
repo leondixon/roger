@@ -37,6 +37,8 @@ const MANUAL_UPDATE_COMMAND: &str =
 const CREATE_GITHUB_TOKEN_URL: &str = "https://github.com/settings/personal-access-tokens/new?name=Roger+Workers&description=Clone+and+push+repositories+from+Roger+workers&contents=write";
 const DEFAULT_LOCAL_PROJECTS_ROOT: &str = "~/Documents/coding";
 const DEFAULT_WORKER_PROJECTS_ROOT: &str = "~/coding";
+pub(crate) const HUB_EXPAND_ID: &str = "__hub__";
+pub(crate) const CLIENT_EXPAND_ID: &str = "__client__";
 
 fn short_hash(raw: &str, max_chars: usize) -> String {
     raw.trim().chars().take(max_chars).collect()
@@ -838,33 +840,7 @@ fn routing(view: &View<'_>) -> Element {
                     .rows(4),
                 )),
         );
-    let mut card = heading(view, "workers-routing", IconKind::Layers, Vec::new());
-    if !view.state.this_machine.hub {
-        let local_no_project_work = view
-            .state
-            .settings
-            .as_ref()
-            .is_some_and(|s| s.local_no_project_work);
-        let local_label = "This Mac: machine actions only (no project work)";
-        let local_action: UiAction = SettingsAction::Patch(serde_json::json!({
-            "local_no_project_work": !local_no_project_work
-        }))
-        .into();
-        let local_switch = view.switch_small(
-            "local-no-project-work",
-            local_label,
-            local_no_project_work,
-            local_action,
-        );
-        card = card
-            .child(view.setting_custom(
-                local_label,
-                "Allows terminals and machine actions on this Mac without routing project threads here.",
-                local_switch,
-                true,
-            ))
-            .child(divider(view.tokens));
-    }
+    let card = heading(view, "workers-routing", IconKind::Layers, Vec::new());
     card.child(view.setting_custom(
         "Auto routing mode",
         description,
@@ -875,13 +851,201 @@ fn routing(view: &View<'_>) -> Element {
     .child(instructions)
 }
 
+fn hub_update_badge(update: &HubUpdateStatus) -> Option<(Tone, &'static str)> {
+    match update.state {
+        HubUpdateState::Building => Some((Tone::Accent, "Building…")),
+        HubUpdateState::Rehearsing => Some((Tone::Accent, "Testing build…")),
+        HubUpdateState::Restarting => Some((Tone::Accent, "Restarting…")),
+        HubUpdateState::NeedsApproval => Some((Tone::Warning, "Update needs OK")),
+        HubUpdateState::WaitingForIdle => Some((Tone::Warning, "Waiting for idle")),
+        HubUpdateState::Failed => Some((Tone::Danger, "Update failed")),
+        HubUpdateState::RolledBack => Some((Tone::Danger, "Rolled back")),
+        HubUpdateState::Offline => Some((Tone::Warning, "Can't reach GitHub")),
+        _ => None,
+    }
+}
+
 fn hub(view: &View<'_>) -> Element {
     let state = view.state;
     let tokens = view.tokens;
     let hub = &state.features.settings.hub;
     let draft = &state.features.settings.draft;
     let demo = state.connection.is_demo();
+    let expanded = draft.expanded_workers.contains(HUB_EXPAND_ID);
 
+    let (status_tone, status_text) = if demo {
+        (HubStatusTone::Neutral, "Not connected".to_string())
+    } else {
+        hub.status_line(state.now_ms)
+    };
+    let badge_tone = match status_tone {
+        HubStatusTone::Neutral => Tone::Neutral,
+        HubStatusTone::Success => Tone::Success,
+        HubStatusTone::Warning => Tone::Warning,
+        HubStatusTone::Danger => Tone::Danger,
+    };
+
+    let is_this_hub = state.this_machine.hub;
+    let hub_no_project_work = if is_this_hub {
+        state
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.local_no_project_work)
+    } else {
+        hub.no_project_work
+    };
+    let hub_name = if is_this_hub {
+        state.this_machine.name.trim()
+    } else {
+        hub.hub_name.as_deref().map(str::trim).unwrap_or("")
+    };
+    let hub_title = if hub_name.is_empty() { "Hub" } else { hub_name };
+    let hub_display = if hub_name.is_empty() {
+        "the hub".to_string()
+    } else {
+        format!("{hub_name} (the hub)")
+    };
+    let hub_toggle_label = "Machine actions only (no project work)";
+    let hub_toggle_cmd = HubCommand::SetProjectWork {
+        no_project_work: !hub_no_project_work,
+    };
+    let hub_toggle_disabled = if is_this_hub {
+        demo || state.hub_transfer_locked() || state.is_loading(hub_toggle_cmd.clone())
+    } else {
+        demo || !hub.connected
+            || hub.is_unreachable()
+            || state.hub_transfer_locked()
+            || state.is_loading(hub_toggle_cmd.clone())
+    };
+    let hub_toggle_desc = if !is_this_hub && !hub.connected {
+        "Connect to a hub to control whether it accepts project work.".to_string()
+    } else if !is_this_hub && hub.is_unreachable() {
+        format!("{hub_display} is currently unreachable. Reconnect to change this setting.")
+    } else {
+        format!(
+            "Allows terminals, machine actions, and hub coordination on {hub_display} while keeping project threads on workers. A new hub with less than 15 GB of memory starts with this on."
+        )
+    };
+    let mut hub_no_project_work_switch = view
+        .switch_small(
+            "hub-no-project-work",
+            hub_toggle_label,
+            hub_no_project_work,
+            run(hub_toggle_cmd),
+        )
+        .with_tooltip(hub_toggle_desc.clone());
+    if hub_toggle_disabled {
+        hub_no_project_work_switch.action = None;
+        hub_no_project_work_switch = hub_no_project_work_switch
+            .with_disabled(true)
+            .with_focusable(false)
+            .with_effects(0.5, 0.0, 0.0);
+    }
+
+    let mut badges = Vec::new();
+    if !hub_name.is_empty() {
+        badges.push(view.status_badge(Tone::Accent, "Hub"));
+    }
+    if is_this_hub {
+        badges.push(view.status_badge(Tone::Neutral, "This Mac"));
+    }
+    badges.push(
+        view.status_badge(badge_tone, status_text.clone())
+            .with_role(Role::Status)
+            .with_test_id("hub-status")
+            .with_label(status_text.clone()),
+    );
+    if hub_no_project_work {
+        badges.push(
+            view.status_badge(Tone::Neutral, "Machine actions only")
+                .with_test_id("hub-no-project-work-badge"),
+        );
+    }
+    if let Some(update) = &hub.update {
+        if let Some((u_tone, u_label)) = hub_update_badge(update) {
+            badges.push(view.status_badge(u_tone, u_label));
+        }
+    }
+
+    let toggle_id = "hub-toggle";
+    let toggle_hovered = view.ctx.ui.is_hovered(toggle_id);
+    let toggle_focused = view.ctx.ui.is_focused(toggle_id);
+    let chevron = if expanded {
+        IconKind::ChevronDown
+    } else {
+        IconKind::ChevronRight
+    };
+    let toggle_btn = Element::row(Role::Button)
+        .with_test_id(toggle_id)
+        .with_label(format!(
+            "{} {hub_title}",
+            if expanded { "Collapse" } else { "Expand" }
+        ))
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_action(SettingsAction::ToggleWorkerExpanded(HUB_EXPAND_ID.to_string()).into())
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .padding(Edges::xy(4.0, 3.0))
+                .align(Align::Center),
+        )
+        .with_background(if toggle_hovered {
+            tokens.bg_surface_hover
+        } else {
+            roger_core::Color::TRANSPARENT
+        })
+        .with_border(if toggle_focused {
+            Border::new(1.0, tokens.accent_color)
+        } else {
+            Border::new(1.0, roger_core::Color::TRANSPARENT)
+        })
+        .with_radius(tokens.radius_sm)
+        .child(Element::icon(chevron, tokens.text_muted, 14.0))
+        .child(
+            wrapping_row(6.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .wrapping(),
+                )
+                .child(
+                    label(hub_title, 13.5, FontWeight::SemiBold, tokens.text_strong).ellipsis(),
+                )
+                .children(badges),
+        );
+
+    let quick_controls = row(6.0)
+        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+        .child(label(
+            "Machine actions only",
+            11.5,
+            FontWeight::Medium,
+            tokens.text_secondary,
+        ))
+        .child(hub_no_project_work_switch);
+
+    let mut header_row = split_wrapping_row(10.0)
+        .child(toggle_btn)
+        .child(quick_controls);
+    header_row.style = header_row.style.w_full().align(Align::Center).shrink(0.0);
+
+    let mut card = view
+        .card("workers-hub")
+        .with_label(hub_title.to_string())
+        .child(header_row);
+    if !expanded {
+        return card;
+    }
+
+    let entry = super::search::entry("workers-hub");
     let shown = draft
         .revealed
         .iter()
@@ -919,42 +1083,6 @@ fn hub(view: &View<'_>) -> Element {
             if shown { IconKind::EyeOff } else { IconKind::Eye },
             SettingsAction::ToggleReveal(field::HUB_TOKEN.to_string()),
         ));
-
-    let (status_tone, status_text) = if demo {
-        (HubStatusTone::Neutral, "Not connected".to_string())
-    } else {
-        hub.status_line(state.now_ms)
-    };
-    let dot_color = match status_tone {
-        HubStatusTone::Neutral => tokens.text_muted,
-        HubStatusTone::Success => tokens.success,
-        HubStatusTone::Warning => tokens.warning,
-        HubStatusTone::Danger => tokens.danger,
-    };
-    let text_color = match status_tone {
-        HubStatusTone::Neutral => tokens.text_secondary,
-        HubStatusTone::Success => tokens.text_primary,
-        HubStatusTone::Warning => tokens.warning,
-        HubStatusTone::Danger => tokens.danger,
-    };
-    let status_row = row(8.0)
-        .with_role(Role::Status)
-        .with_test_id("hub-status")
-        .with_label(status_text.clone())
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .gap(8.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .child(
-            Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
-                .with_background(dot_color)
-                .with_radius(3.5),
-        )
-        .child(fill(0.0).child(paragraph(&status_text, 12.0, text_color, 1.4)));
 
     let busy = hub.busy.is_some();
     let test_btn = if demo || busy || state.hub_transfer_locked() {
@@ -1068,7 +1196,19 @@ fn hub(view: &View<'_>) -> Element {
         )
     };
 
-    let mut card = heading(view, "workers-hub", IconKind::Server, vec![open_terminal_btn])
+    let mut desc_bar = split_wrapping_row(8.0)
+        .child(fill(0.0).child(paragraph(
+            entry.description,
+            12.0,
+            tokens.text_secondary,
+            1.45,
+        )))
+        .child(open_terminal_btn);
+    desc_bar.style = desc_bar.style.w_full().align(Align::Center).shrink(0.0);
+
+    card = card
+        .child(divider(tokens))
+        .child(desc_bar)
         .child(
             column(8.0)
                 .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
@@ -1080,8 +1220,7 @@ fn hub(view: &View<'_>) -> Element {
                     ),
                 ))
                 .child(view.form_row("Token", token_control)),
-        )
-        .child(status_row);
+        );
     if !demo && hub.connected {
         if let Some(ver) = hub.version.as_deref().and_then(format_version) {
             let text = match hub
@@ -1101,69 +1240,18 @@ fn hub(view: &View<'_>) -> Element {
             );
         }
     }
-    let is_this_hub = state.this_machine.hub;
-    let hub_no_project_work = if is_this_hub {
-        state
-            .settings
-            .as_ref()
-            .is_some_and(|s| s.local_no_project_work)
-    } else {
-        hub.no_project_work
-    };
-    let hub_name = if is_this_hub {
-        state.this_machine.name.trim()
-    } else {
-        hub.hub_name.as_deref().map(str::trim).unwrap_or("")
-    };
-    let hub_display = if hub_name.is_empty() {
-        "the hub".to_string()
-    } else {
-        format!("{hub_name} (the hub)")
-    };
-    let hub_toggle_label = "Machine actions only (no project work)";
-    let hub_toggle_cmd = HubCommand::SetProjectWork {
-        no_project_work: !hub_no_project_work,
-    };
-    let hub_toggle_disabled = if is_this_hub {
-        demo || state.hub_transfer_locked() || state.is_loading(hub_toggle_cmd.clone())
-    } else {
-        demo || !hub.connected
-            || hub.is_unreachable()
-            || state.hub_transfer_locked()
-            || state.is_loading(hub_toggle_cmd.clone())
-    };
-    let hub_toggle_desc = if !is_this_hub && !hub.connected {
-        "Connect to a hub to control whether it accepts project work.".to_string()
-    } else if !is_this_hub && hub.is_unreachable() {
-        format!("{hub_display} is currently unreachable. Reconnect to change this setting.")
-    } else {
-        format!(
-            "Allows terminals, machine actions, and hub coordination on {hub_display} while keeping project threads on workers. A new hub with less than 15 GB of memory starts with this on."
-        )
-    };
-    let mut hub_no_project_work_switch = view.switch_small(
-        "hub-no-project-work",
-        hub_toggle_label,
-        hub_no_project_work,
-        run(hub_toggle_cmd),
-    );
-    if hub_toggle_disabled {
-        hub_no_project_work_switch.action = None;
-        hub_no_project_work_switch = hub_no_project_work_switch
-            .with_disabled(true)
-            .with_focusable(false)
-            .with_effects(0.5, 0.0, 0.0);
-    }
-    let mut card = card.child(actions).child(divider(tokens));
+    card = card.child(actions);
     if let Some(update) = &state.features.settings.hub.update {
-        card = card.children(hub_update(view, update)).child(divider(tokens));
+        card = card.child(divider(tokens)).children(hub_update(view, update));
     }
-    card = card.child(view.setting_custom(
-        hub_toggle_label,
-        &hub_toggle_desc,
-        hub_no_project_work_switch,
-        true,
-    ));
+    card = card
+        .child(divider(tokens))
+        .child(paragraph(
+            &hub_toggle_desc,
+            11.5,
+            tokens.text_secondary,
+            1.4,
+        ));
     if state.machine_role() == MachineRole::Hub && state.this_machine.can_stop_hub {
         let stopping = state.is_loading(HubCommand::StopSetup {});
         let stop_btn = if stopping || state.hub_transfer_locked() {
@@ -1203,6 +1291,192 @@ fn hub(view: &View<'_>) -> Element {
     card.children(super::phone::section(view))
         .children(super::devices::section(view))
         .children(super::transfer::section(view))
+}
+
+fn client_machine(view: &View<'_>) -> Element {
+    let state = view.state;
+    let tokens = view.tokens;
+    let demo = state.connection.is_demo();
+    let expanded = state
+        .features
+        .settings
+        .draft
+        .expanded_workers
+        .contains(CLIENT_EXPAND_ID);
+    let raw_name = state.this_machine.name.trim();
+    let title = if raw_name.is_empty() {
+        "This Mac"
+    } else {
+        raw_name
+    };
+    let local_no_project_work = state
+        .settings
+        .as_ref()
+        .is_some_and(|s| s.local_no_project_work);
+    let local_label = "This Mac: machine actions only (no project work)";
+    let local_action: UiAction = SettingsAction::Patch(serde_json::json!({
+        "local_no_project_work": !local_no_project_work
+    }))
+    .into();
+    let local_switch = view
+        .switch_small(
+            "local-no-project-work",
+            local_label,
+            local_no_project_work,
+            local_action,
+        )
+        .with_tooltip(
+            "Allows terminals and machine actions on this Mac without routing project threads here.",
+        );
+
+    let mut badges = Vec::new();
+    badges.push(view.status_badge(
+        Tone::Neutral,
+        if raw_name.is_empty() {
+            "Client"
+        } else {
+            "This Mac"
+        },
+    ));
+    badges.push(
+        view.status_badge(
+            if demo { Tone::Neutral } else { Tone::Success },
+            if demo { "Demo" } else { "Online" },
+        )
+        .with_test_id("client-machine-status"),
+    );
+    if local_no_project_work {
+        badges.push(
+            view.status_badge(Tone::Neutral, "Machine actions only")
+                .with_test_id("client-no-project-work-badge"),
+        );
+    }
+
+    let toggle_id = "client-machine-toggle";
+    let toggle_hovered = view.ctx.ui.is_hovered(toggle_id);
+    let toggle_focused = view.ctx.ui.is_focused(toggle_id);
+    let chevron = if expanded {
+        IconKind::ChevronDown
+    } else {
+        IconKind::ChevronRight
+    };
+    let toggle_btn = Element::row(Role::Button)
+        .with_test_id(toggle_id)
+        .with_label(format!(
+            "{} {title}",
+            if expanded { "Collapse" } else { "Expand" }
+        ))
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_action(SettingsAction::ToggleWorkerExpanded(CLIENT_EXPAND_ID.to_string()).into())
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .padding(Edges::xy(4.0, 3.0))
+                .align(Align::Center),
+        )
+        .with_background(if toggle_hovered {
+            tokens.bg_surface_hover
+        } else {
+            roger_core::Color::TRANSPARENT
+        })
+        .with_border(if toggle_focused {
+            Border::new(1.0, tokens.accent_color)
+        } else {
+            Border::new(1.0, roger_core::Color::TRANSPARENT)
+        })
+        .with_radius(tokens.radius_sm)
+        .child(Element::icon(chevron, tokens.text_muted, 14.0))
+        .child(
+            wrapping_row(6.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .wrapping(),
+                )
+                .child(label(title, 13.5, FontWeight::SemiBold, tokens.text_strong).ellipsis())
+                .children(badges),
+        );
+
+    let quick_controls = row(6.0)
+        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+        .child(label(
+            "Machine actions only",
+            11.5,
+            FontWeight::Medium,
+            tokens.text_secondary,
+        ))
+        .child(local_switch);
+
+    let mut header_row = split_wrapping_row(10.0)
+        .child(toggle_btn)
+        .child(quick_controls);
+    header_row.style = header_row.style.w_full().align(Align::Center).shrink(0.0);
+
+    let mut card = view
+        .card("machine-client")
+        .with_label(title.to_string())
+        .child(header_row);
+    if !expanded {
+        return card;
+    }
+
+    let open_terminal_btn = if demo {
+        view.disabled_button_sized(
+            "client-open-terminal",
+            "Open terminal",
+            ButtonVariant::Secondary,
+            BtnSize::Sm,
+            true,
+        )
+    } else {
+        view.card_button(
+            "client-open-terminal",
+            "Open terminal",
+            ButtonVariant::Secondary,
+            Some(IconKind::Terminal),
+            CardsAction::OpenTerminalForTarget(TerminalTarget::Local),
+        )
+    };
+    let mut actions_bar = split_wrapping_row(8.0)
+        .child(fill(0.0).child(paragraph(
+            "This desktop client. Toggle “Machine actions only” to allow terminals and machine actions on this Mac without routing project threads here.",
+            12.0,
+            tokens.text_secondary,
+            1.45,
+        )))
+        .child(open_terminal_btn);
+    actions_bar.style = actions_bar.style.w_full().align(Align::Center).shrink(0.0);
+
+    card = card.child(divider(tokens)).child(actions_bar);
+    if !demo {
+        if let Some(ver) = format_version(&state.this_machine.version) {
+            let text = match state
+                .this_machine
+                .commit
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(commit) => format!("Roger {ver} · {}", short_hash(commit, 7)),
+                None => format!("Roger {ver}"),
+            };
+            card = card.child(
+                row(6.0)
+                    .with_test_id("client-build-info")
+                    .with_label(text.clone())
+                    .child(view.mono(&text)),
+            );
+        }
+    }
+    card
 }
 
 fn hub_update(view: &View<'_>, update: &HubUpdateStatus) -> [Element; 2] {
@@ -3189,6 +3463,12 @@ pub(super) fn build(view: &View<'_>) -> Section {
             if view.show("workers-hub") {
                 blocks.push(hub(view));
             }
+            if !state.this_machine.hub
+                && !view.ctx.is_compact()
+                && !view.state.is_paired_device()
+            {
+                blocks.push(client_machine(view));
+            }
         }
         MachineRole::Worker => {
             blocks.push(worker_role(view));
@@ -3197,10 +3477,16 @@ pub(super) fn build(view: &View<'_>) -> Section {
             if view.show("workers-hub") {
                 blocks.push(hub(view));
             }
+            blocks.push(member_hub_workers(view));
+            if !state.this_machine.hub
+                && !view.ctx.is_compact()
+                && !view.state.is_paired_device()
+            {
+                blocks.push(client_machine(view));
+            }
             if view.show("workers-routing") {
                 blocks.push(routing(view));
             }
-            blocks.push(member_hub_workers(view));
             if state.features.settings.hub.member_pair_open && !state.is_member_hub_away() {
                 blocks.push(pair(view));
             }
@@ -3326,6 +3612,35 @@ mod tests {
         let bundle = TokenBundle::embedded();
         let engine = FontEngine::new();
         let viewport = Size::new(1280.0, 820.0);
+
+        let collapsed_tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let collapsed_frame = render_view(
+            &state,
+            &collapsed_tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+        let collapsed_status = collapsed_frame
+            .ui_tree
+            .find_by_test_id("hub-status")
+            .expect("hub-status node when collapsed");
+        assert_eq!(collapsed_status.label, "In step with mini");
+        assert!(collapsed_frame
+            .ui_tree
+            .find_by_test_id("hub-pair-phone")
+            .is_none());
+
+        state
+            .features
+            .settings
+            .draft
+            .expanded_workers
+            .insert(super::HUB_EXPAND_ID.into());
 
         for theme in [ThemeMode::Dark, ThemeMode::Light] {
             let tokens = bundle.resolve(theme, AccentName::Indigo, 3);

@@ -427,9 +427,11 @@ pub(super) async fn place_follow_up(
     let held = store::held_prompt(&state.db, &task.id)?.filter(|p| !p.trim().is_empty());
     let content = content.trim();
     let resumes = content == super::routes::DEFAULT_RESUME_PROMPT;
+    let has_messages = resumes && !store::list_task_messages(&state.db, &task.id)?.is_empty();
     let prompt = match held {
         Some(held) if content.is_empty() || resumes => held,
         Some(held) => format!("{held}\n\n{content}"),
+        None if resumes && has_messages => content.to_string(),
         None if resumes => task.goal.clone(),
         None if content.is_empty() && !attachments.is_empty() => "See attached files.".to_string(),
         None => content.to_string(),
@@ -445,6 +447,16 @@ pub(super) async fn place_follow_up(
     start.attachments.extend(attachments);
     store::hold_prompt(&state.db, &task.id, &prompt)?;
     store::set_queued_start(&state.db, &task.id, &start)?;
+    if task.error.is_some() {
+        let _ = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                error: Some(None),
+                ..Default::default()
+            },
+        );
+    }
     start_held_or_wait(state, task, &start).await?;
     store::get_task(&state.db, &task.id)?.ok_or_else(|| format!("Task '{}' not found", task.id))
 }
@@ -2138,6 +2150,7 @@ mod tests {
                 color: "#1884fc".into(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                auto_merge_base: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
