@@ -10,10 +10,6 @@ use tokio::sync::broadcast;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "payload")]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "AppSettings is carried inline on SettingsUpdated"
-)]
 pub enum ServerEvent {
     #[serde(rename = "chat:user_message")]
     ChatUserMessage(ChatMessage),

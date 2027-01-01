@@ -607,3 +607,48 @@ async fn when_hub_is_away_mutations_return_503_and_auto_or_named_spawns_do_not_s
     assert_eq!(local_ok.task.requested_node_id.as_deref(), Some("local"));
     assert_eq!(laptop.count("SELECT count(*) FROM orch_tasks"), 1);
 }
+
+#[tokio::test]
+async fn connect_and_disconnect_publish_hub_info_updated_and_decode_minimal_hub_worker() {
+    let hub = Mac::start("Raspberry Pi 5", true).await;
+    let laptop = Mac::start("MacBook", false).await;
+    let mut events = laptop.state.events.subscribe();
+
+    laptop.connect(&hub).await;
+    let mut saw_member = false;
+    while let Ok(ev) = events.try_recv() {
+        if let crate::events::ServerEvent::HubInfoUpdated(info) = ev {
+            if info.role == roger_protocol::MachineRole::Member {
+                saw_member = true;
+            }
+        }
+    }
+    assert!(saw_member, "connecting to a hub should publish HubInfoUpdated with Member role");
+
+    let (status, _) = laptop.call(Method::DELETE, "/api/sync/hub", Value::Null).await;
+    assert_eq!(status, 200);
+    let mut saw_not_set_up = false;
+    while let Ok(ev) = events.try_recv() {
+        if let crate::events::ServerEvent::HubInfoUpdated(info) = ev {
+            if info.role == roger_protocol::MachineRole::NotSetUp {
+                saw_not_set_up = true;
+            }
+        }
+    }
+    assert!(
+        saw_not_set_up,
+        "disconnecting from a hub should publish HubInfoUpdated with NotSetUp role"
+    );
+
+    let minimal = json!({
+        "id": "node_legacy",
+        "name": "Legacy Worker",
+        "tailscale_url": "http://100.64.0.9:47822",
+        "enabled": true,
+        "status": "online"
+    });
+    let parsed: crate::worker::protocol::WorkerNodeView =
+        serde_json::from_value(minimal).expect("minimal worker payload from older hub should decode");
+    assert_eq!(parsed.id, "node_legacy");
+    assert_eq!(parsed.name, "Legacy Worker");
+}

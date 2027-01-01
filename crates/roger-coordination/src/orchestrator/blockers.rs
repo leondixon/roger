@@ -418,7 +418,16 @@ pub async fn sweep(state: &AppState, after_restart: bool) {
                 Vec::new()
             })
             .into_iter()
-            .filter(|t| !t.blocked_by.is_empty() && !t.is_blocked() && starts_by_itself(t))
+            .filter(|t| {
+                !t.blocked_by.is_empty()
+                    && !t.is_blocked()
+                    && (starts_by_itself(t)
+                        || (matches!(
+                            t.status,
+                            OrchTaskStatus::ReadyToShip | OrchTaskStatus::Completed
+                        ) && store::list_queued_messages(&state.db, &t.id)
+                            .is_ok_and(|q| !q.is_empty())))
+            })
             .map(|t| t.id)
             .collect()
     } else {
@@ -512,10 +521,29 @@ fn run_release<'a>(
                 return Ok(());
             }
         }
-        if !starts_by_itself(&task)
-            || store::count_pending_decisions_for_task(&state.db, task_id)? > 0
+        if store::count_pending_decisions_for_task(&state.db, task_id)? > 0
             || has_remaining_pending_gates(state, task_id).await
         {
+            return Ok(());
+        }
+        if matches!(
+            task.status,
+            OrchTaskStatus::ReadyToShip | OrchTaskStatus::Completed
+        ) {
+            if !store::list_queued_messages(&state.db, task_id)?.is_empty() {
+                return match super::runner::drain_queued_messages(
+                    state.clone(),
+                    task_id.to_string(),
+                )
+                .await
+                {
+                    Err(e) if !e.contains("already running") => Err(e),
+                    _ => Ok(()),
+                };
+            }
+            return Ok(());
+        }
+        if !starts_by_itself(&task) {
             return Ok(());
         }
         let _starts = state.orchestrator.lock_starts().await;

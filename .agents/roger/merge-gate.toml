@@ -1,5 +1,6 @@
 selector = "cargo"
 timeout_minutes = 45
+dependents = "direct"
 
 [[prepare]]
 run = "cargo build -p roger-backend --bins"

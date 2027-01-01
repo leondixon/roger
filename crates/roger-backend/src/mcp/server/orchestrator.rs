@@ -2537,6 +2537,32 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
     }))
 }
 
+fn artifact_ref_str(metadata: Option<&Value>) -> Option<&str> {
+    metadata
+        .and_then(|m| m.get("ref"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn matching_inline_artifact<'a>(
+    existing: &'a [OrchArtifact],
+    inp: &ArtifactInput,
+) -> Option<&'a OrchArtifact> {
+    let inp_ref = artifact_ref_str(inp.metadata.as_ref());
+    existing.iter().find(|art| {
+        if art.kind != inp.kind || art.title != inp.title {
+            return false;
+        }
+        if let Some(r) = inp_ref {
+            if artifact_ref_str(Some(&art.metadata)) == Some(r) {
+                return true;
+            }
+        }
+        art.content == inp.content && art.path == inp.path
+    })
+}
+
 fn persist_inline_artifacts(
     state: &AppState,
     task_id: &str,
@@ -2544,8 +2570,16 @@ fn persist_inline_artifacts(
     decision_id: Option<&str>,
     inputs: Vec<ArtifactInput>,
 ) -> Result<Vec<OrchArtifact>, String> {
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut existing = store::list_artifacts(&state.db, Some(task_id))?;
     let mut out = Vec::with_capacity(inputs.len());
     for inp in inputs {
+        if let Some(found) = matching_inline_artifact(&existing, &inp) {
+            out.push(found.clone());
+            continue;
+        }
         let art = store::create_artifact(
             &state.db,
             CreateOrchArtifactParams {
@@ -2566,6 +2600,7 @@ fn persist_inline_artifacts(
                 by_roger: false,
             },
         );
+        existing.push(art.clone());
         out.push(art);
     }
     Ok(out)
@@ -2656,6 +2691,37 @@ async fn execute_decision_request_inner(state: &AppState, task_id: &str, args: &
         Ok(w) => w,
         Err(e) => return ToolOutput::err(e),
     };
+    if replaces.is_none() {
+        if let Ok(decisions) = store::list_decisions(&state.db, Some(&task.id)) {
+            if let Some(existing) = decisions.into_iter().find(|d| {
+                d.status == "pending"
+                    && d.kind == kind
+                    && d.title == title
+                    && d.summary == summary
+                    && d.question == question
+            }) {
+                let existing_artifacts: Vec<OrchArtifact> =
+                    store::list_artifacts(&state.db, Some(&task.id))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|a| a.decision_id.as_deref() == Some(existing.id.as_str()))
+                        .collect();
+                let mut result = json!({
+                    "decision": existing,
+                    "artifacts": existing_artifacts,
+                });
+                if !routing_warnings.is_empty() {
+                    routing_warnings.push(format!(
+                        "If you meant a switch, call again with `routing` on that option, e.g. {{ \"preset\": \"Gemini\" }}, and `replaces_decision_id` set to '{}', so this card is replaced rather than shown twice.",
+                        existing.id
+                    ));
+                    result["routing_warnings"] = json!(routing_warnings);
+                }
+                let output = ToolOutput::ok_json(&result);
+                return with_status_warnings(state, output, &card_texts(args, &existing_artifacts));
+            }
+        }
+    }
     match parse_work_key_input(args) {
         Ok(Some(_)) if task.parent_task_id.is_some() => {
             return ToolOutput::err("A sub-thread can't take an issue. Its parent thread can.");
@@ -3618,11 +3684,6 @@ async fn execute_tool(
             ) {
                 return ToolOutput::err(e);
             }
-            let artifacts =
-                match persist_inline_artifacts(state, &task.id, &task.title, None, art_inputs) {
-                    Ok(a) => a,
-                    Err(e) => return ToolOutput::err(e),
-                };
             if task.is_turbo_lead() {
                 match crate::coordination::orchestrator::turbo::missing_slices_note(state, &task)
                     .await
@@ -3633,6 +3694,25 @@ async fn execute_tool(
                 }
             }
             let turn_open = state.orchestrator.is_task_active(&task.id).await;
+            let already_completed = matches!(
+                task.status,
+                OrchTaskStatus::Testing | OrchTaskStatus::Completed
+            ) && (!turn_open || state.orchestrator.has_turn_handed_back(&task.id).await)
+                && task.latest_summary.trim() == summary.trim();
+            if already_completed {
+                let existing_artifacts =
+                    store::list_artifacts(&state.db, Some(&task.id)).unwrap_or_default();
+                let output = ToolOutput::ok_json(&json!({
+                    "task": task,
+                    "artifacts": existing_artifacts,
+                }));
+                return with_status_warnings(state, output, &card_texts(&args, &existing_artifacts));
+            }
+            let artifacts =
+                match persist_inline_artifacts(state, &task.id, &task.title, None, art_inputs) {
+                    Ok(a) => a,
+                    Err(e) => return ToolOutput::err(e),
+                };
             let shell_loop_active =
                 task.has_active_loop() && task.loop_mode() == LoopMode::ShellCheck;
             let nothing_to_test = turn_open

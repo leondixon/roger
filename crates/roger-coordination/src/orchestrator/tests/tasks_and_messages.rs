@@ -975,6 +975,7 @@ async fn a_merge_does_not_start_for_a_thread_ended_since_it_was_read() {
             branch,
             MergeStrategy::Default,
             None,
+            None,
         )
     };
     let read_before_cancel = f.get(&thread.id);
