@@ -4,6 +4,7 @@ use crate::workspace::attachments::{sanitize_attachment_filename, write_attachme
 use crate::workspace::locate::resolve_chat_workspace;
 use super::{err_resp, MAX_ATTACHMENT_BYTES};
 use crate::coordination::orchestrator::bus::resolve_orchestrator_dispatcher_agent_and_model;
+use crate::coordination::orchestrator::{cut_off, CUT_OFF_NOTE};
 use crate::coordination::orchestrator::fallback::{self, Retarget, TurnOutcome};
 use crate::runtime::provider_limits::{self, LimitProvider};
 use crate::events::ServerEvent;
@@ -163,6 +164,62 @@ async fn stop_chat_stream(
         false
     };
     Json(json!({ "stopped": stopped })).into_response()
+}
+
+/// why: the app kills the backend soon after asking it to quit, so this never waits for an agent.
+pub(crate) async fn save_replies_before_quitting(state: &AppState) {
+    let mut map = state.active_streams.lock().await;
+    for (chat_id, entry) in map.iter_mut() {
+        let reply = entry.snapshot.clone();
+        let content = match cut_off(&reply.content) {
+            note if note.is_empty() => CUT_OFF_NOTE.to_string(),
+            partial => partial,
+        };
+        let saved = state.db.get_chat(chat_id).and_then(|chat| {
+            let model = chat.map(|chat| chat.model);
+            state.db.create_message_full(
+                chat_id,
+                "assistant",
+                &content,
+                model.as_deref(),
+                vec![],
+                reply.thoughts,
+                reply.tool_calls,
+                reply.plan,
+                vec![],
+            )
+        });
+        match saved {
+            Ok(_) => entry.saved_by_quit = true,
+            Err(error) => eprintln!("[shutdown] could not save the reply in {chat_id}: {error}"),
+        }
+        if let Some(cancel) = entry.cancel_tx.take() {
+            let _ = cancel.send(());
+        }
+    }
+}
+
+/// why: saving and ending the stream happen under one lock, so a quit cannot save the same reply
+/// twice. `None` means it already did.
+async fn finish_stream<T>(
+    state: &AppState,
+    chat_id: &str,
+    stream_id: &str,
+    save: impl FnOnce() -> T,
+    event: impl FnOnce(&T) -> ServerEvent,
+) -> Option<T> {
+    let mut map = state.active_streams.lock().await;
+    let entry = map.get(chat_id);
+    let superseded = entry.is_some_and(|entry| entry.stream_id != stream_id);
+    if !superseded && entry.is_some_and(|entry| entry.saved_by_quit) {
+        return None;
+    }
+    let saved = save();
+    if !superseded {
+        map.remove(chat_id);
+        state.events.publish(event(&saved));
+    }
+    Some(saved)
 }
 
 const DEV_RELOAD_HANDOFF_FILE: &str = "dev-reload-resume.json";
@@ -583,6 +640,7 @@ fn build_active_stream_entry(
         stream_id: stream_id.clone(),
         cancel_tx: Some(cancel_tx),
         snapshot,
+        saved_by_quit: false,
     };
     (stream_id, cancel_rx, entry)
 }
@@ -958,16 +1016,27 @@ fn spawn_chat_stream_task(
             }
         }
 
-        if let Some(err) = stream_err {
-            if !accumulated.trim().is_empty()
-                || !thoughts.is_empty()
-                || !tool_calls.is_empty()
-                || !plan.is_empty()
-            {
-                let _ = state.db.create_message_full(
+        let chat_id = chat.id.clone();
+        let wrote_something = !accumulated.trim().is_empty()
+            || !thoughts.is_empty()
+            || !tool_calls.is_empty()
+            || !plan.is_empty();
+        let content = match &stream_err {
+            Some(_) => cut_off(&accumulated),
+            None => accumulated.trim_end().to_string(),
+        };
+        let finished = finish_stream(
+            &state,
+            &chat.id,
+            &stream_id,
+            || {
+                if !wrote_something {
+                    return Ok(None);
+                }
+                let saved = state.db.create_message_full(
                     &chat.id,
                     "assistant",
-                    &accumulated,
+                    &content,
                     Some(&effective_model),
                     vec![],
                     thoughts,
@@ -975,107 +1044,35 @@ fn spawn_chat_stream_task(
                     plan,
                     vec![],
                 );
-            }
-            let superseded = {
-                let mut map = state.active_streams.lock().await;
-                match map.get(&chat.id) {
-                    Some(entry) if entry.stream_id == stream_id => {
-                        map.remove(&chat.id);
-                        false
-                    }
-                    Some(_) => true,
-                    None => false,
-                }
-            };
-            if !superseded {
-                state.events.publish(ServerEvent::ChatError {
-                    chat_id: chat.id.clone(),
-                    error: err.clone(),
-                });
-            }
-            emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
+                saved.map(Some)
+            },
+            |saved| match (&stream_err, saved) {
+                (Some(error), _) | (None, Err(error)) => ServerEvent::ChatError {
+                    chat_id,
+                    error: error.clone(),
+                },
+                (None, Ok(message)) => ServerEvent::ChatDone {
+                    chat_id,
+                    message: message.clone(),
+                },
+            },
+        )
+        .await;
+        let Some(saved) = finished else {
             return;
+        };
+        if let (Some(_), Err(error)) = (&stream_err, &saved) {
+            eprintln!("[chat] could not save the partial reply in {}: {error}", chat.id);
         }
-
-        let final_content = accumulated.trim_end().to_string();
-        if !final_content.is_empty()
-            || !thoughts.is_empty()
-            || !tool_calls.is_empty()
-            || !plan.is_empty()
-        {
-            match state.db.create_message_full(
-                &chat.id,
-                "assistant",
-                &final_content,
-                Some(&effective_model),
-                vec![],
-                thoughts,
-                tool_calls,
-                plan,
-                vec![],
-            ) {
-                Ok(saved) => {
-                    {
-                        let mut map = state.active_streams.lock().await;
-                        let superseded = match map.get(&chat.id) {
-                            Some(entry) if entry.stream_id == stream_id => {
-                                map.remove(&chat.id);
-                                false
-                            }
-                            Some(_) => true,
-                            None => false,
-                        };
-                        if !superseded {
-                            state.events.publish(ServerEvent::ChatDone {
-                                chat_id: chat.id.clone(),
-                                message: Some(saved.clone()),
-                            });
-                        }
-                    }
-                    if let Ok(data) = serde_json::to_string(&saved) {
-                        emit_sse(&sse_tx, "done", data).await;
-                    }
-                }
-                Err(e) => {
-                    {
-                        let mut map = state.active_streams.lock().await;
-                        let superseded = match map.get(&chat.id) {
-                            Some(entry) if entry.stream_id == stream_id => {
-                                map.remove(&chat.id);
-                                false
-                            }
-                            Some(_) => true,
-                            None => false,
-                        };
-                        if !superseded {
-                            state.events.publish(ServerEvent::ChatError {
-                                chat_id: chat.id.clone(),
-                                error: e.clone(),
-                            });
-                        }
-                    }
-                    emit_sse(&sse_tx, "error", json!({ "error": e }).to_string()).await;
+        match stream_err.map_or(saved, Err) {
+            Ok(message) => {
+                if let Ok(data) = serde_json::to_string(&message) {
+                    emit_sse(&sse_tx, "done", data).await;
                 }
             }
-        } else {
-            {
-                let mut map = state.active_streams.lock().await;
-                let superseded = match map.get(&chat.id) {
-                    Some(entry) if entry.stream_id == stream_id => {
-                        map.remove(&chat.id);
-                        false
-                    }
-                    Some(_) => true,
-                    None => false,
-                };
-                if !superseded {
-                    state.events.publish(ServerEvent::ChatDone {
-                        chat_id: chat.id.clone(),
-                        message: None,
-                    });
-                }
+            Err(error) => {
+                emit_sse(&sse_tx, "error", json!({ "error": error }).to_string()).await;
             }
-            emit_sse(&sse_tx, "done", "null".to_string()).await;
         }
     });
 }

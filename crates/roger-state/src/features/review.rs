@@ -1206,6 +1206,9 @@ impl AppState {
         title: &str,
         merge: OrchTaskMergeResult,
     ) {
+        if self.features.shell.loads.is_replaying() {
+            return;
+        }
         self.features.review.merges_seen += 1;
         self.features
             .review
@@ -1248,7 +1251,7 @@ impl AppState {
         error: &str,
         blocker: Option<&roger_protocol::MergeBlockerInfo>,
     ) {
-        if !self.claim_merge_toast(task_id, true) {
+        if self.features.shell.loads.is_replaying() || !self.claim_merge_toast(task_id, true) {
             return;
         }
         let base = self.task_by_id(task_id).map(base_branch);
