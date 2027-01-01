@@ -17,6 +17,8 @@ const SHIM_DIR_SUFFIX: &str = "build-slots/bin";
 const HELD_ENV: &str = "ROGER_BUILD_SLOT";
 const HOPS_ENV: &str = "ROGER_BUILD_SHIM_HOPS";
 const JOBS_ENV: &str = "CARGO_BUILD_JOBS";
+pub const PRIORITY_ENV: &str = "ROGER_BUILD_PRIORITY";
+pub const PRIORITY_HIGH: &str = "high";
 const TOOLS: [&str; 4] = ["cargo", "bun", "npm", "pnpm"];
 const POLL: Duration = Duration::from_millis(300);
 
@@ -460,22 +462,34 @@ fn acquire(slots_dir: &Path) -> Result<Option<(File, u32)>, String> {
 }
 
 fn try_acquire(slots_dir: &Path, limit: u32) -> Result<Option<File>, String> {
-    for index in 0..limit {
-        let path = slots_dir.join(format!("slot-{index}"));
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .map_err(|e| format!("open {}: {e}", path.display()))?;
-        // SAFETY: the descriptor belongs to `file`, which outlives the call.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+    if env::var(PRIORITY_ENV).as_deref() == Ok(PRIORITY_HIGH) {
+        if let Some(file) = try_lock_slot(&slots_dir.join("slot-priority"))? {
             return Ok(Some(file));
         }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::WouldBlock {
-            return Err(format!("lock {}: {error}", path.display()));
+    }
+    for index in 0..limit {
+        let path = slots_dir.join(format!("slot-{index}"));
+        if let Some(file) = try_lock_slot(&path)? {
+            return Ok(Some(file));
         }
+    }
+    Ok(None)
+}
+
+fn try_lock_slot(path: &Path) -> Result<Option<File>, String> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    // SAFETY: the descriptor belongs to `file`, which outlives the call.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(file));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() != io::ErrorKind::WouldBlock {
+        return Err(format!("lock {}: {error}", path.display()));
     }
     Ok(None)
 }
@@ -650,6 +664,7 @@ shift 3
                 .env_remove(HELD_ENV)
                 .env_remove(HOPS_ENV)
                 .env_remove(JOBS_ENV)
+                .env_remove(PRIORITY_ENV)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null());
             command
@@ -1051,5 +1066,38 @@ shift 3
         assert_eq!(read_current_limit(&dir), Some(3));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn high_priority_uses_reserved_slot_when_shared_slots_are_full() {
+        let sandbox = Sandbox::new(1);
+        sandbox.tool(
+            "tools",
+            "cargo",
+            &format!(
+                r#"if [ "$1" = "build" ]; then
+{HOLD}
+else
+: > "$DIR/started.$$"
+fi"#
+            ),
+        );
+        let mut holder = sandbox.spawn("a.log", "cargo", &["build"]);
+        wait_until("the holder to start", || sandbox.started() == 1);
+
+        let output = sandbox
+            .command("cargo", &["test"], &[])
+            .env(PRIORITY_ENV, PRIORITY_HIGH)
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
+        assert!(!stderr.contains("Waiting for a build slot"), "{stderr}");
+        assert_eq!(sandbox.started(), 2);
+        assert!(holder.try_wait().unwrap().is_none());
+
+        fs::write(sandbox.root.join("release"), "").unwrap();
+        assert_eq!(exit_code(&mut holder), Some(0));
     }
 }

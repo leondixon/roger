@@ -201,7 +201,7 @@ pub fn build_review_card(
     body = body
         .children(thread_controls(ctx, task, |notice| match notice {
             Notice::Ready => task.merge_blocker.is_none(),
-            Notice::Resumed => true,
+            Notice::Resumed | Notice::PassedWithBaseline => true,
             _ => false,
         }))
         .children(progress(ctx, task))
