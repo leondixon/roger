@@ -26,7 +26,14 @@ const MODEL_HAIKU: &str = "Claude Haiku 5.5 (Medium)";
 const DEMO_NOW_MS: i64 = 1_798_246_200_000;
 const PROJECT_NAME: &str = "Pixel Fruit Shop";
 
-const PLAN_SPEC_GIFT_WRAPPING: &str = r#"## Basket
+const PLAN_SPEC_GIFT_WRAPPING: &str = r#"## Data contracts
+
+```js
+basket.giftWrap // boolean, saved with the basket
+totals(items, { giftWrap }) // adds `wrapping` to the result
+```
+
+## Basket
 
 A "Wrap it as a gift" tick box above the totals.
 
@@ -37,6 +44,10 @@ A "Wrap it as a gift" tick box above the totals.
 ## Checks
 
 A test for wrapped and unwrapped baskets.
+
+## Risks
+
+- Saved baskets keep the gift choice, so renaming `giftWrap` later needs a migration.
 "#;
 
 const REVIEW_DIFF_DISCOUNT_CODES: &str = r#"diff --git a/src/cart.js b/src/cart.js
@@ -579,7 +590,7 @@ pub fn build_demo_state() -> AppState {
             version: 1,
             updated_at: "2026-12-25T13:50:00Z".to_string(),
             edited_by_user: false,
-            metadata: json!({ "format": "markdown", "sections": ["Basket", "Price", "Checks"] }),
+            metadata: json!({ "format": "markdown", "sections": ["Data contracts", "Basket", "Price", "Checks", "Risks"] }),
             created_at: "2026-12-25T13:50:00Z".to_string(),
         },
         OrchArtifact {
