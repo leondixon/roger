@@ -697,8 +697,12 @@ fn apply_items(ctx: &RenderCtx<'_>, task: &OrchTask, choice: Option<&str>) -> Ve
     items
 }
 
-pub fn model_menu(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
-    if !ctx.ui.popovers.is_open(MODEL_MENU) {
+pub(crate) fn model_menu_for(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    menu_id: &str,
+) -> Option<Element> {
+    if !ctx.ui.popovers.is_open(menu_id) {
         return None;
     }
     let items = match ctx.state.model_draft(&task.id) {
@@ -710,7 +714,11 @@ pub fn model_menu(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
         align: Align::Start,
         offset: 6.0,
     };
-    menu(ctx.ui, MODEL_MENU, placement, items, ctx.tokens)
+    menu(ctx.ui, menu_id, placement, items, ctx.tokens)
+}
+
+pub fn model_menu(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    model_menu_for(ctx, task, MODEL_MENU)
 }
 
 pub fn switcher_menu(ctx: &RenderCtx<'_>, current: &OrchTask) -> Option<Element> {

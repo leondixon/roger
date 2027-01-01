@@ -1,8 +1,8 @@
 use super::catch_up::catch_up_head_button;
 use super::deck::{card_widths, deck_card_inner_width};
 use super::head::{
-    clank_chip, head_text_style, measure_head_text, meta_sep, model_flag, node_chip, node_menu,
-    with_turbo_click, wrap_head_items, HeadItem,
+    card_model_menu, clank_chip, head_text_style, measure_head_text, meta_sep, model_flag,
+    node_chip, node_menu, with_turbo_click, wrap_head_items, HeadItem,
 };
 use super::note::make_selectable;
 use crate::features::status_chips::{issue_linked_text, status_chip};
@@ -17,13 +17,8 @@ use roger_protocol::{OrchTask, OrchTaskStatus};
 use roger_state::logic::threads::assignments::{
     assigned_issue_key, is_auto_fix_task, thread_ticket_id,
 };
-use roger_state::logic::threads::routing_feedback::{
-    format_task_routing_badge, task_routing_badge_parts,
-};
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
 use roger_state::{DeckCard, DeckCardKind};
-
-use crate::features::routing_badge::badge_extra_width;
 
 pub(super) struct CardHeader<'a> {
     pub id: &'a str,
@@ -164,11 +159,13 @@ pub(super) fn card_header(ctx: &RenderCtx<'_>, header: CardHeader<'_>) -> Elemen
     let menu = task
         .filter(|_| machine)
         .and_then(|task| node_menu(ctx, task, prefix));
+    let model_menu = task.and_then(|task| card_model_menu(ctx, task, prefix));
 
     if ctx.is_compact() {
         let chips = meta.into_iter().map(|item| item.element).collect();
         return compact_head(ctx, &test_id, id, vec![status], controls, Some(title), chips)
-            .children(menu);
+            .children(menu)
+            .children(model_menu);
     }
 
     let pos = position.map(|(text, color)| {
@@ -219,6 +216,7 @@ pub(super) fn card_header(ctx: &RenderCtx<'_>, header: CardHeader<'_>) -> Elemen
                 .child(wrap_head_items(meta, width, tokens))
         }))
         .children(menu)
+        .children(model_menu)
 }
 
 fn is_settled(task: &OrchTask) -> bool {
@@ -275,13 +273,7 @@ fn meta_items(
     if let Some((chip, width)) = clank_chip(ctx, task) {
         items.push(HeadItem::new(chip, width));
     }
-    if let Some(flag) = model_flag(ctx, task) {
-        let models = ctx.state.features.settings.models.as_ref();
-        let shown = format_task_routing_badge(task, models);
-        let parts = task_routing_badge_parts(task, ctx.state.settings.as_ref(), models);
-        let width = measure_head_text(&shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular)
-            + badge_extra_width(&parts)
-            + 14.0;
+    if let Some((flag, width)) = model_flag(ctx, task, prefix) {
         items.push(HeadItem::new(flag, width));
     }
     items.extend(extras);
