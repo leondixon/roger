@@ -44,20 +44,25 @@ pub fn format_tool_activity(call: &ToolCallRecord) -> String {
 }
 
 pub fn derive_live_task_breakdown(calls: &[ToolCallRecord]) -> Vec<OrchTaskStep> {
+    if let Some(plan_steps) = extract_structured_plan_steps(calls) {
+        return plan_steps;
+    }
+
     let mut steps: Vec<OrchTaskStep> = Vec::new();
     for call in calls {
         if is_plan_meta_tool(call) {
             continue;
         }
-        let Some(label) = high_level_step_label(call) else {
+        let Some(label) = derive_step_intent_label(call) else {
             continue;
         };
         let state = tool_call_step_state(&call.status);
-        if let Some(last) = steps.last_mut() {
-            if last.label.eq_ignore_ascii_case(&label) {
-                last.state = combine_step_state(last.state, state);
-                continue;
-            }
+        if let Some(existing) = steps
+            .iter_mut()
+            .find(|s| s.label.eq_ignore_ascii_case(&label))
+        {
+            existing.state = merge_deduped_step_state(existing.state, state);
+            continue;
         }
         let idx = steps.len() + 1;
         steps.push(OrchTaskStep {
@@ -572,13 +577,40 @@ fn classify_command_intent(raw: &str) -> String {
         .trim()
         .trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '(' | ')'));
     let segments = split_shell_segments(cleaned);
-    if let Some(intent) = segments.iter().copied().find_map(classify_single_command) {
+    let mut fallback_classified: Option<String> = None;
+    for &segment in &segments {
+        if let Some(intent) = classify_single_command(segment) {
+            if !is_low_priority_command_intent(&intent) {
+                return intent;
+            }
+            if fallback_classified.is_none() {
+                fallback_classified = Some(intent);
+            }
+        }
+    }
+    if let Some(intent) = fallback_classified {
         return intent;
     }
     match segments.into_iter().find_map(program_name) {
         Some(program) => format!("Running {program}…"),
         None => "Running command…".to_string(),
     }
+}
+
+fn is_low_priority_command_intent(intent: &str) -> bool {
+    matches!(
+        trim_trailing_ellipsis(intent).as_str(),
+        "Fetching git updates"
+            | "Checking git status"
+            | "Viewing git diff"
+            | "Checking git history"
+            | "Checking git branches"
+            | "Listing files"
+            | "Reading file"
+            | "Searching codebase"
+            | "Organizing files"
+            | "Fetching data"
+    )
 }
 
 fn unwrap_shell_wrapper(raw: &str) -> String {
@@ -804,18 +836,106 @@ fn classify_single_command(segment: &str) -> Option<String> {
         ("git", Some("checkout" | "switch" | "merge" | "rebase" | "stash" | "cherry-pick"), _) => {
             Some("Updating git branch…".to_string())
         }
-        ("git", Some("grep"), _) => Some("Searching codebase…".to_string()),
-        ("rg" | "grep" | "ag" | "ack", _, _) => Some("Searching codebase…".to_string()),
+        ("git", Some("grep"), _) => Some(classify_search_command(&tokens[2..])),
+        ("rg" | "grep" | "ag" | "ack", _, _) => Some(classify_search_command(&tokens[1..])),
         ("ls" | "find" | "fd" | "tree", _, _) => Some("Listing files…".to_string()),
-        ("cat" | "head" | "tail", _, _) => Some("Reading file…".to_string()),
+        ("cat" | "head" | "tail" | "nl", _, _) => Some(
+            match extract_first_file_target(&tokens[1..]) {
+                Some(file) => format!("Reading {file}…"),
+                None => "Reading file…".to_string(),
+            },
+        ),
+        ("sed", _, _) => {
+            let in_place = tokens[1..].iter().any(|t| {
+                *t == "-i"
+                    || t.starts_with("-i")
+                    || *t == "--in-place"
+                    || t.starts_with("--in-place=")
+            });
+            extract_sed_file_target(&tokens[1..]).map(|file| {
+                if in_place {
+                    format!("Editing {file}…")
+                } else {
+                    format!("Reading {file}…")
+                }
+            })
+        }
         ("rm", _, _) => Some("Removing files…".to_string()),
         ("mkdir" | "cp" | "mv", _, _) => Some("Organizing files…".to_string()),
-        ("curl" | "wget", _, _) => Some("Fetching data…".to_string()),
+        ("curl" | "wget", _, _) => Some(match extract_url_host(segment) {
+            Some(host) => format!("Fetching {host}…"),
+            None => "Fetching data…".to_string(),
+        }),
         ("run", Some("npm" | "pnpm" | "bun" | "yarn" | "cargo"), _) => {
             classify_single_command(&tokens[1..].join(" "))
         }
         _ => None,
     }
+}
+
+fn classify_search_command(args: &[&str]) -> String {
+    let mut skip_next = false;
+    let mut positional: Vec<&str> = Vec::new();
+    for tok in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if matches!(
+            *tok,
+            "-g" | "--glob"
+                | "-t"
+                | "--type"
+                | "-T"
+                | "--type-not"
+                | "-A"
+                | "-B"
+                | "-C"
+                | "-m"
+                | "--max-count"
+                | "--max-depth"
+                | "-f"
+                | "--file"
+        ) {
+            skip_next = true;
+            continue;
+        }
+        if *tok == "-e" || *tok == "--regexp" {
+            continue;
+        }
+        if tok.starts_with('-') {
+            continue;
+        }
+        positional.push(tok);
+    }
+    if let Some(pat) = positional.first() {
+        if is_clean_search_term(pat) {
+            return format!("Searching for {}…", quoted_term(pat));
+        }
+    }
+    if let Some(path) = positional.get(1) {
+        if let Some(target) = clean_path_segment_name(path) {
+            return format!("Searching {target}…");
+        }
+    }
+    "Searching codebase…".to_string()
+}
+
+fn is_clean_search_term(term: &str) -> bool {
+    let trimmed = term.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= MAX_TERM_CHARS
+        && !trimmed.contains(['|', '*', '[', ']', '(', ')', '{', '}', '\\', '^', '$'])
+        && !looks_like_web_search_query(trimmed)
+        && !looks_like_raw_execution(trimmed)
+}
+
+fn clean_path_segment_name(path: &str) -> Option<String> {
+    let trimmed = path
+        .trim()
+        .trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '/'));
+    let seg = trimmed.rsplit('/').find(|s| !s.is_empty() && *s != ".")?;
+    clean_compact_target(seg)
 }
 
 fn extract_cargo_target(tokens: &[&str]) -> Option<String> {
@@ -841,6 +961,35 @@ fn extract_cargo_target(tokens: &[&str]) -> Option<String> {
         i += 1;
     }
     None
+}
+
+fn extract_sed_file_target(tokens: &[&str]) -> Option<String> {
+    let mut skip_next = false;
+    let mut found: Option<String> = None;
+    for tok in tokens {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if matches!(*tok, "-e" | "-f" | "--expression" | "--file") {
+            skip_next = true;
+            continue;
+        }
+        if tok.starts_with('-')
+            || tok.starts_with("s/")
+            || tok.starts_with("s|")
+            || tok.starts_with("s#")
+            || tok.starts_with("y/")
+        {
+            continue;
+        }
+        if let Some(name) = basename_from_token(tok) {
+            if let Some(clean) = clean_compact_target(&name) {
+                found = Some(clean);
+            }
+        }
+    }
+    found
 }
 
 fn extract_first_file_target(tokens: &[&str]) -> Option<String> {
@@ -883,57 +1032,128 @@ fn tool_call_step_state(status: &str) -> StepState {
     }
 }
 
-fn combine_step_state(a: StepState, b: StepState) -> StepState {
-    if a == StepState::InProgress || b == StepState::InProgress {
-        StepState::InProgress
-    } else if a == StepState::Failed || b == StepState::Failed {
-        StepState::Failed
-    } else if a == StepState::Completed || b == StepState::Completed {
-        StepState::Completed
-    } else if a == StepState::Pending || b == StepState::Pending {
-        StepState::Pending
-    } else {
-        StepState::Skipped
+fn extract_structured_plan_steps(calls: &[ToolCallRecord]) -> Option<Vec<OrchTaskStep>> {
+    for call in calls.iter().rev() {
+        let Some(input) = call.input.as_ref() else {
+            continue;
+        };
+        let Some(arr) = input
+            .get("steps")
+            .or_else(|| input.get("todos"))
+            .or_else(|| input.get("entries"))
+            .or_else(|| input.get("plan"))
+            .or_else(|| input.get("items"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        if arr.is_empty() {
+            continue;
+        }
+        let mut parsed: Vec<OrchTaskStep> = Vec::with_capacity(arr.len());
+        let mut all_valid = true;
+        for (idx, item) in arr.iter().enumerate() {
+            let text = item
+                .get("content")
+                .or_else(|| item.get("title"))
+                .or_else(|| item.get("text"))
+                .or_else(|| item.get("step"))
+                .or_else(|| item.get("label"))
+                .or_else(|| item.get("description"))
+                .or_else(|| item.get("activeForm"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let status = item
+                .get("status")
+                .or_else(|| item.get("state"))
+                .and_then(Value::as_str);
+            match (text, status) {
+                (Some(label), Some(raw_status)) => {
+                    parsed.push(OrchTaskStep {
+                        id: format!("plan-{}", idx + 1),
+                        label: label.to_string(),
+                        state: parse_plan_step_state(raw_status),
+                        started_at: None,
+                        finished_at: None,
+                        anchor_message_id: None,
+                    });
+                }
+                _ => {
+                    all_valid = false;
+                    break;
+                }
+            }
+        }
+        if all_valid && !parsed.is_empty() {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+fn parse_plan_step_state(status: &str) -> StepState {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "completed" | "complete" | "done" | "finished" | "ok" | "success" => StepState::Completed,
+        "in_progress" | "in-progress" | "running" | "active" | "working" => StepState::InProgress,
+        "failed" | "error" => StepState::Failed,
+        "skipped" | "cancelled" | "canceled" => StepState::Skipped,
+        _ => StepState::Pending,
     }
 }
 
-fn high_level_step_label(call: &ToolCallRecord) -> Option<String> {
+fn merge_deduped_step_state(existing: StepState, incoming: StepState) -> StepState {
+    if existing == StepState::InProgress || incoming == StepState::InProgress {
+        StepState::InProgress
+    } else {
+        incoming
+    }
+}
+
+fn derive_step_intent_label(call: &ToolCallRecord) -> Option<String> {
     if let Some(intent) = extract_explicit_intent(call.input.as_ref()) {
-        return Some(trim_trailing_ellipsis(&intent));
+        let clean = trim_trailing_ellipsis(&intent);
+        return (!is_noise_step_label(&clean)).then_some(clean);
     }
 
     let kind_lc = call.kind.trim().to_ascii_lowercase();
-    let title_lc = collapse_whitespace(&call.title).to_ascii_lowercase();
+    let title_clean = collapse_whitespace(&call.title);
+    let title_lc = title_clean.to_ascii_lowercase();
+    let path = extract_input_str(
+        call.input.as_ref(),
+        &[
+            "Path",
+            "path",
+            "file_path",
+            "filePath",
+            "file",
+            "absolute_path",
+            "target_file",
+            "TargetFile",
+        ],
+    );
 
-    if (matches!(kind_lc.as_str(), "read" | "search")
-        || matches!(
-            title_lc.as_str(),
-            "read"
-                | "read_file"
-                | "view_file"
-                | "open_file"
-                | "glob"
-                | "find_by_name"
-                | "list_dir"
-                | "list_directory"
-                | "find_files"
-                | "ls"
-                | "grep"
-                | "grep_search"
-                | "search"
-                | "code_search"
-                | "search_files"
-        )
-        || title_lc.starts_with("read ")
-        || title_lc.starts_with("reading ")
-        || title_lc.starts_with("view "))
-        && !is_web_search_title(&title_lc)
-        && !looks_like_web_search_query(&call.title)
+    if kind_lc == "delete"
+        || matches!(title_lc.as_str(), "delete" | "delete_file" | "remove_file")
+        || title_lc.starts_with("delete ")
+        || title_lc.starts_with("remove ")
     {
-        return Some("Exploring codebase".to_string());
+        return extract_qualified_target(path, &title_clean).map(|t| format!("Removing {t}"));
     }
 
-    if matches!(kind_lc.as_str(), "edit" | "patch" | "write" | "delete")
+    if kind_lc == "write"
+        || matches!(
+            title_lc.as_str(),
+            "write" | "write_file" | "write_to_file" | "create_file"
+        )
+        || title_lc.starts_with("write ")
+        || title_lc.starts_with("writing ")
+        || title_lc.starts_with("create ")
+    {
+        return extract_qualified_target(path, &title_clean).map(|t| format!("Writing {t}"));
+    }
+
+    if matches!(kind_lc.as_str(), "edit" | "patch")
         || matches!(
             title_lc.as_str(),
             "edit"
@@ -944,53 +1164,189 @@ fn high_level_step_label(call: &ToolCallRecord) -> Option<String> {
                 | "str_replace"
                 | "str_replace_editor"
                 | "notebookedit"
-                | "write"
-                | "write_file"
-                | "write_to_file"
-                | "create_file"
-                | "delete"
-                | "delete_file"
-                | "remove_file"
         )
         || title_lc.starts_with("edit ")
         || title_lc.starts_with("editing ")
-        || title_lc.starts_with("write ")
-        || title_lc.starts_with("writing ")
-        || title_lc.starts_with("create ")
-        || title_lc.starts_with("delete ")
-        || title_lc.starts_with("remove ")
+        || title_lc.starts_with("patch ")
     {
-        return Some("Updating code".to_string());
+        return extract_qualified_target(path, &title_clean).map(|t| format!("Editing {t}"));
+    }
+
+    if kind_lc == "read"
+        || matches!(
+            title_lc.as_str(),
+            "read" | "read_file" | "view_file" | "open_file"
+        )
+        || title_lc.starts_with("read ")
+        || title_lc.starts_with("reading ")
+        || title_lc.starts_with("view ")
+    {
+        return extract_qualified_target(path, &title_clean).map(|t| format!("Reading {t}"));
     }
 
     let formatted = format_tool_activity(call);
     let clean = trim_trailing_ellipsis(&formatted);
-    match clean.as_str() {
-        "" | "Working" | "Thinking" => None,
-        "Searching codebase" | "Listing files" | "Reading file" | "Finding files" => {
-            Some("Exploring codebase".to_string())
-        }
-        "Editing file" | "Writing file" | "Removing files" | "Organizing files" => {
-            Some("Updating code".to_string())
-        }
-        "Checking git status"
-        | "Viewing git diff"
-        | "Checking git history"
-        | "Checking git branches" => Some("Checking git state".to_string()),
-        _ if clean.starts_with("Reading ")
-            || clean.starts_with("Searching for ")
-            || clean.starts_with("Finding ") =>
-        {
-            Some("Exploring codebase".to_string())
-        }
-        _ if clean.starts_with("Editing ")
-            || clean.starts_with("Writing ")
-            || clean.starts_with("Removing ") =>
-        {
-            Some("Updating code".to_string())
-        }
-        _ => Some(clean),
+    if is_noise_step_label(&clean) {
+        return None;
     }
+    Some(clean)
+}
+
+fn is_noise_step_label(label: &str) -> bool {
+    if label.is_empty() {
+        return true;
+    }
+    if matches!(
+        label,
+        "Working"
+            | "Thinking"
+            | "Looking up tools"
+            | "Checking status"
+            | "Updating plan"
+            | "Updating dependencies"
+            | "Exploring codebase"
+            | "Searching codebase"
+            | "Listing files"
+            | "Finding files"
+            | "Reading file"
+            | "Updating code"
+            | "Editing file"
+            | "Writing file"
+            | "Removing files"
+            | "Organizing files"
+            | "Running command"
+            | "Running app"
+            | "Fetching git updates"
+            | "Checking git status"
+            | "Viewing git diff"
+            | "Checking git history"
+            | "Checking git branches"
+            | "Checking git state"
+            | "Fetching data"
+            | "Fetching web page"
+    ) {
+        return true;
+    }
+    if let Some(program) = label.strip_prefix("Running ") {
+        let lower = program.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "sed"
+                | "awk"
+                | "tr"
+                | "cut"
+                | "sort"
+                | "uniq"
+                | "wc"
+                | "head"
+                | "tail"
+                | "cat"
+                | "nl"
+                | "echo"
+                | "printf"
+                | "ls"
+                | "find"
+                | "fd"
+                | "tree"
+                | "rg"
+                | "grep"
+                | "ag"
+                | "ack"
+                | "xargs"
+                | "tee"
+                | "sh"
+                | "bash"
+                | "zsh"
+                | "fish"
+                | "env"
+                | "which"
+                | "stat"
+                | "file"
+                | "basename"
+                | "dirname"
+                | "realpath"
+                | "readlink"
+                | "date"
+                | "sleep"
+                | "test"
+                | "jq"
+                | "yq"
+                | "mkdir"
+                | "touch"
+                | "cp"
+                | "mv"
+                | "rm"
+                | "chmod"
+                | "chown"
+                | "ln"
+                | "python"
+                | "python3"
+                | "node"
+                | "bun"
+                | "deno"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_qualified_target(path: Option<&str>, title: &str) -> Option<String> {
+    if let Some(path) = path {
+        if let Some(name) = qualified_name_from_token(path) {
+            return Some(name);
+        }
+    }
+    for token in title.split_whitespace() {
+        if let Some(name) = qualified_name_from_token(token) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn qualified_name_from_token(token: &str) -> Option<String> {
+    let base = basename_from_token(token)?;
+    if !is_generic_filename(&base) {
+        return Some(base);
+    }
+    let trimmed =
+        token.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '(' | ')' | ':' | ','));
+    let cleaned = trimmed.split([':', '#']).next().unwrap_or(trimmed);
+    let segments: Vec<&str> = cleaned.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    if segments.len() >= 2 {
+        let parent = segments[segments.len() - 2];
+        let qualifier = if matches!(parent, "src" | "lib" | "app" | "pkg") && segments.len() >= 3 {
+            segments[segments.len() - 3]
+        } else {
+            parent
+        };
+        if !matches!(qualifier, "Users" | "home" | "tmp" | "var" | "repo" | "crates") {
+            let combined = format!("{qualifier}/{base}");
+            if combined.chars().count() <= MAX_BASENAME_CHARS {
+                return Some(combined);
+            }
+        }
+    }
+    Some(base)
+}
+
+fn is_generic_filename(name: &str) -> bool {
+    matches!(
+        name,
+        "mod.rs"
+            | "lib.rs"
+            | "main.rs"
+            | "index.ts"
+            | "index.tsx"
+            | "index.js"
+            | "index.jsx"
+            | "Cargo.toml"
+            | "package.json"
+            | "README.md"
+            | "SKILL.md"
+            | "domain.md"
+    )
 }
 
 fn trim_trailing_ellipsis(text: &str) -> String {
@@ -1356,9 +1712,128 @@ mod tests {
         assert_eq!(
             summary,
             vec![
-                ("Exploring codebase", StepState::Completed),
-                ("Updating code", StepState::Completed),
+                ("Reading tool_activity.rs", StepState::Completed),
+                ("Searching for “Running command”", StepState::Completed),
+                ("Editing progress.rs", StepState::Completed),
+                ("Editing steps.rs", StepState::Completed),
                 ("Running tests (roger-app)", StepState::InProgress),
+            ]
+        );
+    }
+
+    #[test]
+    fn suppresses_noise_deduplicates_non_adjacent_steps_and_prioritizes_structured_plans() {
+        let noisy_calls = vec![
+            ToolCallRecord {
+                id: "n1".into(),
+                title: "git fetch origin".into(),
+                kind: "execute".into(),
+                status: "completed".into(),
+                ..Default::default()
+            },
+            ToolCallRecord {
+                id: "n2".into(),
+                title: "sed -e 's/foo/bar.rs/'".into(),
+                kind: "execute".into(),
+                status: "completed".into(),
+                ..Default::default()
+            },
+            ToolCallRecord {
+                id: "n3".into(),
+                title: "Terminal".into(),
+                kind: "execute".into(),
+                status: "completed".into(),
+                input: Some(json!({})),
+                ..Default::default()
+            },
+            ToolCallRecord {
+                id: "n4".into(),
+                title: "read_file".into(),
+                kind: "read".into(),
+                status: "completed".into(),
+                input: Some(json!({})),
+                ..Default::default()
+            },
+            ToolCallRecord {
+                id: "c1".into(),
+                title: "read_file".into(),
+                kind: "read".into(),
+                status: "completed".into(),
+                input: Some(json!({ "Path": "crates/roger-protocol/src/lib.rs" })),
+                ..Default::default()
+            },
+            ToolCallRecord {
+                id: "c2".into(),
+                title: "run_command".into(),
+                kind: "execute".into(),
+                status: "completed".into(),
+                input: Some(json!({ "CommandLine": "sed -n '1,40p' crates/roger-views/src/progress.rs" })),
+                ..Default::default()
+            },
+            ToolCallRecord {
+                id: "c3".into(),
+                title: "run_command".into(),
+                kind: "execute".into(),
+                status: "failed".into(),
+                input: Some(json!({ "CommandLine": "git fetch origin && cargo nextest run -p roger-protocol" })),
+                ..Default::default()
+            },
+            ToolCallRecord {
+                id: "c4".into(),
+                title: "read_file".into(),
+                kind: "read".into(),
+                status: "completed".into(),
+                input: Some(json!({ "Path": "crates/roger-protocol/src/lib.rs" })),
+                ..Default::default()
+            },
+            ToolCallRecord {
+                id: "c5".into(),
+                title: "run_command".into(),
+                kind: "execute".into(),
+                status: "completed".into(),
+                input: Some(json!({ "CommandLine": "cargo nextest run -p roger-protocol" })),
+                ..Default::default()
+            },
+        ];
+
+        let breakdown = derive_live_task_breakdown(&noisy_calls);
+        let summary: Vec<(&str, StepState)> = breakdown
+            .iter()
+            .map(|s| (s.label.as_str(), s.state))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("Reading roger-protocol/lib.rs", StepState::Completed),
+                ("Reading progress.rs", StepState::Completed),
+                ("Running tests (roger-protocol)", StepState::Completed),
+            ]
+        );
+
+        let mut with_plan = noisy_calls;
+        with_plan.push(ToolCallRecord {
+            id: "p1".into(),
+            title: "update_plan".into(),
+            kind: "other".into(),
+            status: "completed".into(),
+            input: Some(json!({
+                "plan": [
+                    { "step": "Audit checklist derivation", "status": "completed" },
+                    { "step": "Extract concrete intent", "status": "in_progress" }
+                ]
+            })),
+            ..Default::default()
+        });
+        let planned = derive_live_task_breakdown(&with_plan);
+        let planned_summary: Vec<(&str, StepState)> = planned
+            .iter()
+            .map(|s| (s.label.as_str(), s.state))
+            .collect();
+        assert_eq!(
+            planned_summary,
+            vec![
+                ("Audit checklist derivation", StepState::Completed),
+                ("Extract concrete intent", StepState::InProgress),
             ]
         );
     }

@@ -361,17 +361,66 @@ fn a_running_thread_without_plan_steps_derives_high_level_breakdown_and_opens_fo
         },
     );
 
+    push_tool_call(
+        &mut app,
+        "Fetching git updates…",
+        ToolCallRecord {
+            id: "noise-git".into(),
+            title: "git fetch origin".into(),
+            kind: "execute".into(),
+            status: "completed".into(),
+            ..Default::default()
+        },
+    );
+    push_tool_call(
+        &mut app,
+        "Running sed…",
+        ToolCallRecord {
+            id: "noise-sed".into(),
+            title: "sed 's/a/b/'".into(),
+            kind: "execute".into(),
+            status: "completed".into(),
+            ..Default::default()
+        },
+    );
+    push_tool_call(
+        &mut app,
+        "Running command…",
+        ToolCallRecord {
+            id: "noise-cmd".into(),
+            title: "Terminal".into(),
+            kind: "execute".into(),
+            status: "completed".into(),
+            input: Some(json!({})),
+            ..Default::default()
+        },
+    );
+    push_tool_call(
+        &mut app,
+        "Reading tool_activity.rs…",
+        ToolCallRecord {
+            id: "c1-dup".into(),
+            title: "read_file".into(),
+            kind: "read".into(),
+            status: "completed".into(),
+            input: Some(json!({ "Path": "crates/roger-protocol/src/tool_activity.rs" })),
+            ..Default::default()
+        },
+    );
+
     assert_eq!(
         label_of(&mut app, "card-progress").as_deref(),
-        Some("Progress, 2 of 3")
+        Some("Progress, 4 of 5")
     );
     run(
         &mut app,
         json!([
-            { "op": "assert_node", "test_id": "card-progress-step-live-1", "label_contains": "Exploring codebase, completed" },
-            { "op": "assert_node", "test_id": "card-progress-step-live-2", "label_contains": "Updating code, completed" },
-            { "op": "assert_node", "test_id": "card-progress-step-live-3", "label_contains": "Running tests (roger-app), in progress" },
-            { "op": "assert_absent", "test_id": "card-progress-step-live-4" }
+            { "op": "assert_node", "test_id": "card-progress-step-live-1", "label_contains": "Reading tool_activity.rs, completed" },
+            { "op": "assert_node", "test_id": "card-progress-step-live-2", "label_contains": "Searching for “Running command”, completed" },
+            { "op": "assert_node", "test_id": "card-progress-step-live-3", "label_contains": "Editing progress.rs, completed" },
+            { "op": "assert_node", "test_id": "card-progress-step-live-4", "label_contains": "Editing steps.rs, completed" },
+            { "op": "assert_node", "test_id": "card-progress-step-live-5", "label_contains": "Running tests (roger-app), in progress" },
+            { "op": "assert_absent", "test_id": "card-progress-step-live-6" }
         ]),
     );
 
@@ -414,6 +463,79 @@ fn a_running_thread_without_plan_steps_derives_high_level_breakdown_and_opens_fo
             { "op": "assert_node", "test_id": "card-progress-step-s0", "label_contains": "completed" },
             { "op": "assert_node", "test_id": "card-progress-step-s2", "label_contains": "in progress" },
             { "op": "assert_absent", "test_id": "card-progress-step-live-1" }
+        ]),
+    );
+}
+
+#[test]
+fn noise_only_tool_calls_hide_progress_and_structured_plan_tool_calls_take_priority() {
+    let mut app = opened(task(OrchTaskStatus::Running, Vec::new()));
+
+    push_tool_call(
+        &mut app,
+        "Fetching git updates…",
+        ToolCallRecord {
+            id: "n1".into(),
+            title: "git fetch origin".into(),
+            kind: "execute".into(),
+            status: "completed".into(),
+            ..Default::default()
+        },
+    );
+    push_tool_call(
+        &mut app,
+        "Running sed…",
+        ToolCallRecord {
+            id: "n2".into(),
+            title: "sed 's/foo/bar/'".into(),
+            kind: "execute".into(),
+            status: "completed".into(),
+            ..Default::default()
+        },
+    );
+    push_tool_call(
+        &mut app,
+        "Running command…",
+        ToolCallRecord {
+            id: "n3".into(),
+            title: "Terminal".into(),
+            kind: "execute".into(),
+            status: "completed".into(),
+            input: Some(json!({})),
+            ..Default::default()
+        },
+    );
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "card-progress" }]),
+    );
+
+    push_tool_call(
+        &mut app,
+        "Updating plan…",
+        ToolCallRecord {
+            id: "p1".into(),
+            title: "update_steps".into(),
+            kind: "other".into(),
+            status: "completed".into(),
+            input: Some(json!({
+                "steps": [
+                    { "title": "Inspect progress checklist", "status": "done" },
+                    { "title": "Verify intent labels", "status": "in_progress" }
+                ]
+            })),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        label_of(&mut app, "card-progress").as_deref(),
+        Some("Progress, 1 of 2")
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "card-progress-step-plan-1", "label_contains": "Inspect progress checklist, completed" },
+            { "op": "assert_node", "test_id": "card-progress-step-plan-2", "label_contains": "Verify intent labels, in progress" }
         ]),
     );
 }
