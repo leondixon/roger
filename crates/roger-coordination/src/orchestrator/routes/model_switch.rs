@@ -43,7 +43,17 @@ fn target(state: &AppState, task: &OrchTask, body: &SwitchTaskModelBody) -> (Str
 
 async fn continue_thread(state: &AppState, task: &OrchTask) -> Result<OrchTask, String> {
     let (id, state) = (task.id.clone(), state.clone());
-    if store::held_prompt(&state.db, &id)?.is_some() {
+    let has_held = store::held_prompt(&state.db, &id)?.is_some();
+    if let Some(unplaced) = super::super::ticket_manager::unplaced_on_hub(&state, &id).await? {
+        let prompt = if has_held {
+            DEFAULT_RESUME_PROMPT
+        } else {
+            CONTINUE_PROMPT
+        };
+        return super::super::ticket_manager::place_follow_up(&state, &unplaced, prompt, Vec::new())
+            .await;
+    }
+    if has_held {
         return continue_task_turn(state, id, DEFAULT_RESUME_PROMPT.to_string(), Vec::new()).await;
     }
     if task.status == OrchTaskStatus::NeedsDecision {
@@ -100,6 +110,6 @@ pub(super) async fn api_switch_task_model(
     }
     match switch(&state, task, body).await {
         Ok(response) => response,
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err_resp(super::tasks::turn_start_error_status(&e), e),
     }
 }
