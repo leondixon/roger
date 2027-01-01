@@ -442,6 +442,51 @@ fn main() {
                     continue;
                 }
 
+                let scripted: Vec<Value> = prompt_text
+                    .lines()
+                    .filter_map(|line| line.trim().strip_prefix("stream_update: "))
+                    .filter_map(|update| serde_json::from_str(update).ok())
+                    .collect();
+                if !scripted.is_empty() {
+                    for update in scripted {
+                        send_update(&mut out, &sid, update);
+                    }
+                    if let Some(req_id) = id {
+                        send_json(
+                            &mut out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "result": { "stopReason": "end_turn" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+
+                if lower.contains("trigger_connection_lost") {
+                    let error = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": { "type": "text", "text": error }
+                        }),
+                    );
+                    if let Some(req_id) = id {
+                        send_json(
+                            &mut out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "error": { "code": -32603, "message": format!("Internal error: {error}") }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+
                 if lower.contains("trigger_transient_error") {
                     if let Some(req_id) = id {
                         send_json(

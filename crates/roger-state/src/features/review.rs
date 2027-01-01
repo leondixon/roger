@@ -1,3 +1,4 @@
+use crate::responses::waiting_notice;
 use crate::features::composer::composer_field;
 use crate::features::shell::ToastAction;
 use crate::logic::review::change_impact::{
@@ -870,7 +871,9 @@ impl AppState {
             .then_some(task.title.as_str());
         let target = self.review_target_project(task);
         let target_node = self.review_target_node(task).map(str::to_string).or_else(|| {
-            (!self.workers.is_empty()).then(|| self.review_effective_node(task))
+            (!self.workers.is_empty())
+                .then(|| self.review_effective_node(task))
+                .filter(|id| id != "auto")
         });
         let picked = self
             .review_card(task_id)
@@ -967,11 +970,14 @@ impl AppState {
                     _ => {}
                 }
             }
-            (TaskCommand::Delete { task_id }, TaskReply::Delete(_)) => {
+            (TaskCommand::Delete { task_id }, TaskReply::Delete(reply)) => {
                 if self.take_busy(task_id, command).is_some() {
                     let card = self.features.review.cards.remove(task_id);
                     let title = card.and_then(|card| card.deleting_title).unwrap_or_default();
-                    self.set_info_toast(format!("Deleted “{title}” and its branch"));
+                    self.set_info_toast(match &reply.waiting_for {
+                        Some(machine) => waiting_notice(machine, "delete", &title),
+                        None => format!("Deleted “{title}” and its branch"),
+                    });
                 }
             }
             (TaskCommand::CancelMerge { task_id }, TaskReply::CancelMerge(_)) => {

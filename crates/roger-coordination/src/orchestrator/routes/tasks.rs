@@ -3,21 +3,21 @@ use super::super::blockers;
 use super::super::machine_runs;
 use super::super::bus::has_remaining_pending_gates;
 use super::super::decisions::auto_resolve_pending_decisions_for_task;
+use super::super::nodes::refuse_hub_pick;
 use super::super::runner::{
-    continue_task_turn, drain_queued_messages, refuse_if_excluded, send_or_queue_task_message,
+    continue_task_turn, drain_queued_messages, refuse_if_excluded,
     EXCLUDED_NODE_MARKER, OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING,
 };
 use super::super::store::{self, UpdateOrchTaskParams};
 use super::super::subthreads;
 use super::super::task_lifecycle::{
-    delete_thread, spawn_followup_task, SpawnFollowupTaskBody, DEFAULT_RESUME_PROMPT,
+    spawn_followup_task, SpawnFollowupTaskBody, DEFAULT_RESUME_PROMPT,
 };
 use super::super::thread_catch_up::{self, CatchUpError, ThreadCatchUpRequest};
 use super::super::types::{
     AutonomyMode, OrchEvent, OrchLoopConfig, OrchTaskStatus, StartTaskTestRunReq,
     TaskRunTargetsResponse,
 };
-use super::super::waits::{self, WaitRule};
 use crate::state::AppState;
 use crate::models::Attachment;
 use axum::{
@@ -166,42 +166,11 @@ pub(super) async fn api_get_task(State(state): State<AppState>, Path(id): Path<S
 
 
 pub(super) async fn api_delete_task(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    let task = match store::get_task(&state.db, &id) {
-        Ok(Some(t)) => t,
-        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    let mut threads = match store::list_subthreads(&state.db, &id) {
-        Ok(subs) => subs,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    // why: Otherwise the parent would start a turn once its first sub-thread is gone.
-    if let Err(e) = waits::remove_waits(&state.db, &id, None, WaitRule::Finished) {
-        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    match subthreads::delete_with_subthreads(&state, &id).await {
+        Ok(Some(deleted)) => Json(deleted).into_response(),
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
-    let parent_id = task.parent_task_id.clone();
-    threads.push(task);
-    let mut deleted_ids = Vec::with_capacity(threads.len());
-    let mut cleaned_worktree = false;
-    for thread in threads {
-        match delete_thread(&state, &thread).await {
-            Ok(cleaned) => cleaned_worktree = cleaned,
-            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-        }
-        deleted_ids.push(thread.id);
-    }
-    if let Some(parent_id) = parent_id {
-        if let Err(e) = subthreads::on_subthread_deleted(&state, &parent_id).await {
-            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
-        }
-    }
-    Json(json!({
-        "deleted": true,
-        "id": id,
-        "deleted_ids": deleted_ids,
-        "cleaned_worktree": cleaned_worktree,
-    }))
-    .into_response()
 }
 
 
@@ -296,6 +265,24 @@ pub(in crate::orchestrator) async fn api_resume_task(
         .unwrap_or(DEFAULT_RESUME_PROMPT)
         .to_string();
 
+    match super::super::ticket_manager::unplaced_on_hub(&state, &id).await {
+        Ok(Some(task)) => {
+            return match super::super::ticket_manager::place_follow_up(
+                &state,
+                &task,
+                &prompt,
+                Vec::new(),
+            )
+            .await
+            {
+                Ok(placed) => Json(placed).into_response(),
+                Err(e) => err_resp(turn_start_error_status(&e), e),
+            };
+        }
+        Ok(None) => {}
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+
     match super::super::ticket_manager::retry_checkout_for_resume(&state, &id, &prompt).await {
         Ok(Some(queued)) => return Json(queued).into_response(),
         Ok(None) => {}
@@ -360,20 +347,24 @@ pub(super) async fn api_send_task_message(
     if let Some(ref refusal) = blockers::refusal(&task) {
         return err_resp(StatusCode::CONFLICT, refusal.clone());
     }
-    if let Some(ref req_node) = body.requested_node_id {
-        if let Err(refusal) = refuse_if_excluded(&state, Some(req_node)) {
+    if let Some(req_node) = body.requested_node_id.as_deref() {
+        let req_node = as_this_machine(&state, req_node.to_string());
+        if let Err(refusal) = refuse_hub_pick(&state, Some(&req_node)) {
+            return err_resp(StatusCode::CONFLICT, refusal);
+        }
+        if let Err(refusal) = refuse_if_excluded(&state, Some(&req_node)) {
             return err_resp(StatusCode::CONFLICT, refusal);
         }
         let _ = store::update_task(
             &state.db,
             &id,
             UpdateOrchTaskParams {
-                requested_node_id: Some(Some(req_node.clone())),
+                requested_node_id: Some(Some(req_node)),
                 ..Default::default()
             },
         );
     }
-    match send_or_queue_task_message(state, id, content, body.attachments).await {
+    match super::super::ticket_manager::send_message(&state, &id, content, body.attachments).await {
         Ok((task, _queued)) => Json(task).into_response(),
         Err(e) => err_resp(turn_start_error_status(&e), e),
     }
@@ -638,9 +629,9 @@ pub(super) async fn api_set_task_autonomy(
     }
     if mode == AutonomyMode::Turbo && !task.is_turbo_lead() && task.parent_task_id.is_none() {
         if let Some(refusal) =
-            super::super::turbo::lead_refusal(&state.db, task.project_id.as_deref())
+            super::super::turbo::switch_refusal(&state, &task)
         {
-            return Err((StatusCode::CONFLICT, refusal.to_string()));
+            return Err((StatusCode::CONFLICT, refusal));
         }
     }
     let updated = store::update_task(
@@ -668,6 +659,15 @@ pub(super) async fn api_set_task_autonomy(
         "task": final_task,
         "auto_resolved_decision_ids": resolved_ids
     })))
+}
+
+
+fn as_this_machine(state: &AppState, node_id: String) -> String {
+    if state.server.is_hub() && super::super::spawn::is_hub_node(&node_id) {
+        "local".to_string()
+    } else {
+        node_id
+    }
 }
 
 
@@ -702,7 +702,10 @@ pub(super) async fn api_set_task_node(
     {
         return Err((StatusCode::CONFLICT, machine_runs::MOVE_REFUSAL.to_string()));
     }
-    let normalized = normalize_requested_node_id(body.requested_node_id.as_deref());
+    let normalized = normalize_requested_node_id(body.requested_node_id.as_deref())
+        .map(|node_id| as_this_machine(&state, node_id));
+    refuse_hub_pick(&state, normalized.as_deref())
+        .map_err(|refusal| (StatusCode::CONFLICT, refusal))?;
     if normalized.is_some() {
         refuse_if_excluded(&state, normalized.as_deref())
             .map_err(|refusal| (StatusCode::CONFLICT, refusal))?;

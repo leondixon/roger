@@ -8,6 +8,10 @@ pub mod projects;
 pub mod settings;
 pub mod system;
 pub mod vault;
+pub mod view;
+pub(crate) mod view_sessions;
+#[cfg(test)]
+mod view_tests;
 pub mod workers;
 pub mod web;
 pub mod workspace;
@@ -15,6 +19,7 @@ pub mod ws;
 
 use crate::app::ServerState;
 use crate::coordination;
+#[cfg(feature = "desktop")]
 use crate::sandbox_mode;
 use axum::{
     http::StatusCode,
@@ -30,8 +35,9 @@ pub(super) const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
 pub fn build_router(state: impl Into<ServerState>) -> Router {
     let state = state.into();
-    Router::new()
+    let router = Router::new()
         .route("/api/ws", get(ws::ws_handler))
+        .merge(view::router())
         .merge(settings::router())
         .merge(crate::hub::router())
         .merge(crate::hub::phone_app::router())
@@ -50,9 +56,10 @@ pub fn build_router(state: impl Into<ServerState>) -> Router {
         .merge(crate::mcp::setup::routes::router())
         .merge(crate::mcp::server::router())
         .merge(crate::mcp::relay::router())
-        .merge(sandbox_mode::stand_in_router())
-        .merge(coordination::router(state.app.clone()))
-        .with_state(state)
+        .merge(coordination::router(state.app.clone()));
+    #[cfg(feature = "desktop")]
+    let router = router.merge(sandbox_mode::stand_in_router());
+    router.with_state(state)
 }
 
 pub(super) fn err_resp(status: StatusCode, msg: String) -> Response {

@@ -10,6 +10,7 @@ use crate::models::{AttachedContextItem, Chat, ToolCallRecord};
 use crate::runtime::build_team::{agent_for_model, lead_model};
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
+#[cfg(feature = "desktop")]
 use super::plan_explainer;
 use super::wakeups;
 use std::collections::{HashMap, HashSet};
@@ -421,6 +422,7 @@ impl OrchestratorCoordinator {
             .events
             .publish(ServerEvent::OrchestratorEvent(event.clone()));
         subthreads::on_event(state, &event);
+        #[cfg(feature = "desktop")]
         plan_explainer::on_event(state, &event);
         if event.triggers_wakeup() && !subthreads::is_subthread_event(&state.db, &event) {
             self.queue_wakeup(event);
@@ -1378,7 +1380,8 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
     let settings = state.db.get_settings().unwrap_or_default();
     let workers = state.db.list_worker_nodes().unwrap_or_default();
     let routing_instructions = settings.node_routing_instructions.trim();
-    if !workers.is_empty() || !routing_instructions.is_empty() {
+    let on_hub = state.server.is_hub();
+    if on_hub || !workers.is_empty() || !routing_instructions.is_empty() {
         let hw = crate::runtime::compute_monitor::local_hardware_profile();
         let mut local_specs = vec![format!("{}/{}", hw.os, hw.arch)];
         if let Some(gpu) = hw
@@ -1428,8 +1431,9 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
             "- Available execution nodes (pass `requested_node_id` on `task_spawn` / `task_spawn_subthreads`):"
                 .to_string(),
         );
+        let this_machine = if on_hub { "hub" } else { "local" };
         lines.push(format!(
-            "  - `local` — This machine ({})",
+            "  - `{this_machine}` — This machine ({})",
             local_specs.join(", ")
         ));
 
@@ -1515,31 +1519,44 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
             ));
         }
 
+        let example = if on_hub { "`node_...`" } else { "`node_...` or `\"local\"`" };
+        let named = if on_hub { "" } else { "`\"local\"`, " };
         if !routing_instructions.is_empty() {
-            lines.push(
-                "- User machine routing instructions (pass the best-matching node's exact ID — e.g. `node_...` or `\"local\"` — even if it is currently offline; Roger will automatically evaluate the 2nd-best online machine and ask the user for approval before running elsewhere. Omit `requested_node_id` or pass `\"auto\"` when no rule prefers a specific machine):"
-                    .to_string(),
-            );
+            lines.push(format!(
+                "- User machine routing instructions (pass the best-matching node's exact ID — e.g. {example} — even if it is currently offline; Roger will automatically evaluate the 2nd-best online machine and ask the user for approval before running elsewhere. Omit `requested_node_id` or pass `\"auto\"` when no rule prefers a specific machine):"
+            ));
             lines.push(format!("\"\"\"\n{routing_instructions}\n\"\"\""));
         } else {
-            lines.push(
-                "- Pass `requested_node_id` (`\"local\"`, `\"auto\"`, or a `node_...` ID) when the user explicitly requests a specific machine; otherwise omit it or pass `\"auto\"`."
-                    .to_string(),
-            );
+            lines.push(format!(
+                "- Pass `requested_node_id` ({named}`\"auto\"`, or a `node_...` ID) when the user explicitly requests a specific machine; otherwise omit it or pass `\"auto\"`."
+            ));
         }
     }
 
-    if let Some(hub) = state.server.hub_name() {
+    let hub = if on_hub {
+        state.server.machine_name()
+    } else {
+        state.server.hub_name()
+    };
+    if let Some(hub) = hub {
+        let which = if on_hub {
+            "this Roger, the always-on hub"
+        } else {
+            "the always-on Roger this one syncs with"
+        };
         lines.push(format!(
-            "- `hub` is {hub}, the always-on Roger this one syncs with. Pass `requested_node_id: \"hub\"` to `task_spawn` when the user wants a thread to run on {hub} itself."
+            "- `hub` is {hub}, {which}. Auto never runs a thread on it. Pass `requested_node_id: \"hub\"` to `task_spawn` only when the user names the hub or {hub}, never because of a routing rule, and check the machine list for what is enabled."
         ));
+        if on_hub && settings.local_no_project_work {
+            lines.push("- The hub is set to no project work, so `hub` cannot be picked.".to_string());
+        }
     }
 
     lines.extend([
         String::new(),
         "### Orchestrator MCP Tools (`roger-orchestrator`)".to_string(),
         "- Projects: `projects_list`".to_string(),
-        "- Threads: `task_spawn`, `task_spawn_subthreads`, `task_group`, `task_promote_worktree`, `task_list`, `task_get`, `task_send`, `task_diff`, `task_read_file`, `task_stop`, `task_cancel`, `task_block`, `task_unblock`".to_string(),
+        "- Threads: `task_spawn`, `task_spawn_subthreads`, `task_group`, `task_promote_worktree`, `task_list`, `task_get`, `task_send`, `task_diff`, `task_read_file`, `task_stop`, `task_cancel`, `task_delete`, `task_block`, `task_unblock`".to_string(),
         "- Cards & Artifacts: `task_decide`, `task_publish_decision`, `task_publish_artifact`".to_string(),
         "- MCP servers: `mcp_setup_open`".to_string(),
         "- Remote workers: `worker_pair_open`".to_string(),

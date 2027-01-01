@@ -205,6 +205,8 @@ Everything you need day to day is in **Settings**. These are for development and
 | `roger-text` | Fonts, markdown and diffs |
 | `roger-gpu` | The renderer, including the orbit |
 | `roger-state` | App state and the backend client |
+| `roger-phone` | The phone app's sessions, run by the backend, and the messages it exchanges with the page |
+| `roger-web` | The page on the phone: paints frames and sends touches |
 | `roger-shell` | macOS integration: menus, shortcuts, notifications, web views, updates |
 | `roger-test` | The off-screen test harness |
 | `roger-tokens` | Design tokens, read from `tokens/` |

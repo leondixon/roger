@@ -86,7 +86,7 @@ impl Link {
 }
 
 /// why: the app releases queued threads from a loop that tests do not start.
-fn keep_releasing(f: &Fixture) -> tokio::task::JoinHandle<()> {
+pub(super) fn keep_releasing(f: &Fixture) -> tokio::task::JoinHandle<()> {
     let state = f.state.clone();
     tokio::spawn(async move {
         loop {
@@ -116,7 +116,7 @@ async fn turbo_lead(f: &Fixture, local_slots: u32) -> OrchTask {
     f.get(&lead.id)
 }
 
-async fn start_slices(f: &Fixture, lead: &str, names: &[&str]) -> Vec<OrchTask> {
+pub(super) async fn start_slices(f: &Fixture, lead: &str, names: &[&str]) -> Vec<OrchTask> {
     let items: Vec<_> = names
         .iter()
         .map(|name| {
@@ -145,11 +145,11 @@ async fn start_slices(f: &Fixture, lead: &str, names: &[&str]) -> Vec<OrchTask> 
         .collect()
 }
 
-fn release(f: &Fixture, name: &str) {
+pub(super) fn release(f: &Fixture, name: &str) {
     std::fs::write(f.tmp.join(format!("release-{name}")), "").unwrap();
 }
 
-fn in_lead_branch(f: &Fixture, lead: &OrchTask, file: &str) -> bool {
+pub(super) fn in_lead_branch(f: &Fixture, lead: &OrchTask, file: &str) -> bool {
     let branch = lead.branch.as_deref().unwrap();
     git(&f.repo, &["ls-tree", "--name-only", branch])
         .lines()

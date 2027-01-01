@@ -1,10 +1,12 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CompactTab, CursorKind, Edges, FontWeight, IconKind, PixelSpriteKind, Role,
-    SettingsSection, SetupStep, ShellAction, UiAction,
+    Border, CompactTab, ComposerAction, CursorKind, Edges, FontKind, FontWeight, IconKind,
+    PixelSpriteKind, Role, SettingsSection, SetupStep, ShellAction, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{label, spacer};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
+use roger_protocol::ChatCommand;
+use roger_state::logic::integrations::slack_threads::total_slack_unread;
 use roger_state::ConnectionStatus;
 
 pub(crate) const TAB_BAR_HEIGHT: f32 = 56.0;
@@ -204,13 +206,69 @@ fn more_row(
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_lg)
         .child(Element::icon(icon, tokens.text_muted, 20.0))
-        .child(label(text, 15.0, FontWeight::Medium, tokens.text_primary))
-        .child(spacer())
+        .child(
+            Element::text(
+                text,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 15.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.3,
+                    color: tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )
+            .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+        )
         .child(Element::icon(
             IconKind::ChevronRight,
             tokens.text_muted,
             16.0,
         ))
+}
+
+fn slack_row(ctx: &RenderCtx<'_>) -> Element {
+    let mut row = more_row(
+        ctx,
+        "compact-more-slack",
+        "Slack",
+        IconKind::MessageSquare,
+        UiAction::ToggleSlackPanel,
+    );
+    let unread = total_slack_unread(&ctx.state.slack_threads);
+    if unread > 0 {
+        let chevron = row.children.len() - 1;
+        row.children.insert(
+            chevron,
+            label(
+                format!("{unread} new"),
+                13.0,
+                FontWeight::SemiBold,
+                ctx.tokens.accent_text,
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        );
+        row = row.with_label(format!("Slack, {unread} new"));
+    }
+    row
+}
+
+fn reset_row(ctx: &RenderCtx<'_>) -> Element {
+    let resetting = ctx.state.is_loading(ChatCommand::ResetOrchestrator {});
+    let row = more_row(
+        ctx,
+        "compact-more-reset",
+        "Start a fresh Orchestrator session",
+        IconKind::RotateCcw,
+        ComposerAction::NewSession.into(),
+    )
+    .with_disabled(resetting);
+    if resetting {
+        row.with_effects(0.5, 0.0, 0.0)
+    } else {
+        row
+    }
 }
 
 pub(crate) fn more_surface(ctx: &RenderCtx<'_>) -> Element {
@@ -232,13 +290,7 @@ pub(crate) fn more_surface(ctx: &RenderCtx<'_>) -> Element {
             ctx.tokens.text_strong,
         ));
     if ctx.state.slack_configured() {
-        list = list.child(more_row(
-            ctx,
-            "compact-more-slack",
-            "Slack",
-            IconKind::MessageSquare,
-            UiAction::ToggleSlackPanel,
-        ));
+        list = list.child(slack_row(ctx));
     }
     list.child(more_row(
         ctx,
@@ -254,10 +306,7 @@ pub(crate) fn more_surface(ctx: &RenderCtx<'_>) -> Element {
         IconKind::Cpu,
         UiAction::OpenSetup(SetupStep::Models),
     ))
-}
-
-fn pending_row(ctx: &RenderCtx<'_>) -> Option<Element> {
-    crate::features::composer::launcher::echo(ctx)
+    .child(reset_row(ctx))
 }
 
 pub(crate) fn surface(ctx: &RenderCtx<'_>, plain: bool) -> Vec<Element> {
@@ -265,10 +314,7 @@ pub(crate) fn surface(ctx: &RenderCtx<'_>, plain: bool) -> Vec<Element> {
         return vec![super::new_thread::sheet(ctx)];
     }
     match ctx.state.features.shell.compact_tab {
-        CompactTab::Threads => pending_row(ctx)
-            .into_iter()
-            .chain([crate::features::dock::dock(ctx)])
-            .collect(),
+        CompactTab::Threads => vec![crate::features::dock::dock(ctx)],
         CompactTab::Cards => vec![crate::features::cards::build_card_deck_stage(ctx)],
         CompactTab::Orbit => crate::features::orbit::build_orbit_stage(ctx, plain),
         CompactTab::Linear => crate::features::linear::elements(ctx)

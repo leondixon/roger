@@ -321,7 +321,7 @@ mod tests {
         assert_eq!(no_tests, Vec::<String>::new());
         assert_eq!(
             affected(&["crates/roger-views/src/lib.rs", "docs/domain.md"]),
-            ["roger-app", "roger-test", "roger-views", "roger-web"]
+            ["roger-app", "roger-backend", "roger-phone", "roger-test", "roger-views", "roger-web"]
         );
         assert!(affected(&["tokens/default.toml"]).contains(&"roger-tokens".to_string()));
         assert_eq!(affected(&["scripts/build-linux-backend.sh"]), ["roger-app"]);

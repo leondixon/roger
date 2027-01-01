@@ -1380,6 +1380,7 @@ pub enum UiAction {
     ToggleGuideUnranked,
     ToggleGuideSkip,
     ToggleCardAutonomy(String),
+    ToggleCardTurbo(String),
     SetTaskNode {
         task_id: String,
         node_id: Option<String>,
@@ -1565,7 +1566,7 @@ pub enum KeyCode {
     Char(char),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InputEvent {
     PointerMove(Point),
     PointerDown {
@@ -1584,6 +1585,10 @@ pub enum InputEvent {
         /// why: trackpads report exact pixels and their own momentum; wheel notches get smoothed.
         precise: bool,
         modifiers: Modifiers,
+    },
+    PanStart(Point),
+    PanEnd {
+        cancelled: bool,
     },
     TextInput(String),
     KeyDown {

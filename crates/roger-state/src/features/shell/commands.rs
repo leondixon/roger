@@ -11,6 +11,7 @@ impl AppState {
         }
         let leaving_linear = self.features.shell.compact_tab == CompactTab::Linear;
         self.features.shell.compact_tab = tab;
+        self.features.cards.confirm_close = None;
         match tab {
             CompactTab::Cards => {
                 self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
@@ -26,6 +27,18 @@ impl AppState {
             CompactTab::Threads | CompactTab::More => {}
         }
         if leaving_linear && tab != CompactTab::Linear && self.linear_pane_open {
+            self.linear_pane_open = false;
+        }
+    }
+
+    /// why: the canvas mode is left alone, because the Mac layout follows it and not the tab.
+    pub(crate) fn bring_cards_forward(&mut self) {
+        if self.features.shell.new_thread_open {
+            self.remember_new_thread_draft();
+            self.close_new_thread();
+        }
+        let left = std::mem::replace(&mut self.features.shell.compact_tab, CompactTab::Cards);
+        if left == CompactTab::Linear {
             self.linear_pane_open = false;
         }
     }

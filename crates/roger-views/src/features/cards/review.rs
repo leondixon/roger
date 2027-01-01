@@ -4,8 +4,10 @@ mod run;
 
 use super::controls::{thread_controls, Notice};
 use super::live::status_line;
+use super::progress::progress;
 use super::steps::steps;
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
+use super::head::compact_head;
 use crate::features::cards::{flat_composer, measure_head_text, model_flag, wrap_head_items, HeadItem};
 use crate::features::composer::Composer;
 use crate::features::status_chips::{relations_strip, status_chip, status_linked_text, status_marks};
@@ -203,6 +205,7 @@ pub fn build_review_card(
             Notice::Resumed => true,
             _ => false,
         }))
+        .children(progress(ctx, task))
         .child(steps(ctx, task));
     body = body.children(card.suggestions());
     body = body.children(card.warning());
@@ -357,6 +360,7 @@ impl<'a, 'c> Card<'a, 'c> {
                 width,
             ));
         }
+        let before_ticket = items.len();
         if let Some(key) = assigned_issue_key(task) {
             let width = measure_head_text(key, FontKind::Sans.normal(), 11.0, FontWeight::SemiBold);
             items.push(HeadItem::new(
@@ -399,6 +403,7 @@ impl<'a, 'c> Card<'a, 'c> {
                 ));
             }
         }
+        let ticket_at = (items.len() > before_ticket).then_some(before_ticket);
         let auto_fix = is_auto_fix_task(task);
         for source in &task.source_task_ids {
             let name = ctx.state.format_source_thread_ref(source);
@@ -514,14 +519,32 @@ impl<'a, 'c> Card<'a, 'c> {
             || task.merged_at.is_some()
             || task.acknowledged_at.is_some();
         if !settled {
-            right = right.child(mode_toggle(
+            right = right.child(crate::features::cards::head::with_turbo_click(ctx, mode_toggle(
                 "card-autonomy-toggle",
                 ctx.state.autonomy_tag(&task.id),
                 ctx.state.is_autonomous(&task.id),
                 UiAction::ToggleCardAutonomy(task.id.clone()),
                 ctx.is_hovered("card-autonomy-toggle"),
                 tokens,
-            ));
+            ), &task.id));
+        }
+        if ctx.is_compact() {
+            let mut lead = items;
+            let mut chips = lead.split_off(1);
+            if let Some(at) = ticket_at {
+                lead.push(chips.remove(at - 1));
+            }
+            let elements = |items: Vec<HeadItem>| items.into_iter().map(|i| i.element).collect();
+            let head = compact_head(
+                ctx,
+                "card-head",
+                &task.id,
+                elements(lead),
+                vec![right],
+                None,
+                elements(chips),
+            );
+            return head.children(super::head::node_menu(ctx, task));
         }
         let pos_text = format!("{} / {total}", index + 1);
         right = right.child(

@@ -808,22 +808,43 @@ impl AppState {
         }
     }
 
+    fn has_another_question(&self, card: &DeckCard) -> bool {
+        self.decisions.iter().any(|d| {
+            d.task_id == card.task_id
+                && d.status == "pending"
+                && Some(&d.id) != card.decision_id.as_ref()
+        })
+    }
+
+    fn picks_version(&self, card: &DeckCard) -> bool {
+        card.decision_id
+            .as_deref()
+            .and_then(|id| self.decision_by_id(id))
+            .is_some_and(|decision| decision.is_version_choice())
+    }
+
+    pub(crate) fn ask_close(&mut self, card_id: String) -> Option<BackendEffect> {
+        let cards = self.deck_cards();
+        let card = cards.iter().find(|card| card.id == card_id)?;
+        let ends_thread = matches!(card.kind, DeckCardKind::Plan | DeckCardKind::Decision)
+            && !self.has_another_question(card)
+            && !self.picks_version(card);
+        if !ends_thread {
+            return self.dismiss_deck_card(card_id);
+        }
+        self.features.cards.confirm_close = Some(card_id);
+        None
+    }
+
     pub(crate) fn dismiss_deck_card(&mut self, card_id: String) -> Option<BackendEffect> {
         self.keep_viewed_card();
         let cards = self.deck_cards();
         let index = cards.iter().position(|c| c.id == card_id)?;
         let viewed = index == self.selected_deck_index.min(cards.len() - 1);
         let card = cards.into_iter().nth(index)?;
-        let waiting = self.decisions.iter().any(|d| {
-            d.task_id == card.task_id
-                && d.status == "pending"
-                && Some(&d.id) != card.decision_id.as_ref()
-        });
-        let picks_version = card
-            .decision_id
-            .as_deref()
-            .and_then(|id| self.decision_by_id(id))
-            .is_some_and(|decision| decision.is_version_choice());
+        self.features.cards.confirm_close = None;
+        let waiting = self.has_another_question(&card);
+        let picks_version = self.picks_version(&card);
         let notice = match card.kind {
             _ if picks_version => "Card dismissed — nothing was changed",
             DeckCardKind::Plan if !waiting => "Plan dismissed — thread closed",

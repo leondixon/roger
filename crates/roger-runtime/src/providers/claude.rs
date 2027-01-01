@@ -476,6 +476,7 @@ pub fn claude_stream_line_text(
                                 .unwrap_or("tool");
                             Ok(Some(format!("\n_[Using tool: {name}]_\n")))
                         }
+                        Some("text") if emitted_any => Ok(Some("\n\n".to_string())),
                         _ => Ok(None),
                     }
                 }
@@ -504,7 +505,13 @@ pub fn claude_stream_line_text(
                 .flatten()
             {
                 match block.get("type").and_then(Value::as_str) {
-                    Some("text") => out.push_str(block.get("text").and_then(Value::as_str).unwrap_or("")),
+                    Some("text") => {
+                        let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                        if !text.is_empty() && (emitted_any || !out.is_empty()) {
+                            out.push_str("\n\n");
+                        }
+                        out.push_str(text);
+                    }
                     Some("tool_use") => {
                         let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
                         out.push_str(&format!("\n_[Using tool: {name}]_\n"));

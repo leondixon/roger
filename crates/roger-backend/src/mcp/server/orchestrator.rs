@@ -2,10 +2,12 @@ use crate::coordination::orchestrator::autonomy::{self, DecisionPolicy};
 use crate::coordination::orchestrator::blockers;
 use crate::coordination::orchestrator::build_teams;
 use crate::coordination::orchestrator::bus::resolve_agent_for_model_switch;
+use crate::coordination::orchestrator::decisions::{check_replaceable, close_replaced_card};
 use crate::coordination::orchestrator::domain_context;
 use crate::coordination::orchestrator::fallback;
 use crate::coordination::orchestrator::handoff;
 use crate::coordination::orchestrator::loop_runner;
+use crate::coordination::orchestrator::nodes::refuse_hub_pick;
 use crate::coordination::orchestrator::presets;
 use crate::coordination::orchestrator::routes::{
     capture_task_git_diff, discard_unstarted_task, read_artifact_text, read_safe_workspace_text,
@@ -13,7 +15,6 @@ use crate::coordination::orchestrator::routes::{
 };
 use crate::coordination::orchestrator::runner::{
     ensure_task_worktree, promote_task_worktree, refuse_if_excluded, resolve_task_workspace,
-    send_or_queue_task_message,
 };
 use crate::coordination::orchestrator::settle::{has_unmerged_changes, settle_finished_task};
 use crate::coordination::orchestrator::spawn::{self, SpawnTaskRequest};
@@ -67,6 +68,7 @@ pub struct OrchestratorMcpQuery {
     pub role: Option<String>,
 }
 
+const REPLACES_DECISION_HELP: &str = "ID of this thread's waiting decision or plan card that this one corrects. The old card is closed when this one is shown.";
 const ARTIFACT_LINK_HELP: &str = "Link the words that mention an attached artifact as `[the events board](artifact:<ref>)`.";
 const TASK_COMPLETE_TOOL_DESC: &str = "Mark this task complete with a plain-English, domain-first outcome summary for the Review Card (Capabilities Added, Data Contracts when changed, and a compact `> [!TIP]` Why / Mental model note — attach structured `test_results` artifacts for test/check pills instead of a verbose Verification bullet list, omit empty sections, and skip file-by-file edit lists). task_id defaults to the caller's task.";
 
@@ -112,7 +114,16 @@ fn decision_options_schema() -> Value {
                 "label": { "type": "string" },
                 "description": { "type": "string" },
                 "recommended": { "type": "boolean" },
-                "terminal_command": { "type": "string", "description": "Optional single-line command to run in a live Terminal Card on this thread's machine when the user picks or opens terminal on this option (e.g. 'npx vercel login')." }
+                "terminal_command": { "type": "string", "description": "Optional single-line command to run in a live Terminal Card on this thread's machine when the user picks or opens terminal on this option (e.g. 'npx vercel login')." },
+                "routing": {
+                    "type": "object",
+                    "description": "Choosing this option switches this thread's preset and/or difficulty and resumes it on that. Set at least one of the two.",
+                    "properties": {
+                        "preset": { "type": "string", "description": "Preset name, e.g. 'Gemini'." },
+                        "slot": { "type": "string", "enum": worker_slot_enum_json(), "description": "Difficulty. Omit to keep the current one." }
+                    },
+                    "additionalProperties": false
+                }
             },
             "required": ["id", "label"],
             "additionalProperties": false
@@ -217,6 +228,7 @@ fn status_get_tool() -> ToolDef {
     )
 }
 
+#[cfg(feature = "desktop")]
 fn worker_pair_open_tool() -> ToolDef {
     ToolDef::new(
         "worker_pair_open",
@@ -244,6 +256,7 @@ fn phone_app_open_tool() -> ToolDef {
     )
 }
 
+#[cfg(feature = "desktop")]
 fn terminal_open_tool() -> ToolDef {
     ToolDef::new(
         "terminal_open",
@@ -263,6 +276,7 @@ fn terminal_open_tool() -> ToolDef {
     )
 }
 
+#[cfg(feature = "desktop")]
 fn vault_request_secret_tool() -> ToolDef {
     ToolDef::new(
         "vault_request_secret",
@@ -284,6 +298,7 @@ fn vault_request_secret_tool() -> ToolDef {
     )
 }
 
+#[cfg(feature = "desktop")]
 fn vault_prepare_drop_tool() -> ToolDef {
     ToolDef::new(
         "vault_prepare_drop",
@@ -298,6 +313,7 @@ fn vault_prepare_drop_tool() -> ToolDef {
     )
 }
 
+#[cfg(feature = "desktop")]
 fn vault_capture_drop_tool() -> ToolDef {
     ToolDef::new(
         "vault_capture_drop",
@@ -518,7 +534,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                         "items": { "type": "string" },
                         "description": "Linked source research thread IDs (or ticket IDs like R-244) whose summaries, sub-threads, and artifacts are seeded into the prompt and become readable via task_get_source."
                     },
-                    "requested_node_id": { "type": "string", "description": "Optional execution node target: 'auto', 'local', 'hub' (the always-on hub itself), a paired worker node id ('node_...'), or 'every' to do one action without a repository on every machine, with one thread per machine and one card." }
+                    "requested_node_id": { "type": "string", "description": "Optional execution node target: 'auto', 'local', 'hub', a paired worker node id ('node_...'), or 'every' to do one action without a repository on every machine, with one thread per machine and one card. Use 'hub' only when the user names the hub (its machine name counts), never because of a routing rule, and check the machine list in your context for what is enabled. On the hub, 'local' means 'auto'." }
                 },
                 "required": ["title"],
                 "additionalProperties": false
@@ -540,7 +556,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "unclassified_reason": { "type": "string" },
                     "routing_slot": { "type": "string", "enum": worker_slot_enum_json() },
                     "parent_task_id": { "type": "string", "description": "Existing thread to add the sub-threads to, instead of title, goal and project_id." },
-                    "requested_node_id": { "type": "string", "description": "Optional execution node target for the parent and its sub-threads: 'auto', 'local', or a paired worker node id ('node_...')." },
+                    "requested_node_id": { "type": "string", "description": "Optional execution node target for the parent and its sub-threads: 'auto', 'local', or a paired worker node id ('node_...'). On the hub, 'local' means 'auto'; use 'hub' only when the user names the hub." },
                     "items": subthread_items_schema()
                 },
                 "required": ["items"],
@@ -667,7 +683,8 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "summary": { "type": "string", "description": ARTIFACT_LINK_HELP },
                     "options": decision_options_schema(),
                     "questions": decision_questions_schema(),
-                    "artifacts": artifact_schema()
+                    "artifacts": artifact_schema(),
+                    "replaces_decision_id": { "type": "string", "description": REPLACES_DECISION_HELP }
                 },
                 "required": ["task_id"],
                 "additionalProperties": false
@@ -737,7 +754,19 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "task_cancel",
-            "Cancel an Orchestrator task and stop any active turn.",
+            "Cancel an Orchestrator task and stop any active turn, on whichever machine it runs.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_delete",
+            "Delete a thread and its sub-threads for good, on whichever machine it runs. This also removes its worktree and branch, including work that was never merged. Use it only when the user asked to delete that thread; use task_cancel to just end one.",
             json!({
                 "type": "object",
                 "properties": {
@@ -779,11 +808,16 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
             }),
         ),
         status_get_tool(),
+        #[cfg(feature = "desktop")]
         worker_pair_open_tool(),
+        #[cfg(feature = "desktop")]
         terminal_open_tool(),
         phone_app_open_tool(),
+        #[cfg(feature = "desktop")]
         vault_request_secret_tool(),
+        #[cfg(feature = "desktop")]
         vault_prepare_drop_tool(),
+        #[cfg(feature = "desktop")]
         vault_capture_drop_tool(),
     ]
 }
@@ -893,6 +927,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                     "options": decision_options_schema(),
                     "questions": decision_questions_schema(),
                     "artifacts": artifact_schema(),
+                    "replaces_decision_id": { "type": "string", "description": REPLACES_DECISION_HELP },
                     "work_key": { "type": "string", "description": "Linear issue key (e.g. 'ABC-123') to assign to this thread. Set only when the user told this thread to take the issue on itself." }
                 },
                 "additionalProperties": false
@@ -971,11 +1006,16 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
             }),
         ),
         status_get_tool(),
+        #[cfg(feature = "desktop")]
         worker_pair_open_tool(),
+        #[cfg(feature = "desktop")]
         terminal_open_tool(),
         phone_app_open_tool(),
+        #[cfg(feature = "desktop")]
         vault_request_secret_tool(),
+        #[cfg(feature = "desktop")]
         vault_prepare_drop_tool(),
+        #[cfg(feature = "desktop")]
         vault_capture_drop_tool(),
     ]
 }
@@ -1184,6 +1224,84 @@ fn parse_questions_input(args: &Value) -> Result<Vec<OrchDecisionQuestion>, Stri
         .map_err(|e| format!("Invalid 'questions' array: {e}"))
 }
 
+fn all_options<'a>(
+    options: &'a [OrchDecisionOption],
+    questions: &'a [OrchDecisionQuestion],
+) -> impl Iterator<Item = &'a OrchDecisionOption> {
+    options.iter().chain(questions.iter().flat_map(|q| &q.options))
+}
+
+fn check_option_routing<'a>(
+    db: &Database,
+    task: &OrchTask,
+    options: impl Iterator<Item = &'a OrchDecisionOption>,
+) -> Result<(), String> {
+    for option in options {
+        let Some(pick) = &option.routing else {
+            continue;
+        };
+        let label = option.label.trim();
+        if pick.slot.is_none() && pick.preset.as_deref().is_none_or(|p| p.trim().is_empty()) {
+            return Err(format!(
+                "Option '{label}': 'routing' needs a preset, a slot, or both"
+            ));
+        }
+        presets::resolve_pick(db, task, pick).map_err(|e| format!("Option '{label}': {e}"))?;
+    }
+    Ok(())
+}
+
+fn word_phrase(text: &str) -> String {
+    let lower = text.to_lowercase().replace('’', "'");
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .map(|word| word.trim_matches('\''))
+        .filter(|word| !word.is_empty())
+        .collect();
+    format!(" {} ", words.join(" "))
+}
+
+fn promises_model_change(label: &str, preset_names: &[String]) -> bool {
+    const NEGATIONS: [&str; 7] = ["keep", "stay", "don't", "dont", "do not", "not", "never"];
+    const VERBS: [&str; 7] = [
+        "switch", "move", "change", "run", "continue", "use", "resume",
+    ];
+    const MODEL_WORDS: [&str; 8] = [
+        "claude",
+        "gemini",
+        "opus",
+        "sonnet",
+        "haiku",
+        "antigravity",
+        "model",
+        "routing chip",
+    ];
+    let label = word_phrase(label);
+    let has = |phrase: &str| label.contains(&word_phrase(phrase));
+    !NEGATIONS.into_iter().any(has)
+        && VERBS.into_iter().any(has)
+        && (MODEL_WORDS.into_iter().any(has) || preset_names.iter().any(|name| has(name)))
+}
+
+fn routing_warnings<'a>(
+    db: &Database,
+    options: impl Iterator<Item = &'a OrchDecisionOption>,
+) -> Result<Vec<String>, String> {
+    let preset_names: Vec<String> = presets::all_presets(db, &db.get_settings()?)
+        .into_iter()
+        .map(|preset| preset.name)
+        .collect();
+    Ok(options
+        .filter(|o| o.routing.is_none() && promises_model_change(&o.label, &preset_names))
+        .map(|o| {
+            format!(
+                "Option '{}' reads as a model switch but has no `routing`, so choosing it does not change this thread's model.",
+                o.label.trim()
+            )
+        })
+        .collect())
+}
+
 fn parse_ids_input(args: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -1384,6 +1502,14 @@ fn load_task(db: &Database, id: &str) -> Result<OrchTask, String> {
     store::get_task(db, id)?.ok_or_else(|| format!("Task '{id}' not found"))
 }
 
+/// why: on the hub an agent writing `local` means nowhere in particular; only `hub` names it.
+fn agent_node_arg(state: &AppState, args: &Value) -> Option<String> {
+    arg_str(args, "requested_node_id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .filter(|s| !(state.server.is_hub() && s.eq_ignore_ascii_case("local")))
+}
+
 async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<Value, String> {
     if let Some(parent_id) = arg_str(args, "parent_task_id") {
         return spawn_own_subthreads(state, &parent_id, args).await;
@@ -1414,9 +1540,7 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
         .take_pending_launcher_node()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let arg_node = arg_str(args, "requested_node_id")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let arg_node = agent_node_arg(state, args);
     let requested_node_id = match pending_launcher_node {
         Some(pin) if !pin.eq_ignore_ascii_case("auto") => Some(pin),
         pending => arg_node.or(pending),
@@ -1434,6 +1558,7 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
         }
         other => other,
     };
+    refuse_hub_pick(state, requested_node_id.as_deref())?;
     if requested_node_id.is_some() {
         refuse_if_excluded(state, requested_node_id.as_deref())?;
     }
@@ -2312,7 +2437,24 @@ async fn execute_decision_request_inner(state: &AppState, task_id: &str, args: &
     if kind == "versions" {
         return ToolOutput::err("Invalid decision kind 'versions'");
     }
+    let replaces = arg_str(args, "replaces_decision_id");
+    if let Some(old) = &replaces {
+        if kind == "results" {
+            return ToolOutput::err("A results card can't replace another card");
+        }
+        if let Err(e) = check_replaceable(&state.db, &task.id, old) {
+            return ToolOutput::err(e);
+        }
+    }
     if kind == "results" {
+        if list_arg(args, "options")
+            .iter()
+            .any(|option| !option["routing"].is_null())
+        {
+            return ToolOutput::err(
+                "A results card can't take `routing` on its options: they pick sub-threads. Offer a model switch on a 'decision' or 'plan' card.",
+            );
+        }
         if let Err(e) = check_card_links(&state.db, &task.id, args, &[]) {
             return ToolOutput::err(e);
         }
@@ -2343,6 +2485,13 @@ async fn execute_decision_request_inner(state: &AppState, task_id: &str, args: &
     if let Err(e) = check_card_links(&state.db, &task.id, args, &art_inputs) {
         return ToolOutput::err(e);
     }
+    if let Err(e) = check_option_routing(&state.db, &task, all_options(&options, &questions)) {
+        return ToolOutput::err(e);
+    }
+    let mut routing_warnings = match routing_warnings(&state.db, all_options(&options, &questions)) {
+        Ok(w) => w,
+        Err(e) => return ToolOutput::err(e),
+    };
     match parse_work_key_input(args) {
         Ok(Some(_)) if task.parent_task_id.is_some() => {
             return ToolOutput::err("A sub-thread can't take an issue. Its parent thread can.");
@@ -2384,6 +2533,12 @@ async fn execute_decision_request_inner(state: &AppState, task_id: &str, args: &
         Ok(a) => a,
         Err(e) => return ToolOutput::err(e),
     };
+
+    if let Some(old) = &replaces {
+        if let Err(e) = close_replaced_card(state, old).await {
+            return ToolOutput::err(e);
+        }
+    }
 
     if let Err(e) = subthreads::resolve_pending_results_for_transition(
         state,
@@ -2459,14 +2614,18 @@ async fn execute_decision_request_inner(state: &AppState, task_id: &str, args: &
                 ));
             }
         }
-        let output = ToolOutput::ok_json(&json!({
+        let mut result = json!({
             "auto_resolved": true,
             "autonomy_mode": "full",
             "policy_reason": reason,
             "decision": resolved,
             "artifacts": artifacts,
             "instruction": instruction
-        }));
+        });
+        if !routing_warnings.is_empty() {
+            result["routing_warnings"] = json!(routing_warnings);
+        }
+        let output = ToolOutput::ok_json(&result);
         return with_status_warnings(state, output, &card_texts(args, &artifacts));
     }
 
@@ -2497,10 +2656,18 @@ async fn execute_decision_request_inner(state: &AppState, task_id: &str, args: &
         },
     );
 
-    let output = ToolOutput::ok_json(&json!({
+    let mut result = json!({
         "decision": decision,
         "artifacts": artifacts
-    }));
+    });
+    if !routing_warnings.is_empty() {
+        routing_warnings.push(format!(
+            "If you meant a switch, call again with `routing` on that option, e.g. {{ \"preset\": \"Gemini\" }}, and `replaces_decision_id` set to '{}', so this card is replaced rather than shown twice.",
+            decision.id
+        ));
+        result["routing_warnings"] = json!(routing_warnings);
+    }
+    let output = ToolOutput::ok_json(&result);
     with_status_warnings(state, output, &card_texts(args, &artifacts))
 }
 
@@ -2524,6 +2691,7 @@ async fn present_results(
             description: verdict.description,
             recommended: verdict.recommended,
             terminal_command: None,
+            routing: None,
         })
         .collect();
     let summary = arg_str_raw(args, "summary").unwrap_or_default();
@@ -2578,15 +2746,20 @@ async fn execute_tool(
             execute_models_preset_manage(state, &args)
         }
         "status_get" => execute_status_get(state, &args).await,
+        #[cfg(feature = "desktop")]
         "worker_pair_open" => state.worker_pair_cards.open_tool(state, auth, &args),
+        #[cfg(feature = "desktop")]
         "terminal_open" => state.terminal_cards.open_tool(state, auth, &args),
         "phone_app_open" => Box::pin(state.phone_app.open_tool(state, auth)).await,
+        #[cfg(feature = "desktop")]
         "vault_request_secret" => {
             Box::pin(state.vault_cards.tool_request_secret(state, auth, &args)).await
         }
+        #[cfg(feature = "desktop")]
         "vault_prepare_drop" => {
             Box::pin(state.vault_cards.tool_prepare_drop(state, auth, &args)).await
         }
+        #[cfg(feature = "desktop")]
         "vault_capture_drop" => {
             Box::pin(state.vault_cards.tool_capture_drop(state, auth, &args)).await
         }
@@ -2664,7 +2837,7 @@ async fn execute_tool(
                 block_note: arg_str_raw(&args, "block_note"),
                 autonomy_mode,
                 loop_config,
-                requested_node_id: arg_str(&args, "requested_node_id"),
+                requested_node_id: agent_node_arg(state, &args),
                 repo_id: None,
                 consume_pending_launcher_node: true,
                 started_from: None,
@@ -2927,7 +3100,14 @@ async fn execute_tool(
                 }
                 Err(e) => return ToolOutput::err(e),
             }
-            match send_or_queue_task_message(state.app.clone(), task_id, content, Vec::new()).await {
+            match crate::coordination::orchestrator::ticket_manager::send_message(
+                &state.app,
+                &task_id,
+                content,
+                Vec::new(),
+            )
+            .await
+            {
                 Ok((task, queued)) => ToolOutput::ok_json(&json!({
                     "task": task,
                     "started": !queued,
@@ -2955,6 +3135,7 @@ async fn execute_tool(
                 resume,
                 Vec::new(),
                 model.as_deref(),
+                None,
                 None,
             )
             .await
@@ -3320,6 +3501,17 @@ async fn execute_tool(
             };
             match subthreads::cancel_with_subthreads(state, &task_id).await {
                 Ok(Some(task)) => ToolOutput::ok_json(&task),
+                Ok(None) => ToolOutput::err(format!("Task '{task_id}' not found")),
+                Err(e) => ToolOutput::err(e),
+            }
+        }
+        "task_delete" => {
+            let task_id = match arg_required_str(&args, &["task_id", "id"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            match subthreads::delete_with_subthreads(state, &task_id).await {
+                Ok(Some(deleted)) => ToolOutput::ok_json(&deleted),
                 Ok(None) => ToolOutput::err(format!("Task '{task_id}' not found")),
                 Err(e) => ToolOutput::err(e),
             }

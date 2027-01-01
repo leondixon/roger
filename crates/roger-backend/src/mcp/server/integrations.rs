@@ -112,6 +112,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
                 "additionalProperties": false
             }),
         ),
+        #[cfg(feature = "desktop")]
         ToolDef::new(
             "workspace_repo_card",
             "Propose a change to which GitHub repositories are in which Roger workspace: add a repo to a workspace, create a new workspace with it, or remove it from one. This only opens a confirmation card. Nothing changes until the user confirms on the card, and they may cancel, so never say the change is done.",
@@ -439,6 +440,7 @@ async fn execute_tool(
                 Err(e) => ToolOutput::err(e),
             }
         }
+        #[cfg(feature = "desktop")]
         "workspace_repo_card" => state.workspace_repo_cards.open_tool(state, auth, &args).await,
         "browser_capture" => {
             let url = match arg_required_str(&args, &["url"]) {

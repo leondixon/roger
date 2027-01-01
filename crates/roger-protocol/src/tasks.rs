@@ -261,6 +261,52 @@ pub struct OrchLoopState {
     pub last_check: Option<OrchLoopCheckResult>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    #[default]
+    Pending,
+    InProgress,
+    Completed,
+    Skipped,
+    Failed,
+}
+
+impl StepState {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "in_progress" | "in-progress" | "running" | "active" => Self::InProgress,
+            "completed" | "done" | "complete" => Self::Completed,
+            "skipped" | "cancelled" => Self::Skipped,
+            "failed" | "error" => Self::Failed,
+            _ => Self::Pending,
+        }
+    }
+
+    pub fn is_done(self) -> bool {
+        matches!(self, Self::Completed | Self::Skipped)
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Skipped | Self::Failed)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct OrchTaskStep {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub state: StepState,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub anchor_message_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct OrchTask {
     pub id: String,
@@ -382,6 +428,8 @@ pub struct OrchTask {
     pub vault_secret_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_run: Option<MachineRun>,
+    #[serde(default)]
+    pub steps: Vec<OrchTaskStep>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -684,6 +732,8 @@ pub struct OrchTaskMergeResponse {
     pub cancelled: bool,
     #[serde(default)]
     pub rebased_in_thread: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -702,6 +752,8 @@ pub struct DeleteTaskResponse {
     pub deleted_ids: Vec<String>,
     #[serde(default)]
     pub cleaned_worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

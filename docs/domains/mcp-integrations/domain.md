@@ -47,8 +47,8 @@ UI (/api/ws approval:respond | POST /api/approvals/{id}/respond) ──► Appro
 - **Enforced boundaries (`scripts/lint-boundaries.py`)**:
   - Crate layer: `roger-integrations` -> `{roger-protocol, roger-backend-models, roger-workspace, roger-db}` only (no `roger-runtime`, `roger-sync`, or `roger-backend`; publishes via `CoreEventPublisher`).
   - `roger-mcp` sits below `roger-worker` and `roger-coordination`, and never uses `roger-backend`. Tracked legacy exception: `mcp -> sync` (1) in `roger-backend`.
-- **Key store:** the server asks for the key files outside the data folder with `secrets::use_system_key()`; without that call the key is a file in the data folder, so tests never touch the real key or the Keychain. `secrets/legacy_keychain.rs` moves an old macOS Keychain key into the key file once, then deletes the item; nothing writes to the Keychain.
-- **Key failures:** a missing, damaged or wrong key, or a file other users can open, is an error that names the file, and saved entries are never overwritten. `roger-backend secrets reset [--data-dir <dir>] [--force]` moves unreadable saved keys aside.
+- **Key store:** the server asks for the key files outside the data folder with `secrets::use_system_key()`; without that call the key is a file in the data folder, so tests never touch the real key. Nothing uses the macOS Keychain.
+- **Key failures:** a missing, damaged or wrong key, or a file other users can open, is an error that names the file, and saved entries are never overwritten. `roger-backend secrets reset [--data-dir <dir>]` moves unreadable saved keys aside.
 
 ### Links
 

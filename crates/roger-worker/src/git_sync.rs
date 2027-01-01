@@ -910,6 +910,7 @@ pub async fn apply_bundle(
     ensure_bare_repo(&bare, base_sha.and_then(object_format_of)).await?;
     sync_loose_objects_to_disk(&bare).await?;
 
+    let in_use = checked_out_refs(&bare).await?;
     if !bundle_bytes.is_empty() {
         restore_empty_objects(&bare, ObjectSource::Bundle(bundle_bytes)).await?;
         // why: streaming via stdin avoids writing large temp bundles on a tight worker disk.
@@ -929,6 +930,7 @@ pub async fn apply_bundle(
                 let refname = refname.trim();
                 if refname.starts_with("refs/")
                     && !refname.contains('\0')
+                    && !in_use.contains(refname)
                     && validate_commit_ish(sha).is_ok()
                 {
                     updates.extend_from_slice(b"update ");
@@ -964,7 +966,9 @@ pub async fn apply_bundle(
         if let Some(branch) = base_branch.map(str::trim).filter(|s| !s.is_empty()) {
             let valid_branch = validate_branch_name(branch)?;
             let target_ref = format!("refs/heads/{valid_branch}");
-            run_git_cmd(Some(&bare), &["update-ref", &target_ref, valid_sha], 10).await?;
+            if !in_use.contains(&target_ref) {
+                run_git_cmd(Some(&bare), &["update-ref", &target_ref, valid_sha], 10).await?;
+            }
         }
     }
 
@@ -1264,6 +1268,90 @@ pub async fn commit_dirty_worktree(wt_path: &Path) -> Result<(), String> {
             30,
         )
         .await?;
+    }
+    Ok(())
+}
+
+/// why: a worktree made from a linked checkout does not see what was sent to the bare mirror.
+async fn ensure_commit(wt_path: &Path, mirror: &Path, sha: &str) -> Result<(), String> {
+    let spec = format!("{sha}^{{commit}}");
+    if run_git_cmd(Some(wt_path), &["cat-file", "-e", &spec], 10)
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    let mirror = mirror.to_string_lossy();
+    run_git_cmd(
+        Some(wt_path),
+        &["fetch", "--no-tags", &mirror, sha],
+        GIT_TRANSFER_TIMEOUT_SECS,
+    )
+    .await
+    .map(|_| ())
+}
+
+pub async fn take_branch(
+    wt_path: &Path,
+    mirror: &Path,
+    branch: &str,
+    sha: &str,
+) -> Result<(), String> {
+    let sha = validate_commit_ish(sha)?;
+    let target_ref = format!("refs/heads/{}", validate_branch_name(branch)?);
+    ensure_commit(wt_path, mirror, sha).await?;
+    if checked_out_refs(wt_path).await?.contains(&target_ref) {
+        return Ok(());
+    }
+    run_git_cmd(Some(wt_path), &["update-ref", &target_ref, sha], 10)
+        .await
+        .map(|_| ())
+}
+
+/// why: moving a branch under its worktree makes the next commit there undo what the move brought.
+async fn checked_out_refs(repo: &Path) -> Result<HashSet<String>, String> {
+    let list = run_git_cmd(Some(repo), &["worktree", "list", "--porcelain"], 15).await?;
+    Ok(list
+        .split("\n\n")
+        .filter(|entry| !entry.lines().any(|line| line.starts_with("prunable")))
+        .flat_map(str::lines)
+        .filter_map(|line| line.strip_prefix("branch "))
+        .map(|name| name.trim().to_string())
+        .collect())
+}
+
+/// why: slices are merged on the machine holding the thread, so its next turn here must start from them.
+pub async fn catch_up_worktree(wt_path: &Path, mirror: &Path, sha: &str) -> Result<(), String> {
+    let sha = validate_commit_ish(sha)?;
+    ensure_commit(wt_path, mirror, sha).await?;
+    commit_dirty_worktree(wt_path).await?;
+    let has_it = run_git_cmd(
+        Some(wt_path),
+        &["merge-base", "--is-ancestor", sha, "HEAD"],
+        10,
+    )
+    .await
+    .is_ok();
+    if has_it {
+        return Ok(());
+    }
+    let merged = run_git_cmd(
+        Some(wt_path),
+        &[
+            "-c",
+            "user.name=Roger Worker",
+            "-c",
+            "user.email=worker@roger.local",
+            "merge",
+            "--no-edit",
+            sha,
+        ],
+        GIT_TRANSFER_TIMEOUT_SECS,
+    )
+    .await;
+    if let Err(e) = merged {
+        let _ = run_git_cmd(Some(wt_path), &["merge", "--abort"], 10).await;
+        return Err(format!("bring merged work into this thread's folder: {e}"));
     }
     Ok(())
 }
@@ -2473,6 +2561,108 @@ mod tests {
             fs::read_to_string(checkout.join("README.md")).unwrap(),
             "user dirty edit\n"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_worktree_catches_up_with_work_merged_elsewhere_and_keeps_its_own() {
+        let root = std::env::temp_dir().join(format!("roger-gs-catch-{}", Uuid::new_v4()));
+        let holder = root.join("holder");
+        let _ = init_sample_repo(&holder).await;
+        let git = |dir: PathBuf, args: Vec<String>| async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            run_git_cmd(Some(&dir), &args, 20).await.unwrap().trim().to_string()
+        };
+        let words = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let wt = root.join("lead");
+        git(
+            holder.clone(),
+            words(&format!("worktree add -b roger/lead {}", wt.display())),
+        )
+        .await;
+        git(holder.clone(), words("checkout -b merged")).await;
+        fs::write(holder.join("slice.txt"), "slice\n").unwrap();
+        git(holder.clone(), words("add -A")).await;
+        git(holder.clone(), words("commit -m slice")).await;
+        let merged = git(holder.clone(), words("rev-parse HEAD")).await;
+
+        fs::write(wt.join("own.txt"), "own\n").unwrap();
+        catch_up_worktree(&wt, &holder, &merged).await.unwrap();
+        assert!(wt.join("slice.txt").is_file());
+        assert!(wt.join("own.txt").is_file());
+        let head = git(wt.clone(), words("rev-parse HEAD")).await;
+        catch_up_worktree(&wt, &holder, &merged).await.unwrap();
+        assert_eq!(git(wt.clone(), words("rev-parse HEAD")).await, head);
+
+        fs::write(holder.join("own.txt"), "other\n").unwrap();
+        git(holder.clone(), words("add -A")).await;
+        git(holder.clone(), words("commit -m clash")).await;
+        let clash = git(holder.clone(), words("rev-parse HEAD")).await;
+        assert!(catch_up_worktree(&wt, &holder, &clash).await.is_err());
+        assert_eq!(git(wt.clone(), words("rev-parse HEAD")).await, head);
+        assert_eq!(git(wt.clone(), words("status --porcelain")).await, "");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn sent_work_leaves_a_branch_in_use_alone_and_reaches_a_linked_checkout() {
+        let root = std::env::temp_dir().join(format!("roger-gs-sent-{}", Uuid::new_v4()));
+        let holder = root.join("holder");
+        let worker = root.join("worker");
+        let base = init_sample_repo(&holder).await;
+        let linked = root.join("linked");
+        let (holder_str, linked_str) = (holder.to_string_lossy(), linked.to_string_lossy());
+        run_git_cmd(None, &["clone", &holder_str, &linked_str], 20)
+            .await
+            .unwrap();
+        let bundle = |range: &'static [&'static str]| {
+            let holder = holder.clone();
+            async move {
+                let mut args = vec!["bundle", "create", "--quiet", "-"];
+                args.extend(range);
+                run_git_bytes(Some(&holder), &args, 20).await.unwrap()
+            }
+        };
+        run_git_cmd(Some(&holder), &["checkout", "-b", "roger/lead"], 10)
+            .await
+            .unwrap();
+        let first = bundle(&["main", "roger/lead"]).await;
+        apply_bundle(&worker, "proj1", &first, Some("main"), Some(&base))
+            .await
+            .unwrap();
+        let wt = ensure_task_worktree(&worker, "proj1", "repo", "roger/lead", &base)
+            .await
+            .unwrap();
+        fs::write(holder.join("slice.txt"), "slice\n").unwrap();
+        run_git_cmd(Some(&holder), &["add", "-A"], 10).await.unwrap();
+        run_git_cmd(Some(&holder), &["commit", "-m", "slice"], 10)
+            .await
+            .unwrap();
+        let (merged, _) = worktree_head_and_dirty(&holder).await;
+        let merged = merged.unwrap();
+
+        let second = bundle(&["roger/lead"]).await;
+        apply_bundle(&worker, "proj1", &second, Some("roger/lead"), Some(&merged))
+            .await
+            .unwrap();
+        assert_eq!(worktree_head_and_dirty(&wt).await, (Some(base), false));
+
+        let mirror = repo_dir(&worker, "proj1").unwrap();
+        take_branch(&wt, &mirror, "roger/lead", &merged).await.unwrap();
+        catch_up_worktree(&wt, &mirror, &merged).await.unwrap();
+        assert_eq!(
+            worktree_head_and_dirty(&wt).await,
+            (Some(merged.clone()), false)
+        );
+        assert!(wt.join("slice.txt").is_file());
+
+        take_branch(&linked, &mirror, "roger/slice", &merged).await.unwrap();
+        let there = run_git_cmd(Some(&linked), &["rev-parse", "roger/slice"], 10)
+            .await
+            .unwrap();
+        assert_eq!(there.trim(), merged);
 
         let _ = fs::remove_dir_all(&root);
     }

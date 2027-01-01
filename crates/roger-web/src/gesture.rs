@@ -77,6 +77,7 @@ impl TouchGestures {
         if t.long_pressed {
             return Vec::new();
         }
+        let mut events = Vec::new();
         if !t.panning {
             let dist = (point.x - t.start.x).hypot(point.y - t.start.y);
             if dist < PAN_THRESHOLD_PX {
@@ -84,6 +85,7 @@ impl TouchGestures {
             }
             t.panning = true;
             t.last = t.start;
+            events.push(InputEvent::PanStart(t.start));
         }
         let dx = t.last.x - point.x;
         let dy = t.last.y - point.y;
@@ -92,7 +94,8 @@ impl TouchGestures {
         t.vy = VELOCITY_BLEND * (dy / dt) + (1.0 - VELOCITY_BLEND) * t.vy;
         t.last = point;
         t.last_ms = now_ms;
-        vec![InputEvent::PointerMove(point), scroll(dx, dy)]
+        events.extend([InputEvent::PointerMove(point), scroll(dx, dy)]);
+        events
     }
 
     pub fn up(&mut self, id: i32, now_ms: f64) -> Vec<InputEvent> {
@@ -112,11 +115,15 @@ impl TouchGestures {
         if vx.hypot(vy) >= MOMENTUM_START_SPEED {
             self.momentum = Some((t.last, vx, vy, now_ms));
         }
-        Vec::new()
+        vec![InputEvent::PanEnd { cancelled: false }]
     }
 
-    pub fn cancel(&mut self) {
-        self.touch = None;
+    pub fn cancel(&mut self) -> Vec<InputEvent> {
+        let panning = self.touch.take().is_some_and(|t| t.panning);
+        panning
+            .then_some(InputEvent::PanEnd { cancelled: true })
+            .into_iter()
+            .collect()
     }
 
     pub fn tick(&mut self, now_ms: f64) -> Vec<InputEvent> {

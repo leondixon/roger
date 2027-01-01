@@ -160,6 +160,29 @@ impl Toolchain {
             None => None,
         };
 
+        // why: a corrupt incremental cache must not fail an update, so a failed build is retried once without it.
+        if self.run_cargo(source_dir, &target_dir, true).await.is_err() {
+            self.run_cargo(source_dir, &target_dir, false).await?;
+        }
+
+        if !built.is_file() {
+            return Err(format!("The build left no binary at {}", built.display()));
+        }
+        if kept.is_none() {
+            return Ok(built);
+        }
+        let aside = built.with_extension("built");
+        fs::rename(&built, &aside).map_err(|e| format!("{}: {e}", aside.display()))?;
+        Ok(aside)
+    }
+
+    async fn run_cargo(
+        &self,
+        source_dir: &Path,
+        target_dir: &Path,
+        incremental: bool,
+    ) -> Result<(), String> {
+        let incremental = format!("profile.release.incremental={incremental}");
         let mut args = vec![
             "build",
             "--release",
@@ -168,10 +191,15 @@ impl Toolchain {
             "profile.release.codegen-units=16",
             "--config",
             "profile.release.lto=\"off\"",
+            "--config",
+            &incremental,
             "-p",
             "roger-backend",
             "--bin",
             "roger-backend",
+            "--no-default-features",
+            "--features",
+            "hub",
         ];
         let program = if on_path("nice", &self.path) {
             args.splice(0..0, ["-n", "10", "cargo"]);
@@ -183,7 +211,7 @@ impl Toolchain {
         command
             .args(&args)
             .current_dir(source_dir)
-            .env("CARGO_TARGET_DIR", &target_dir);
+            .env("CARGO_TARGET_DIR", target_dir);
         if let Some(shims) = &self.shims {
             build_slots::forget_inherited_slot(&mut command);
             command.env(
@@ -191,17 +219,9 @@ impl Toolchain {
                 build_slots::path_with_shims(shims, Some(self.path.clone().into())),
             );
         }
-        run(command, &format!("{program} {}", args.join(" ")), BUILD_TIMEOUT).await?;
-
-        if !built.is_file() {
-            return Err(format!("The build left no binary at {}", built.display()));
-        }
-        if kept.is_none() {
-            return Ok(built);
-        }
-        let aside = built.with_extension("built");
-        fs::rename(&built, &aside).map_err(|e| format!("{}: {e}", aside.display()))?;
-        Ok(aside)
+        run(command, &format!("{program} {}", args.join(" ")), BUILD_TIMEOUT)
+            .await
+            .map(drop)
     }
 }
 

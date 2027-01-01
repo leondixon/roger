@@ -12,6 +12,7 @@ use super::runner::{
     require_project_folder, spawn_task_turn,
     spawn_task_turn_with_attachments,
 };
+use super::task_lifecycle::delete_thread;
 use super::settle::{close_task, has_unmerged_changes};
 use super::turbo;
 use super::update_hold::{HELD_MERGE_ERROR, HELD_MERGE_WAIT};
@@ -28,6 +29,7 @@ use crate::state::AppState;
 use crate::models::Attachment;
 use crate::workspace::git_diff;
 use axum::http::StatusCode;
+use roger_protocol::DeleteTaskResponse;
 use std::path::{Path, PathBuf};
 
 pub const MAX_SUBTHREADS: usize = 8;
@@ -236,7 +238,7 @@ pub async fn spawn_subthreads(
     Ok(started)
 }
 
-async fn sync_remote_parent_branch_to_hub(
+pub(super) async fn sync_remote_parent_branch_to_hub(
     state: &AppState,
     parent: &OrchTask,
 ) -> Result<(), String> {
@@ -430,6 +432,7 @@ async fn start_subthread(
     let started = if build_teams::is_writer(&task)
         && !turbo::leads(&state.db, &task)
         && !targets_remote
+        && !super::nodes::hub_keeps_off(state, &task)
     {
         spawn_task_turn(state.clone(), task.id.clone(), prompt).await
     } else {
@@ -707,6 +710,7 @@ pub fn present_card(
                 description: verdict.and_then(|o| o.description.clone()),
                 recommended: verdict.is_some_and(|o| o.recommended),
                 terminal_command: None,
+                routing: None,
             }
         })
         .collect();
@@ -1398,7 +1402,7 @@ pub async fn close_open_subthreads_for_transition(
     .await
 }
 
-async fn dismiss(state: &AppState, decision: &OrchDecision) -> Result<(), String> {
+pub(super) async fn dismiss(state: &AppState, decision: &OrchDecision) -> Result<(), String> {
     super::decision_chat::evict_decision_chat_sessions(state, &decision.id).await;
     super::plan_replies::close_open_replies(state, &decision.id).await?;
     let Some(dismissed) = store::resolve_decision(&state.db, &decision.id, "dismissed", None)?
@@ -1580,6 +1584,33 @@ pub async fn cancel_with_subthreads(
         cancel_task_impl(state, &sub.id).await?;
     }
     Ok(cancelled)
+}
+
+pub async fn delete_with_subthreads(
+    state: &AppState,
+    id: &str,
+) -> Result<Option<DeleteTaskResponse>, String> {
+    let Some(task) = store::get_task(&state.db, id)? else {
+        return Ok(None);
+    };
+    let mut threads = store::list_subthreads(&state.db, id)?;
+    // why: Otherwise the parent would start a turn once its first sub-thread is gone.
+    waits::remove_waits(&state.db, id, None, Finished)?;
+    let parent_id = task.parent_task_id.clone();
+    threads.push(task);
+    let mut reply = DeleteTaskResponse {
+        deleted: true,
+        id: id.to_string(),
+        ..DeleteTaskResponse::default()
+    };
+    for thread in threads {
+        reply.cleaned_worktree = delete_thread(state, &thread).await?;
+        reply.deleted_ids.push(thread.id);
+    }
+    if let Some(parent_id) = parent_id {
+        on_subthread_deleted(state, &parent_id).await?;
+    }
+    Ok(Some(reply))
 }
 
 pub async fn on_subthread_deleted(state: &AppState, parent_id: &str) -> Result<(), String> {

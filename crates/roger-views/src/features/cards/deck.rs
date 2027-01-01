@@ -5,7 +5,9 @@ use super::blocked::build_blocked_card;
 use super::catch_up::catch_up_head_button;
 use super::decision::build_decision_card;
 use super::failed::build_failed_card;
-use super::head::{head_text_style, measure_head_text, model_flag, wrap_head_items, HeadItem};
+use super::head::{
+    compact_head, head_text_style, measure_head_text, model_flag, wrap_head_items, HeadItem,
+};
 use super::hold::hold_bar;
 use super::mcp::build_mcp_setup_card;
 use super::note::make_card_text_selectable;
@@ -27,11 +29,11 @@ use crate::features::status_chips::status_chip;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CanvasMode, CanvasStyle, ChatPane, Color, CursorKind, Ease, Edges, FontKind,
-    FontWeight, IconKind, ResolvedTokens, Role, ScrollAxis, Shadow, TextAlign, TextStyle,
-    ThreadsDockView, UiAction,
+    CompactTab, FontWeight, IconKind, ResolvedTokens, Role, ScrollAxis, Shadow, ShellAction,
+    TextAlign, TextStyle, ThreadsDockView, UiAction,
 };
 use roger_kit::{
-    autonomy_toggle, badge, hstack, label, scroll_area, scroll_axis, scroll_into_view,
+    badge, hstack, label, mode_toggle, scroll_area, scroll_axis, scroll_into_view,
     steady_scrollbar, Tone,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -101,7 +103,7 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let anim_left = ctx.ui.motion.value("deck-stage-pad-left", left_inset);
     let anim_right = ctx.ui.motion.value("deck-stage-pad-right", right_inset);
     let padding = if ctx.is_compact() {
-        Edges::new(6.0, anim_right, COMPACT_LAUNCHER_CLEARANCE, anim_left)
+        Edges::new(6.0, anim_right, COMPACT_BOTTOM_GAP, anim_left)
     } else if deck_is_over_orbit(ctx) {
         let lift = if compute_threads_dock_layout(canvas_w).lift_pill_above_launcher {
             40.0
@@ -469,7 +471,7 @@ fn deck_is_over_orbit(ctx: &RenderCtx<'_>) -> bool {
 
 const SCROLLBAR_LANE: f32 = 8.0;
 const COMPACT_SIDE: f32 = 6.0;
-const COMPACT_LAUNCHER_CLEARANCE: f32 = 104.0;
+const COMPACT_BOTTOM_GAP: f32 = 8.0;
 
 fn compact_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) -> Element {
     let tokens = ctx.tokens;
@@ -508,11 +510,18 @@ fn compact_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) 
         ))
         .child(roger_kit::spacer());
     if let Some(card) = cards.get(active_idx).filter(|card| card.kind.closable()) {
+        let (name, action) = match card.kind {
+            DeckCardKind::Plan | DeckCardKind::Decision => (
+                "Back to threads",
+                ShellAction::SetCompactTab(CompactTab::Threads).into(),
+            ),
+            _ => ("Close card", UiAction::DismissDeckCard(card.id.clone())),
+        };
         header = header.child(deck_arrow_button(
             &format!("deck-tab-close-{active_idx}"),
-            "Close card",
+            name,
             IconKind::X,
-            UiAction::DismissDeckCard(card.id.clone()),
+            action,
             false,
             ctx,
         ));
@@ -879,7 +888,7 @@ pub(super) fn build_card_head(
 
     let kind_label = card.kind.label();
     let kind_font = FontKind::Sans.tracked(11.0 * 0.02);
-    let mut items = vec![HeadItem::without_sep(
+    let kind_item = HeadItem::without_sep(
         hstack(6.0)
             .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
             .child(dot_el(dot_color, 6.0))
@@ -891,15 +900,16 @@ pub(super) fn build_card_head(
                 .with_letter_spacing_em(0.02),
             ),
         12.0 + measure_head_text(kind_label, kind_font, 11.0, FontWeight::SemiBold),
-    )];
+    );
 
-    if task.is_some_and(is_auto_fix_task) {
-        items.push(HeadItem::without_sep(
+    let auto_fix_item = task.is_some_and(is_auto_fix_task).then(|| {
+        HeadItem::without_sep(
             badge("Auto-fix", Tone::Accent, tokens),
             measure_head_text("Auto-fix", FontKind::Sans, 10.5, FontWeight::Medium) + 14.0,
-        ));
-    }
+        )
+    });
 
+    let mut ticket_item = None;
     if !ticket.is_empty() {
         let is_issue_key = task.and_then(assigned_issue_key).is_some();
         let width = if is_issue_key {
@@ -922,18 +932,20 @@ pub(super) fn build_card_head(
             )
             .with_style(LayoutStyle::default().shrink(0.0))
         };
-        items.push(HeadItem::new(ticket_el, width));
+        ticket_item = Some(HeadItem::new(ticket_el, width));
     }
 
-    for (chip, width) in source_thread_chips(ctx, task, "card") {
-        items.push(HeadItem::new(chip, width));
-    }
+    let source_items = source_thread_chips(ctx, task, "card")
+        .into_iter()
+        .map(|(chip, width)| HeadItem::new(chip, width));
 
     let decision = card
         .decision_id
         .as_deref()
         .and_then(|id| ctx.state.decision_by_id(id));
     let body_heading = decision.map(|d| d.title.as_str()).filter(|s| !s.is_empty());
+    let mut title_item = None;
+    let mut items = Vec::new();
     if let Some(t) = task {
         if should_show_card_header_title(Some(t.title.as_str()), body_heading) {
             let mut title_el = crate::features::status_chips::issue_linked_text(
@@ -947,7 +959,7 @@ pub(super) fn build_card_head(
             let width =
                 measure_head_text(&t.title, FontKind::Sans.normal(), 11.0, FontWeight::Medium)
                     .min(260.0);
-            items.push(HeadItem::new(title_el.with_tooltip(t.title.clone()), width));
+            title_item = Some(HeadItem::new(title_el.with_tooltip(t.title.clone()), width));
         }
     }
 
@@ -1071,14 +1083,58 @@ pub(super) fn build_card_head(
     let right = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).shrink(0.0))
         .child(catch_up_btn)
-        .child(autonomy_toggle(
+        .child(crate::features::cards::head::with_turbo_click(ctx, mode_toggle(
             "card-autonomy-toggle",
+            ctx.state.autonomy_tag(&card.task_id),
             card_auto,
             UiAction::ToggleCardAutonomy(card.task_id.clone()),
             ctx.is_hovered("card-autonomy-toggle"),
             tokens,
-        ))
-        .child(pos_el);
+        ), &card.task_id));
+
+    if ctx.is_compact() {
+        let lead = std::iter::once(kind_item)
+            .chain(ticket_item)
+            .map(|item| item.element)
+            .collect();
+        let chips = auto_fix_item
+            .into_iter()
+            .chain(source_items)
+            .chain(items)
+            .map(|item| item.element)
+            .collect();
+        let title = title_item.map(|item| item.element);
+        let title = if has_stepper {
+            let mut title = title.unwrap_or_else(roger_kit::spacer);
+            title.style.flex_grow = 1.0;
+            title.style.flex_shrink = 1.0;
+            title.style.max_width = Dim::Percent(100.0);
+            title.style.min_width = Dim::Px(0.0);
+            Some(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .align(Align::Center)
+                            .gap(8.0),
+                    )
+                    .child(title)
+                    .child(pos_el),
+            )
+        } else {
+            title
+        };
+        let head = compact_head(ctx, "card-head", &card.id, lead, vec![right], title, chips);
+        return head.children(task.and_then(|t| super::head::node_menu(ctx, t)));
+    }
+    let right = right.child(pos_el);
+    let items = std::iter::once(kind_item)
+        .chain(auto_fix_item)
+        .chain(ticket_item)
+        .chain(source_items)
+        .chain(title_item)
+        .chain(items)
+        .collect();
 
     let right_w = measure_head_text(
         &pos_text,

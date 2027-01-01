@@ -12,10 +12,9 @@ pub use revive::{on_task_merged, sweep_pending_revivals};
 use crate::orchestrator::waits::{self, WaitRule};
 use crate::orchestrator::work_types::resolve_work_type_routing;
 use crate::orchestrator::routes::discard_unstarted_task;
-use crate::orchestrator::runner::{
-    promote_task_worktree, spawn_task_turn_with_attachments,
-};
+use crate::orchestrator::runner::promote_task_worktree;
 use crate::orchestrator::store::{self, CreateOrchTaskParams};
+use crate::orchestrator::ticket_manager;
 use crate::orchestrator::types::{compact_single_line, OrchTask, OrchTaskStatus};
 use crate::orchestrator::OrchEvent;
 use crate::workspace::attachments::write_attachment;
@@ -489,8 +488,7 @@ async fn start_fix_thread(state: &AppState, fix: FixRequest<'_>) -> Result<Strin
     );
 
     if let Err(e) =
-        spawn_task_turn_with_attachments(state.clone(), created.id.clone(), prompt, attachments)
-            .await
+        ticket_manager::send_message(state, &created.id, prompt, attachments).await
     {
         discard_unstarted_task(state, &created.id).await;
         return Err((StatusCode::CONFLICT, e));

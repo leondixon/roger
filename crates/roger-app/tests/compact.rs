@@ -144,7 +144,7 @@ fn regular_layout_has_no_tab_bar() {
 }
 
 #[test]
-fn compact_picker_offers_the_hub_workers_to_a_phone() {
+fn compact_picker_offers_the_hub_and_its_workers_to_a_phone() {
     let mut app = app(390.0, 844.0);
     app.state_mut().this_machine = HubInfo {
         hub: true,
@@ -177,6 +177,10 @@ fn compact_picker_offers_the_hub_workers_to_a_phone() {
             ],
         }));
     assert!(app.state().workers.is_empty());
+    app.state_mut().settings = Some(AppSettings {
+        node_routing_excluded_nodes: vec!["local".into()],
+        ..Default::default()
+    });
 
     run(
         &mut app,
@@ -185,6 +189,9 @@ fn compact_picker_offers_the_hub_workers_to_a_phone() {
             { "op": "click", "test_id": "new-thread-more-options" },
             { "op": "click", "test_id": "launcher-node" },
             { "op": "assert_node", "test_id": "launcher-node-auto" },
+            { "op": "assert_node", "test_id": "launcher-node-local", "label_contains": "pi (hub)" },
+            { "op": "assert_absent", "test_id": "launcher-node-local-badge" },
+            { "op": "assert_absent", "test_id": "launcher-node-hub" },
             { "op": "assert_node", "test_id": "launcher-node-node_studio", "label_contains": "Studio" },
             { "op": "assert_node", "test_id": "launcher-node-node_omarchy", "label_contains": "omarchy" },
             { "op": "click", "test_id": "launcher-node-node_studio" }
@@ -197,5 +204,102 @@ fn compact_picker_offers_the_hub_workers_to_a_phone() {
     run(
         &mut app,
         json!([{ "op": "assert_node", "test_id": "launcher-node", "label_contains": "Studio" }]),
+    );
+}
+
+fn thread(id: &str, title: &str, status: OrchTaskStatus) -> OrchTask {
+    OrchTask {
+        id: id.into(),
+        title: title.into(),
+        goal: title.into(),
+        status,
+        created_at: "2026-12-28T10:00:00Z".into(),
+        updated_at: "2026-12-28T10:00:00Z".into(),
+        ..Default::default()
+    }
+}
+
+fn arrive(app: &mut TestHarness<impl ViewRenderer>, task: OrchTask) {
+    app.state_mut()
+        .apply_server_event(ServerEvent::OrchestratorEvent(OrchEvent::TaskCreated {
+            task,
+        }));
+}
+
+#[test]
+fn tapping_a_thread_on_a_phone_shows_its_card() {
+    for (width, height) in [(390.0, 844.0), (320.0, 568.0)] {
+        let mut app = app(width, height);
+        for id in ["otask_1", "otask_2"] {
+            arrive(&mut app, thread(id, id, OrchTaskStatus::Running));
+        }
+        run(
+            &mut app,
+            json!([
+                { "op": "assert_node", "test_id": "compact-tab-threads", "selected": true },
+                { "op": "click", "test_id": "task-row-otask_1" },
+                { "op": "assert_node", "test_id": "compact-tab-cards", "selected": true },
+                { "op": "assert_node", "test_id": "deck-header" }
+            ]),
+        );
+        assert_eq!(app.state().selected_deck_card().unwrap().task_id, "otask_1");
+    }
+}
+
+#[test]
+fn open_on_the_started_thread_notice_shows_its_card() {
+    let mut app = app(390.0, 844.0);
+    let state = app.state_mut();
+    state.chat = Some(Chat {
+        id: "chat_roger".into(),
+        ..Default::default()
+    });
+    state.apply_action(roger_core::ShellAction::OpenNewThread.into());
+    state.apply_action(roger_core::UiAction::ComposerInput("Share button".into()));
+    state.apply_action(roger_core::UiAction::SubmitComposer);
+    arrive(&mut app, thread("otask_1", "Share button", OrchTaskStatus::Running));
+    let toast = app.state().features.shell.toasts.last().unwrap();
+    assert_eq!(toast.message, "Started thread: Share button");
+    let open = toast.action.as_ref().unwrap().action.as_ref().clone();
+    app.state_mut().apply_action(open);
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "compact-tab-cards", "selected": true }]),
+    );
+    assert_eq!(app.state().selected_deck_card().unwrap().task_id, "otask_1");
+}
+
+#[test]
+fn phone_settings_say_what_is_managed_on_the_mac() {
+    let mut app = app(390.0, 844.0);
+    app.state_mut().access = roger_state::ClientAccess::PairedDevice;
+    for section in ["mcp", "workers"] {
+        let section = roger_core::SettingsSection::ALL
+            .into_iter()
+            .find(|known| known.id().starts_with(section))
+            .unwrap();
+        app.state_mut()
+            .apply_action(roger_core::UiAction::OpenSettings(section));
+        run(
+            &mut app,
+            json!([
+                { "op": "assert_node", "test_id": "settings-mac-only", "label_contains": "on your Mac" },
+                { "op": "assert_absent", "test_id": "mcp-empty" }
+            ]),
+        );
+    }
+}
+
+#[test]
+fn a_paused_thread_opens_its_pop_up_over_the_list() {
+    let mut app = app(390.0, 844.0);
+    arrive(&mut app, thread("otask_1", "Share button", OrchTaskStatus::Paused));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "task-row-otask_1" },
+            { "op": "assert_node", "test_id": "compact-tab-threads", "selected": true },
+            { "op": "assert_node", "test_id": "paused-close" }
+        ]),
     );
 }

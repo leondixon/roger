@@ -5,8 +5,11 @@ Each Mac runs a full Roger with its own database, and its window only ever talks
 ## Rules
 
 - **A thread runs where it started.** Sub-threads follow their parent. Other Macs show a copy with the home Mac's name.
-- **A new thread on Auto starts on the hub when it can be reached**, so it keeps running while this Mac sleeps. The hub then picks itself or one of its workers. It starts here if the hub is away or cannot take it. Choose This Mac to keep it here. Choose the hub by name to run it on the hub itself; if the hub cannot take it, nothing starts. Follow-ups from a card, grouped sub-threads and tickets started in a batch still start here.
+- **A new thread on Auto is held by the hub when it can be reached**, so it keeps running while this Mac sleeps. The hub gives it to one of its workers and never runs it itself; if they are all busy, it waits. It starts here if the hub is away or has no worker that could take it. Choose This Mac to keep it here.
+- **The hub runs a thread only when you pick it by name.** The pick covers one thread, then the launcher goes back to Auto. If the hub is away or set to no project work, nothing starts and you are told why. A hub set to no project work is not offered at all.
+- Follow-ups from a card, grouped sub-threads and tickets started in a batch still start here.
 - **Writing to a thread that lives elsewhere** (a message, an answer, a plan edit) is saved here first, then carried out at its home. If that is the hub and it can be reached, this happens at once. Otherwise it waits, and Settings shows how many changes are waiting.
+- **Cancelling, stopping or deleting a thread, or cancelling its merge**, works from any connected Mac, wherever the thread runs, even when the hub runs another version. If its home is away, the request waits and Roger says so. Stop and cancel-merge give up after 10 minutes and a card tells you. The orchestrator chat can cancel, stop and delete too; an agent working on a thread cannot.
 - **Work that needs the thread's files** (diff, merge, terminal) goes through to the hub live, or is refused with the name of the Mac to use.
 - **A change is carried out once.** If a Mac stops halfway, or the change waited over 30 days, a card asks instead of trying again.
 - **Clashes are chosen by a person.** Edits to different lines are combined. Anything else becomes a card with both versions. An agent may recommend one, but agents and Turbo cannot pick.
@@ -80,13 +83,17 @@ A build that fails is not installed, and is not tried again until `main` moves o
 
 Settings, Workers, Hub shows the state and has the **Follow main** switch. **Update now** does not wait for running threads, but still waits for merges. An update that changes the synced tables always waits for your OK, because Macs stop syncing until `Roger.app` is updated on them.
 
+### The hub build
+
+Hubs and workers build a lean `roger-backend`: `--no-default-features --features hub`, with incremental release builds kept in the checkout's `target/`, so a small change rebuilds in seconds rather than minutes. If a build fails, it is tried once more without the incremental cache. The lean build leaves out what only a desktop Mac uses: Try it live sandboxes, dev auto-fix, explainer videos, side chats (plan, artifact and standalone) and terminal, pair, repo and vault cards. A phone or window attached to the hub does not offer them. `Roger.app` and `scripts/dev.sh` build the default `desktop` feature and keep everything. The wire protocol, sync and the database are the same in both builds.
+
 The hub needs `git` and `cargo`. A hub started by hand, or a build with commits that are not on `main`, is not updated automatically.
 
 ## Transferring the hub to another machine
 
 In Settings, Workers, Hub, press **Transfer hub to <worker>**. It moves this Roger to the machine of that paired worker (a Mac, or Linux with systemd such as a Raspberry Pi), which becomes the hub, and this Mac becomes a member. It is for a Mac that is not yet connected to a hub.
 
-A hub can run project threads itself. On its first start it decides from its memory: a machine with less than 15 GB, such as a Raspberry Pi, only passes work on, and a larger one runs project threads too. Change it in Settings, Workers, Hub with **Machine actions only (no project work)**. While that is on, merge gates and checks run on workers too, and Turbo threads cannot be led from the hub. A worker returns a report of what it ran, and one that was away catches up when it is back.
+A hub can run project threads itself. On its first start it decides from its memory: a machine with less than 15 GB, such as a Raspberry Pi, only passes work on, and a larger one runs project threads too. Change it in Settings, Workers, Hub with **Machine actions only (no project work)**. While that is on, merge gates and checks run on workers too, the hub is not offered in the machine picker, and any pick of it is refused. Turbo threads held on the hub are led from a worker: the hub merges their slices and sends the result back before the lead's next turn. A worker from before this needs an update before it can lead one. A worker returns a report of what it ran, and one that was away catches up when it is back.
 
 ### Before
 
@@ -151,7 +158,7 @@ The manual way, for when the hub already exists. Do the first stage any time. Th
 7. On the old Mac, turn autopilot off, then switch off every worker in Settings. This is the only thing that stops both Macs driving a worker, so never switch one back on while the hub drives it.
 8. Pair each worker on the hub with its current token. The token is in the worker's token file (`roger-backend worker status` shows where).
 9. If the hub Mac also ran a worker service, run `roger-backend worker uninstall` there. The hub runs agents itself.
-10. On the hub, set Auto to prefer workers and turn autopilot on.
+10. On the hub, turn autopilot on. Auto there only ever uses workers.
 
 ### Rolling back
 

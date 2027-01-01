@@ -3,6 +3,8 @@ use super::catch_up::catch_up_block_padded;
 use super::deck::{build_card_head, card_relations};
 use super::hold::hold_buttons;
 use super::note::{flat_decision_note_dock, flat_note_dock_layer, make_selectable};
+use super::routing::routing_row;
+use super::shell::{close_question, dismiss_action, key_hint};
 use crate::features::chats::{decision_chat, discuss_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -210,8 +212,8 @@ pub(super) fn build_decision_card(
         ButtonVariant::Ghost,
         None,
         None,
-        Some("⌘2"),
-        UiAction::DismissDeckCard(card.id.clone()),
+        key_hint(ctx, Some("⌘2")),
+        dismiss_action(ctx, &card.id),
         ctx.is_hovered("deck-dismiss"),
         ctx.is_focused("deck-dismiss"),
         tokens,
@@ -274,14 +276,19 @@ pub(super) fn build_decision_card(
                     .is_some_and(|opt| opt.terminal_action().is_some())
             })
     });
-    let primary_label = if later_questions {
-        "Next question"
-    } else if selected_has_terminal {
-        "Confirm & open terminal"
-    } else if has_selection {
-        "Confirm choice"
-    } else {
-        "Send decision"
+    let routing = decision
+        .filter(|_| !later_questions)
+        .and_then(|d| Some((d, ctx.state.card_routing(d)?)));
+    let switch_name = routing
+        .as_ref()
+        .and_then(|(_, offer)| offer.switch_name.as_deref());
+    let primary_label = match switch_name {
+        _ if later_questions => "Next question".to_string(),
+        Some(name) if selected_has_terminal => format!("Open terminal & switch to {name}"),
+        Some(name) => format!("Confirm & switch to {name}"),
+        None if selected_has_terminal => "Confirm & open terminal".to_string(),
+        None if has_selection => "Confirm choice".to_string(),
+        None => "Send decision".to_string(),
     };
     let can_submit = later_questions || has_selection || has_note;
     let mut primary = button_with_kbd(
@@ -290,7 +297,7 @@ pub(super) fn build_decision_card(
         ButtonVariant::Primary,
         None,
         None,
-        Some("⌘1"),
+        key_hint(ctx, Some("⌘1")),
         if later_questions {
             UiAction::SetPlanStep(ctx.state.plan_step + 1)
         } else {
@@ -310,13 +317,20 @@ pub(super) fn build_decision_card(
                 .children(hold_buttons(ctx, card, send).unwrap_or_else(|| vec![primary])),
         );
     footer.style = footer.style.padding(Edges::xy(22.0, 11.0)).shrink(0.0);
+    let question = close_question(
+        ctx,
+        &card.id,
+        "The thread is cancelled and its work stops. This can't be undone. It stays under Failed / Cancelled.",
+    );
+    let routing = routing.filter(|_| question.is_none());
 
     base.child(build_card_head(ctx, card, active_idx, total))
         .children(card_relations(ctx, card))
         .child(divider(tokens))
         .child(dec_stage)
         .child(divider(tokens))
-        .child(footer)
+        .children(routing.map(|(decision, offer)| routing_row(ctx, decision, offer)))
+        .child(question.unwrap_or(footer))
 }
 
 fn decision_markdown(
@@ -383,11 +397,12 @@ pub(super) fn decision_option_list_with(
             list = list.child(divider(tokens));
         }
         let opt_id = format!("option-{}-{}", dec.id, opt.id);
+        let tag_below = opt.recommended && ctx.is_compact();
         let mut row = flat_radio_option(
             &opt_id,
             &opt.label,
             opt.description.as_deref(),
-            opt.recommended,
+            opt.recommended && !tag_below,
             selected(&opt.id),
             UiAction::SelectDecisionOption {
                 decision_id: dec.id.clone(),
@@ -396,6 +411,13 @@ pub(super) fn decision_option_list_with(
             ctx.is_hovered(&opt_id),
             tokens,
         );
+        if let Some(body) = row.children.last_mut().filter(|_| tag_below) {
+            body.children.insert(
+                1,
+                label("Recommended", 10.0, FontWeight::SemiBold, tokens.accent_text)
+                    .with_letter_spacing_em(0.02),
+            );
+        }
         if opt.terminal_action().is_some() {
             let term_btn_id = format!("option-terminal-{}-{}", dec.id, opt.id);
             row = row.child(roger_kit::button(

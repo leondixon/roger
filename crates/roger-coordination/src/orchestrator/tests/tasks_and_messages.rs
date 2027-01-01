@@ -69,6 +69,7 @@ async fn task_lifecycle_isolation_decisions_artifacts_files_and_events() {
                     description: Some("Easy instant revocation".into()),
                     recommended: true,
                     terminal_command: None,
+                    routing: None,
                 },
                 OrchDecisionOption {
                     id: "jwt".into(),
@@ -76,6 +77,7 @@ async fn task_lifecycle_isolation_decisions_artifacts_files_and_events() {
                     description: None,
                     recommended: false,
                     terminal_command: None,
+                    routing: None,
                 },
             ],
             ..Default::default()
@@ -452,6 +454,7 @@ fn worker_context_and_task_complete_guide_plain_english_outcome_notes() {
         node_name: None,
         vault_secret_keys: Vec::new(),
         machine_run: None,
+        steps: Vec::new(),
     };
     let ctx = super::super::runner::build_worker_context_block(&task);
     assert!(!ctx.contains("Orchestrator (Opus) Build"));

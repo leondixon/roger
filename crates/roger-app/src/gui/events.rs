@@ -309,9 +309,10 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
         if (self.is_animating() || gliding) && now >= self.next_anim_frame {
             self.redraw_needed = true;
             self.layout_due.mark_if(gliding, LayoutCause::Glide);
-            let next = self.next_anim_frame + self.frame_interval;
+            let interval = self.animation_interval(gliding);
+            let next = self.next_anim_frame + interval;
             self.next_anim_frame = if next <= now {
-                now + self.frame_interval
+                now + interval
             } else {
                 next
             };

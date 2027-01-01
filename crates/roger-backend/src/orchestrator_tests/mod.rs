@@ -8,13 +8,16 @@ mod fallback_fixture;
 
 mod autonomy_tests;
 mod blocker_tests;
+mod card_routing_tests;
 mod clank_tests;
 mod fallback_tests;
 mod handoff_tests;
+mod hub_placement_tests;
 mod lifecycle_tests;
 mod machine_runs_tests;
 mod model_switch_tests;
 mod queued_messages_tests;
+#[cfg(feature = "desktop")]
 mod repo_card_tests;
 mod status_refs_tests;
 mod subthreads_tests;

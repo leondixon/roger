@@ -1,5 +1,6 @@
 use super::composer::{composer_field, LAUNCHER_DRAFT};
 use super::toggle;
+use crate::responses::waiting_notice;
 use crate::logic::integrations::models::{build_unified_model_families, format_task_model_label};
 use crate::logic::integrations::provider_usage::{
     build_visible_provider_usage, ProviderUsageSummary, UsageSource,
@@ -553,6 +554,7 @@ impl AppState {
             self.paused_card_task_id = Some(task_id);
             return None;
         }
+        self.bring_cards_forward();
         self.remember_opened_card(&task_id);
         if let Some(index) = self
             .deck_cards()
@@ -883,10 +885,34 @@ impl AppState {
             self.announce_model_switch(task_id, reply);
             return;
         }
+        if let Some(notice) = self.still_waiting(task_id, reply) {
+            self.set_info_toast(notice);
+            return;
+        }
         if matches!(awaited, Awaited::StartNow { .. }) {
             self.enqueue(WorkerCommand::Compute {});
         }
         self.announce_thread_action(task_id, awaited);
+    }
+
+    fn still_waiting(&self, task_id: &str, reply: &TaskReply) -> Option<String> {
+        let title = self.task_by_id(task_id).map(|task| task.title.as_str());
+        let title = title.unwrap_or_default();
+        match reply {
+            TaskReply::Cancel(task) if task.status != OrchTaskStatus::Cancelled => {
+                let activity = task.current_activity.as_deref()?;
+                Some(format!("“{title}”: {activity}"))
+            }
+            TaskReply::CancelMerge(reply) => reply
+                .waiting_for
+                .as_deref()
+                .map(|machine| waiting_notice(machine, "cancel the merge for", title)),
+            TaskReply::Delete(reply) => reply
+                .waiting_for
+                .as_deref()
+                .map(|machine| waiting_notice(machine, "delete", title)),
+            _ => None,
+        }
     }
 
     fn announce_thread_action(&mut self, task_id: &str, awaited: Awaited) {

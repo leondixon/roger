@@ -515,6 +515,7 @@ fn hub_section_shows_not_connected_in_demo_and_renders_live_states() {
             machine_id: "m-1".into(),
             version: "0.1.0".into(),
             commit: Some("abc1234".into()),
+            no_project_work: false,
         }),
         saved_token: true,
         at_ms: 1_000_000,
@@ -562,29 +563,18 @@ fn hub_section_shows_a_saved_token_and_says_why_one_cannot_be_used() {
     assert!(app.state().features.settings.hub.has_saved_token);
     shots(&mut app, "hub-token-saved");
 
-    for (name, message) in [
-        (
-            "hub-token-import-failed",
-            "Roger couldn't move the hub token out of the Keychain (macOS answered with status \
-             -128). Paste the hub token or pair again.",
-        ),
-        (
-            "hub-token-exposed",
-            "Other users of this computer can open the hub token in /Users/sam/Library/Application \
-             Support/Clankers/hub_token. Run: chmod 600 '/Users/sam/Library/Application \
-             Support/Clankers/hub_token'",
-        ),
-    ] {
-        app.state_mut().apply_hub_event(HubEvent::TokenStatus {
-            saved: Err(message.into()),
-        });
-        run(
-            &mut app,
-            json!([{ "op": "assert_node", "test_id": "hub-status", "label_contains": message }]),
-        );
-        assert!(!app.state().features.settings.hub.has_saved_token);
-        shots(&mut app, name);
-    }
+    let message = "Other users of this computer can open the hub token in /Users/sam/Library/\
+                   Application Support/Clankers/hub_token. Run: chmod 600 '/Users/sam/Library/\
+                   Application Support/Clankers/hub_token'";
+    app.state_mut().apply_hub_event(HubEvent::TokenStatus {
+        saved: Err(message.into()),
+    });
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "hub-status", "label_contains": message }]),
+    );
+    assert!(!app.state().features.settings.hub.has_saved_token);
+    shots(&mut app, "hub-token-exposed");
 }
 
 #[test]
@@ -718,6 +708,7 @@ fn worker_and_hub_mismatches_surface_banner_badge_and_workers_guidance_in_dark_a
             machine_id: "m-1".into(),
             version: "0.2.0".into(),
             commit: Some("fedcba9".into()),
+            no_project_work: false,
         }),
         saved_token: true,
         at_ms: 1_000_000,

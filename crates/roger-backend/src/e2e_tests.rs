@@ -2690,6 +2690,7 @@ async fn test_universal_file_viewer_endpoints_e2e() {
     server_handle.abort();
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test]
 async fn test_standalone_chat_file_viewer_endpoints_e2e() {
     use crate::coordination::orchestrator::store;
@@ -3558,6 +3559,169 @@ async fn a_key_the_agent_prints_never_reaches_the_stream_or_its_artifacts() {
     let stored = serde_json::to_string(&artifacts).unwrap();
     assert!(stored.contains("key is [secret:DEMO_API_KEY]"));
     assert!(!stored.contains(value));
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn a_turn_that_loses_its_connection_carries_on_in_the_same_session() {
+    let (_addr, state, server_handle) = spawn_test_server("").await;
+    std::env::set_var("MOCK_ACP_FAST", "1");
+    let request = |chat_id: &str| AcpTurnRequest {
+        chat_id: chat_id.into(),
+        agent_id: "mock".into(),
+        model: Some("mock-default".into()),
+        project: None,
+        workspace_override: None,
+        branch: None,
+        extra_dirs: Vec::new(),
+        history: vec![mock_user_message("m1", chat_id, "trigger_connection_lost")],
+        context_block: String::new(),
+        settings: AppSettings::default(),
+        attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
+    };
+
+    let (tx, mut rx) = mpsc::channel::<AcpStreamEvent>(64);
+    let (_cancel_tx, cancel_rx) = oneshot::channel::<()>();
+    let (manager, req) = (state.acp_manager.clone(), request("chat-reconnect"));
+    let turn = tokio::spawn(async move { manager.stream_turn(req, tx, cancel_rx).await });
+    let (mut reply, mut waits) = (String::new(), 0);
+    while let Some(event) = rx.recv().await {
+        match event {
+            AcpStreamEvent::Delta(text) => reply.push_str(&text),
+            AcpStreamEvent::Thought(text) if text.starts_with("Connection lost.") => waits += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(turn.await.unwrap(), Ok(()));
+    assert_eq!(waits, 1);
+    let (_, resumed) = reply.split_once("(ENOTFOUND)\n\n").expect(&reply);
+    assert!(!resumed.trim().is_empty(), "{reply}");
+
+    let (tx, mut rx) = mpsc::channel::<AcpStreamEvent>(64);
+    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+    let (manager, req) = (state.acp_manager.clone(), request("chat-reconnect-stop"));
+    let turn = tokio::spawn(async move { manager.stream_turn(req, tx, cancel_rx).await });
+    let mut cancel_tx = Some(cancel_tx);
+    let mut after_stop = Vec::new();
+    while let Some(event) = rx.recv().await {
+        match event {
+            AcpStreamEvent::Thought(text) if text.starts_with("Connection lost.") => {
+                cancel_tx.take().unwrap().send(()).unwrap();
+            }
+            AcpStreamEvent::Delta(text) if cancel_tx.is_none() => after_stop.push(text),
+            _ => {}
+        }
+    }
+    assert_eq!(turn.await.unwrap(), Ok(()));
+    assert!(after_stop.is_empty(), "{after_stop:?}");
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn streamed_reply_blocks_never_run_together() {
+    let (_addr, state, server_handle) = spawn_test_server("").await;
+    let said = |id: &str, text: &str| {
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": id,
+            "content": { "type": "text", "text": text }
+        })
+    };
+    let thought = json!({
+        "sessionUpdate": "agent_thought_chunk",
+        "content": { "type": "text", "text": "" }
+    });
+    let tool = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tc-1",
+        "title": "Read",
+        "kind": "read",
+        "status": "completed"
+    });
+    let assumed = || said("a", "My last answer assumed it.");
+    let good_shape = || said("a", "That's a good shape");
+    let cases = [
+        (
+            vec![assumed(), good_shape()],
+            "My last answer assumed it. That's a good shape",
+        ),
+        (
+            vec![assumed(), thought.clone(), good_shape()],
+            "My last answer assumed it.\n\nThat's a good shape",
+        ),
+        (
+            vec![assumed(), tool, good_shape()],
+            "My last answer assumed it.\n\nThat's a good shape",
+        ),
+        (
+            vec![assumed(), said("b", "That's a good shape")],
+            "My last answer assumed it.\n\nThat's a good shape",
+        ),
+        (
+            vec![said("a", "I **assumed it.**"), good_shape()],
+            "I **assumed it.** That's a good shape",
+        ),
+        (
+            vec![said("a", "I **assumed it."), said("a", "**That's a good shape")],
+            "I **assumed it.** That's a good shape",
+        ),
+        (
+            vec![assumed(), said("a", "**That's** a good shape")],
+            "My last answer assumed it. **That's** a good shape",
+        ),
+        (
+            vec![assumed(), said("a", "\n\nThat's a good shape")],
+            "My last answer assumed it.\n\nThat's a good shape",
+        ),
+        (
+            vec![said("a", "Call `System."), said("a", "Out` or https://a.b/c."), said("a", "Md")],
+            "Call `System.Out` or https://a.b/c.Md",
+        ),
+        (
+            vec![said("a", "A wo"), thought, said("a", "rd split in two")],
+            "A word split in two",
+        ),
+    ];
+
+    for (index, (updates, expected)) in cases.into_iter().enumerate() {
+        let chat_id = format!("chat-blocks-{index}");
+        let prompt = updates
+            .iter()
+            .map(|update| format!("stream_update: {update}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let request = AcpTurnRequest {
+            chat_id: chat_id.clone(),
+            agent_id: "mock".into(),
+            model: Some("mock-default".into()),
+            project: None,
+            workspace_override: None,
+            branch: None,
+            extra_dirs: Vec::new(),
+            history: vec![mock_user_message("m1", &chat_id, &prompt)],
+            context_block: String::new(),
+            settings: AppSettings::default(),
+            attachments_dir: state.db.attachments_dir.clone(),
+            env_overrides: Default::default(),
+        };
+        let (tx, mut rx) = mpsc::channel::<AcpStreamEvent>(64);
+        let (_cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        state
+            .acp_manager
+            .stream_turn(request, tx, cancel_rx)
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        while let Some(event) = rx.recv().await {
+            if let AcpStreamEvent::Delta(text) = event {
+                reply.push_str(&text);
+            }
+        }
+        assert_eq!(reply, expected);
+    }
 
     server_handle.abort();
 }

@@ -1,9 +1,9 @@
-import { createServer } from "node:http";
-import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { extname, join, normalize, resolve } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, devices, webkit } from "playwright";
 import { PNG } from "pngjs";
+import { serveShell } from "./shell.mjs";
 
 const profile = devices["iPhone 14 Pro"];
 if (!profile) throw new Error("Playwright has no iPhone 14 Pro profile");
@@ -16,29 +16,7 @@ const webDir = process.env.ROGER_WEB_DIR || join(root, "target/web");
 const outDir = join(root, "target/web-check");
 const engine = process.env.ROGER_E2E_ENGINE === "chromium" ? chromium : webkit;
 
-const types = {
-  ".html": "text/html",
-  ".js": "text/javascript",
-  ".css": "text/css",
-  ".wasm": "application/wasm",
-  ".png": "image/png",
-  ".webmanifest": "application/manifest+json",
-};
-
-const server = createServer(async (req, res) => {
-  const url = new URL(req.url, "http://localhost");
-  if (!url.pathname.startsWith("/m/")) {
-    res.writeHead(404).end();
-    return;
-  }
-  const rel = normalize(url.pathname.slice(3) || "index.html").replace(/^(\.\.[/\\])+/, "");
-  try {
-    const body = await readFile(join(webDir, rel === "" || rel.endsWith("/") ? rel + "index.html" : rel));
-    res.writeHead(200, { "content-type": types[extname(rel)] || "application/octet-stream" }).end(body);
-  } catch {
-    res.writeHead(404).end();
-  }
-});
+const server = serveShell(webDir);
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const base = `http://127.0.0.1:${server.address().port}/m/`;
 
@@ -61,9 +39,11 @@ const status = async () => (await canvas.getAttribute("data-status")) || "";
 const field = async (name) => Number(((await status()).match(new RegExp(`${name}=(\\d+)`)) || [])[1]);
 
 await page.goto(`${base}?test-frame`);
-await page.waitForFunction(() => Number(document.querySelector("#roger-canvas")?.dataset.frames) > 0, null, {
-  timeout: 30000,
-});
+const deadline = Date.now() + 30000;
+while (!(Number(await canvas.getAttribute("data-frames")) > 0)) {
+  if (Date.now() > deadline) throw new Error("timed out waiting for the first frame");
+  await sleep(50);
+}
 await sleep(300);
 const backend = await canvas.getAttribute("data-backend");
 console.log(`gpu backend: ${backend}`);

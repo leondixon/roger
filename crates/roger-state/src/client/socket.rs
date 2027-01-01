@@ -4,10 +4,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use super::socket_native::LinkHandle;
-#[cfg(target_arch = "wasm32")]
-pub use super::socket_web::LinkHandle;
 
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);

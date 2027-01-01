@@ -228,6 +228,11 @@ pub enum OrchEvent {
         task_id: String,
         change: ModelChange,
     },
+    TaskSteps {
+        task_id: String,
+        #[serde(default)]
+        steps: Vec<OrchTaskStep>,
+    },
     #[serde(other)]
     Unknown,
 }

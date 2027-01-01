@@ -26,6 +26,8 @@ mod member_tests;
 mod phone_app_tests;
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
+#[path = "ending_tests.rs"]
+mod ending_tests;
 #[path = "start_tests.rs"]
 mod start_tests;
 
@@ -146,6 +148,7 @@ impl Mac {
             description: None,
             recommended: false,
             terminal_command: None,
+            routing: None,
         };
         store::create_decision(
             &self.state.db,
@@ -779,7 +782,7 @@ async fn nothing_on_this_mac_starts_a_thread_that_runs_on_another() {
         runner::continue_task_turn(book.state.app.clone(), task.clone(), "Go".into(), vec![]).await;
     assert!(started.unwrap_err().contains("runs on mini"));
     let args = json!({ "task_id": task });
-    let refused = super::away_tool(&book.state, "task_cancel", &args).await;
+    let refused = super::away_tool(&book.state, "task_diff", &args).await;
     assert!(refused.unwrap().unwrap_err().contains("runs on mini"));
     assert!(super::away_tool(&book.state, "task_get", &args)
         .await
@@ -834,6 +837,7 @@ async fn only_a_person_picks_a_version() {
         None,
         false,
         vec![],
+        None,
         None,
         None,
     )

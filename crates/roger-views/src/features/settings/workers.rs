@@ -2696,6 +2696,7 @@ mod tests {
                 machine_id: "m-1".into(),
                 version: "0.1.0".into(),
                 commit: None,
+                no_project_work: false,
             }),
             saved_token: true,
             at_ms: state.now_ms,

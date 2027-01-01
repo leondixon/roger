@@ -8,6 +8,7 @@ use serde_json::json;
 use ring::rand::{SecureRandom, SystemRandom};
 use crate::models::AppSettings;
 use roger_db::DeviceRecord;
+use roger_phone::wire::VIEW_PATH;
 use roger_protocol::{
     DEVICE_COOKIE_NAME, DEVICE_FORBIDDEN, DEVICE_TOKEN_PREFIX, PAIRING_CODE_MAX_ATTEMPTS, PAIRING_CODE_TTL_SECS,
 };
@@ -244,39 +245,7 @@ fn under(path: &str, prefix: &str) -> bool {
 }
 
 pub(crate) fn device_route_allowed(method: &Method, path: &str) -> bool {
-    if under(path, "/mcp")
-        || under(path, "/api/mcp")
-        || under(path, "/api/vault")
-        || under(path, "/api/workers")
-        || under(path, "/api/sync")
-        || under(path, "/api/dev")
-    {
-        return false;
-    }
-    if under(path, "/api/devices") {
-        return *method == Method::GET && path == "/api/devices/me";
-    }
-    if under(path, "/api/hub/devices") {
-        return false;
-    }
-    if under(path, "/api/hub") {
-        return *method == Method::GET;
-    }
-    if let Some(rest) = path.strip_prefix("/api/projects/") {
-        let mut segs = rest.split('/');
-        if segs.nth(1) == Some("secrets") {
-            return false;
-        }
-    }
-    if let Some(rest) = path.strip_prefix("/api/terminal-cards/") {
-        if rest.ends_with("/handover-env") {
-            return false;
-        }
-    }
-    !matches!(
-        path,
-        "/api/integrations/test" | "/api/integrations/browser/install"
-    )
+    roger_protocol::device_route_allowed(method.as_str(), path)
 }
 
 pub(crate) fn member_route_denied(path: &str) -> bool {
@@ -284,7 +253,7 @@ pub(crate) fn member_route_denied(path: &str) -> bool {
 }
 
 pub(crate) fn device_needs_origin(method: &Method, path: &str) -> bool {
-    !matches!(*method, Method::GET | Method::HEAD) || path == "/api/ws"
+    !matches!(*method, Method::GET | Method::HEAD) || matches!(path, "/api/ws" | VIEW_PATH)
 }
 
 pub(crate) fn redact_settings(settings: &mut AppSettings) {

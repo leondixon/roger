@@ -1,11 +1,14 @@
 use super::deck::deck_card_inner_width;
+use super::shell::key_hint;
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind,
-    InspectorTab, ResolvedTokens, Role, SettingsAction, TextAlign, TextMeasurer, TextStyle,
+    InspectorTab, ResolvedTokens, Role, ScrollAxis, SettingsAction, TextAlign, TextMeasurer, TextStyle,
     ThemeMode, UiAction, UiCommand,
 };
-use roger_kit::{button, hstack, menu, status_dot, ButtonVariant, MenuItem, Tone};
+use roger_kit::{
+    button, hstack, menu, scroll_area, scroll_axis, status_dot, ButtonVariant, MenuItem, Tone,
+};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{is_every_machine, HubWorkerView, NodeRoutingMode, OrchTask, WorkerNodeStatus};
 use roger_state::features::settings::hub::{HubStatusTone, HUB_NODE};
@@ -170,6 +173,84 @@ pub(crate) fn wrap_head_items(
         .children(rows.into_iter().map(make_row))
 }
 
+pub(super) fn compact_head(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    scroll_key: &str,
+    lead: Vec<Element>,
+    actions: Vec<Element>,
+    title: Option<Element>,
+    chips: Vec<Element>,
+) -> Element {
+    let tokens = ctx.tokens;
+    let top = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .align(Align::Center)
+                .gap(8.0)
+                .shrink(0.0),
+        )
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .gap(7.0)
+                        .align(Align::Center)
+                        .clip(),
+                )
+                .children(lead),
+        )
+        .children(actions);
+    let mut head = Element::column(Role::Region)
+        .with_test_id(test_id)
+        .with_normal_tracking()
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(22.0, 10.0))
+                .gap(6.0)
+                .shrink(0.0),
+        )
+        .child(top)
+        .children(title.map(|mut title| {
+            title.style.max_width = Dim::Percent(100.0);
+            title.style.min_width = Dim::Px(0.0);
+            title.style.flex_shrink = 0.0;
+            title
+        }));
+    if chips.is_empty() {
+        return head;
+    }
+    let id = format!("card-head-chips:{scroll_key}");
+    let mut line = scroll_axis(scroll_area(ctx.ui, &id, tokens), ScrollAxis::Horizontal)
+        .with_test_id("card-head-chips")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .gap(7.0)
+                .align(Align::Center)
+                .shrink(0.0)
+                .clip(),
+        );
+    if let Some(scroll) = line.interact_mut().scroll.as_mut() {
+        scroll.thumb = Color::TRANSPARENT;
+    }
+    for (i, mut chip) in chips.into_iter().enumerate() {
+        if i > 0 {
+            line = line.child(meta_sep(tokens));
+        }
+        chip.style.flex_shrink = 0.0;
+        line = line.child(chip);
+    }
+    head = head.child(line);
+    head
+}
+
 fn meta(ctx: &RenderCtx<'_>, text: impl Into<String>) -> Element {
     Element::text(
         text,
@@ -252,6 +333,7 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
 const LOCAL_NODE: &str = "local";
 const CARD_NODE_CHIP: &str = "card-node-chip";
 const CARD_NODE_MENU: &str = "card-node-menu";
+const HUB_TOOLTIP: &str = "Runs on the hub itself. Only used when you pick it.";
 
 fn worker_status_color(status: WorkerNodeStatus, tokens: &ResolvedTokens) -> Color {
     match status {
@@ -291,10 +373,20 @@ fn hub_worker<'a>(ctx: &RenderCtx<'a>, id: &str) -> Option<&'a HubWorkerView> {
 pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> Option<Color> {
     let id = node_id
         .map(str::trim)
-        .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto") && !id.eq_ignore_ascii_case(LOCAL_NODE))?;
+        .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"))?;
+    if ctx.state.this_machine.hub && ctx.state.is_hub_node(id) {
+        return Some(ctx.tokens.success);
+    }
+    if id.eq_ignore_ascii_case(LOCAL_NODE) {
+        return None;
+    }
     if id == HUB_NODE {
         ctx.state.away_hub_label()?;
-        return Some(match ctx.state.features.settings.hub.status_line(ctx.state.now_ms).0 {
+        let hub = &ctx.state.features.settings.hub;
+        if hub.is_unreachable() {
+            return Some(ctx.tokens.warning);
+        }
+        return Some(match hub.status_line(ctx.state.now_ms).0 {
             HubStatusTone::Success | HubStatusTone::Neutral => ctx.tokens.success,
             HubStatusTone::Warning => ctx.tokens.warning,
             HubStatusTone::Danger => ctx.tokens.danger,
@@ -308,6 +400,9 @@ pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> O
 }
 
 fn is_node_excluded(ctx: &RenderCtx<'_>, node_id: &str) -> bool {
+    if ctx.state.this_machine.hub && ctx.state.is_hub_node(node_id) {
+        return false;
+    }
     ctx.state.settings.as_ref().is_some_and(|s| {
         s.node_routing_excluded_nodes
             .iter()
@@ -356,6 +451,19 @@ fn apply_exclusion_state(
     }
 }
 
+fn hub_menu_item(
+    ctx: &RenderCtx<'_>,
+    id: String,
+    name: String,
+    node_id: &str,
+    action: UiAction,
+) -> MenuItem {
+    let mut item = MenuItem::new(id, name, action).tooltip(HUB_TOOLTIP);
+    item.icon = Some(IconKind::Server);
+    item.icon_color = node_status_color(ctx, Some(node_id));
+    item
+}
+
 pub(crate) fn node_menu_items(
     ctx: &RenderCtx<'_>,
     id_prefix: &str,
@@ -376,25 +484,26 @@ pub(crate) fn node_menu_items(
         NodeRoutingMode::PreferWorkers => "Auto (prefer workers)",
         NodeRoutingMode::LocalFirst => "Auto (overflow)",
     };
-    let local_item = apply_exclusion_state(
-        ctx,
-        MenuItem::new(
-            format!("{id_prefix}-local"),
-            ctx.state.this_machine_label(),
-            make_action(Some(LOCAL_NODE.to_string())),
-        )
-        .checked(chosen.is_some_and(|id| id.eq_ignore_ascii_case(LOCAL_NODE))),
-        LOCAL_NODE,
-    );
-    let mut items = vec![
-        MenuItem::new(
-            format!("{id_prefix}-auto"),
-            auto_label,
-            make_action(None),
-        )
-        .checked(chosen.is_none()),
-        local_item,
-    ];
+    let local_id = format!("{id_prefix}-local");
+    let local_action = make_action(Some(LOCAL_NODE.to_string()));
+    let local_item = if ctx.state.this_machine.hub {
+        ctx.state.offers_hub().then(|| {
+            let name = ctx.state.this_machine_label();
+            hub_menu_item(ctx, local_id, name, LOCAL_NODE, local_action)
+                .checked(chosen.is_some_and(|id| ctx.state.is_hub_node(id)))
+        })
+    } else {
+        let item = MenuItem::new(local_id, ctx.state.this_machine_label(), local_action)
+            .checked(chosen.is_some_and(|id| id.eq_ignore_ascii_case(LOCAL_NODE)));
+        Some(apply_exclusion_state(ctx, item, LOCAL_NODE))
+    };
+    let mut items = vec![MenuItem::new(
+        format!("{id_prefix}-auto"),
+        auto_label,
+        make_action(None),
+    )
+    .checked(chosen.is_none())];
+    items.extend(local_item);
     items.extend(ctx.state.workers.iter().enumerate().map(|(index, worker)| {
         let slots = format!(
             "{}/{}",
@@ -444,23 +553,39 @@ pub(crate) fn new_thread_node_items(
     selected: Option<&str>,
     make_action: impl Fn(Option<String>) -> UiAction,
 ) -> Vec<MenuItem> {
-    let hub = ctx.state.away_hub_label().map(|name| {
-        let mut item = MenuItem::new(
-            format!("{id_prefix}-hub"),
-            name,
-            make_action(Some(HUB_NODE.to_string())),
-        )
-        .checked(selected == Some(HUB_NODE))
-        .tooltip("Always runs on the hub itself, even while this Mac sleeps");
-        item.icon = Some(IconKind::Server);
-        item.icon_color = node_status_color(ctx, Some(HUB_NODE));
-        item
+    let away = ctx.state.away_hub_label().filter(|_| ctx.state.offers_hub());
+    let hub = away.map(|name| {
+        let id = format!("{id_prefix}-hub");
+        let action = make_action(Some(HUB_NODE.to_string()));
+        let item = hub_menu_item(ctx, id, name, HUB_NODE, action)
+            .checked(selected == Some(HUB_NODE));
+        if ctx.state.features.settings.hub.is_unreachable() {
+            item.badge("Offline")
+        } else {
+            item
+        }
     });
     let mut items = node_menu_items(ctx, id_prefix, selected, make_action);
     if let Some(hub) = hub {
         items.insert(2, hub);
     }
     items
+}
+
+pub(crate) fn with_turbo_click(ctx: &RenderCtx<'_>, toggle: Element, task_id: &str) -> Element {
+    if !ctx.state.can_lead_turbo(task_id) {
+        return toggle;
+    }
+    let tooltip = if ctx.state.is_turbo(task_id) {
+        "Turbo on — splits its work across your machines. Click to turn off"
+    } else if ctx.state.is_autonomous(task_id) {
+        "Autonomous mode on — click to turn off, Shift-click for Turbo"
+    } else {
+        "Turn on autonomous mode for this thread. Shift-click for Turbo"
+    };
+    toggle
+        .with_tooltip(tooltip)
+        .on_shift_click(UiAction::ToggleCardTurbo(task_id.to_string()))
 }
 
 pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element, f32)> {
@@ -641,6 +766,7 @@ pub(super) fn request_head(
         12.0 + measure_head_text(kind, kind_font, 11.0, FontWeight::SemiBold),
     )];
 
+    let mut title_item = None;
     match task {
         None => {
             let launcher = ctx.state.chat.as_ref().map(|chat| chat.id.as_str());
@@ -669,7 +795,7 @@ pub(super) fn request_head(
                     FontWeight::Medium,
                 )
                 .min(262.0);
-                items.push(HeadItem::new(
+                title_item = Some(HeadItem::new(
                     title.with_tooltip(task.title.clone()),
                     width,
                 ));
@@ -750,6 +876,22 @@ pub(super) fn request_head(
         }
     }
 
+    if ctx.is_compact() {
+        let mut elements = items.into_iter().map(|item| item.element);
+        let lead = elements.by_ref().take(2).collect();
+        return compact_head(
+            ctx,
+            "request-head",
+            heading,
+            lead,
+            Vec::new(),
+            title_item.map(|item| item.element),
+            elements.collect(),
+        );
+    }
+    if let Some(title) = title_item {
+        items.insert(1, title);
+    }
     let pos_text = format!("{} / {total}", index + 1);
     let right_w =
         measure_head_text(&pos_text, FontKind::Mono.normal(), 11.0, FontWeight::Regular) + 12.0;
@@ -943,7 +1085,7 @@ pub(super) fn request_action_button(
                 )),
         );
     }
-    if let Some(key) = kbd {
+    if let Some(key) = key_hint(ctx, kbd) {
         el = el.child(Element::text(
             key,
             TextStyle {

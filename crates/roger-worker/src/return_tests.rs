@@ -157,6 +157,8 @@ fn dispatch(task_id: &str, run_id: &str, prompt: &str) -> RemoteTurnDispatch {
         branch: String::new(),
         base_branch: String::new(),
         base_sha: String::new(),
+        branch_sha: None,
+        unmerged: Vec::new(),
         use_worktree: false,
         agent_id: "mock".to_string(),
         model: None,
@@ -317,7 +319,9 @@ async fn catch_up_stops_turns_and_removes_task_worktrees_after_a_restart() {
         unreachable!()
     };
     assert_eq!(outcome, "cancelled");
-    eventually("the worktree is removed", || worktrees() == 1).await;
+    let registered = checkout.join(".git/worktrees");
+    eventually("the worktree is removed", || !registered.exists()).await;
+    assert_eq!(worktrees(), 1);
 
     worker.handle.abort();
     let _ = std::fs::remove_dir_all(&root);

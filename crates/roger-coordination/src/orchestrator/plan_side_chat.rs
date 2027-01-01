@@ -2272,7 +2272,7 @@ pub(super) async fn api_stream_side_chat(
 
         let mut cleaned_content = strip_thread_proposals(&strip_plan_edits(&raw_accumulated));
         if client_cancelled {
-            cleaned_content = super::standalone_chat::cut_off(&cleaned_content);
+            cleaned_content = super::side_chat_common::cut_off(&cleaned_content);
         }
         let should_save =
             !cleaned_content.is_empty() || !turn_edit_ids.is_empty() || !pending_proposals.is_empty();
@@ -3020,6 +3020,7 @@ mod tests {
                     description: None,
                     recommended: true,
                     terminal_command: None,
+                    routing: None,
                 }],
                 allow_custom: true,
             },
@@ -3550,6 +3551,7 @@ mod tests {
             node_name: None,
             vault_secret_keys: Vec::new(),
             machine_run: None,
+            steps: Vec::new(),
         };
         let decision = OrchDecision {
             id: "odec_sc".into(),

@@ -104,7 +104,7 @@ CRATE_ALLOWED = {
             "roger-state",
         }
     ),
-    "roger-web": frozenset(
+    "roger-phone": frozenset(
         {
             "roger-protocol",
             "roger-sync",
@@ -112,11 +112,13 @@ CRATE_ALLOWED = {
             "roger-tokens",
             "roger-text",
             "roger-layout",
-            "roger-gpu",
             "roger-kit",
             "roger-state",
             "roger-views",
         }
+    ),
+    "roger-web": frozenset(
+        {"roger-protocol", "roger-core", "roger-text", "roger-gpu", "roger-phone"}
     ),
     "roger-test": frozenset(
         {
@@ -202,6 +204,7 @@ CRATE_ALLOWED = {
             "roger-mcp",
             "roger-worker",
             "roger-coordination",
+            "roger-phone",
         }
     ),
 }

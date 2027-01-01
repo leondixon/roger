@@ -9,7 +9,7 @@ pub use roger_protocol::{
     OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
     OrchPlanQuestionUpdate, OrchPlanSideChatEdit, OrchRoutingFeedback, OrchSideChatQuote,
-    OrchThreadProposal, RoutingSlot, ThreadProposalDeliveryOutcome, ThreadProposalKind,
+    OrchTaskStep, OrchThreadProposal, RoutingSlot, StepState, ThreadProposalDeliveryOutcome, ThreadProposalKind,
     ThreadProposalStatus, WorkTypeEntry,
 };
 use serde::{Deserialize, Serialize};
@@ -380,6 +380,8 @@ pub struct OrchTask {
     pub vault_secret_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_run: Option<roger_protocol::MachineRun>,
+    #[serde(default)]
+    pub steps: Vec<OrchTaskStep>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -977,6 +979,10 @@ pub enum OrchEvent {
         task_id: String,
         change: ModelChange,
     },
+    TaskSteps {
+        task_id: String,
+        steps: Vec<OrchTaskStep>,
+    },
 }
 
 impl OrchEvent {
@@ -1020,6 +1026,7 @@ impl OrchEvent {
             Self::RepoCheckoutUpdated { .. } => "repo_checkout_updated",
             Self::RoutingCorrected { .. } => "routing_corrected",
             Self::ModelChanged { .. } => "model_changed",
+            Self::TaskSteps { .. } => "task_steps",
         }
     }
 
@@ -1043,6 +1050,7 @@ impl OrchEvent {
             | Self::PlanSideChatProgress { task_id, .. }
             | Self::PlanExplainerStatus { task_id, .. }
             | Self::ModelChanged { task_id, .. }
+            | Self::TaskSteps { task_id, .. }
             | Self::TaskTestRunUpdated { task_id, .. } => Some(task_id.as_str()),
             Self::PlanReplyUpdated { reply } => Some(reply.task_id.as_str()),
             Self::PlanSideChatUpdated { side_chat } => Some(side_chat.task_id.as_str()),
@@ -1069,6 +1077,7 @@ impl OrchEvent {
         matches!(
             self,
             Self::TaskProgress { .. }
+                | Self::TaskSteps { .. }
                 | Self::PlanReplyUpdated { .. }
                 | Self::PlanReplyProgress { .. }
                 | Self::PlanSideChatUpdated { .. }

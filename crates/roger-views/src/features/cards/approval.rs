@@ -1,3 +1,4 @@
+use super::shell::key_hint;
 use super::head::{
     artifacts_footer, request_action_button, request_head, request_mono_pill, RequestButtonTone,
 };
@@ -89,7 +90,7 @@ impl Card<'_> {
             variant,
             icon,
             None,
-            kbd,
+            key_hint(self.ctx, kbd),
             action,
             !self.busy && self.ctx.is_hovered(test_id),
             !self.busy && self.ctx.is_focused(test_id),

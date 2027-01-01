@@ -40,6 +40,11 @@ pub fn evaluate_decision(task: &OrchTask, decision: &OrchDecision) -> DecisionPo
             reason: "node_routing_requires_user",
         };
     }
+    if changes_model_by_default(decision) {
+        return DecisionPolicy::PauseForUser {
+            reason: "routing_requires_user",
+        };
+    }
     DecisionPolicy::AutoResolve {
         answer: synthesize_recommended_answer(decision),
         action: (decision.kind == "plan").then_some("approve"),
@@ -52,6 +57,16 @@ fn pick_default_option(options: &[OrchDecisionOption]) -> Option<&OrchDecisionOp
         .iter()
         .find(|o| o.recommended)
         .or_else(|| options.first())
+}
+
+fn changes_model_by_default(decision: &OrchDecision) -> bool {
+    decision
+        .questions
+        .iter()
+        .map(|q| &q.options)
+        .chain(std::iter::once(&decision.options))
+        .filter_map(|options| pick_default_option(options))
+        .any(|option| option.routing.is_some())
 }
 
 pub fn synthesize_recommended_answer(decision: &OrchDecision) -> String {
@@ -92,7 +107,8 @@ pub fn worker_context_section(task: &OrchTask) -> Option<&'static str> {
          engineering calls yourself using best-practice defaults and carry the work through \
          implementation and verification without pausing for confirmation.\n\
          - If you publish a `spec` artifact for visibility, do not wait for approval; any \
-           `task_request_decision` call (except sub-thread `results`) will auto-resolve with your \
+           `task_request_decision` call (except sub-thread `results`, and a card whose default \
+           option changes the model, which waits for the user) will auto-resolve with your \
            recommended defaults.\n\
          - Finish with `task_complete` once verified. Still respect permission/approval gates and \
            never bypass access controls.",

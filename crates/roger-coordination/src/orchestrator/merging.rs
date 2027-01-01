@@ -529,6 +529,7 @@ pub(super) async fn finalize_merged_task(
             });
         }
     }
+    #[cfg(feature = "desktop")]
     crate::auto_fix::on_task_merged(state, &updated, &merged_base_branch).await;
     blockers::settle(state, &updated.id);
 

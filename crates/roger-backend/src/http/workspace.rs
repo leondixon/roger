@@ -1,8 +1,10 @@
 use crate::app::{AppState, ServerState};
-use crate::models::{AppSettings, ToolCallRecord};
-use crate::workspace::locate::{
-    resolve_chat_workspace, resolve_project_workspace, resolve_request_workspace,
-};
+#[cfg(feature = "desktop")]
+use crate::models::AppSettings;
+use crate::models::ToolCallRecord;
+#[cfg(feature = "desktop")]
+use crate::workspace::locate::resolve_project_workspace;
+use crate::workspace::locate::{resolve_chat_workspace, resolve_request_workspace};
 use super::err_resp;
 use crate::workspace::file_range::stream_file_range;
 use crate::workspace::markdown_files::{
@@ -16,7 +18,9 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize;
-use std::path::{Path as FsPath, PathBuf};
+#[cfg(feature = "desktop")]
+use std::path::Path as FsPath;
+use std::path::PathBuf;
 
 pub(super) fn router() -> Router<ServerState> {
     Router::new()
@@ -93,6 +97,7 @@ fn registered_project_dirs(state: &AppState) -> Vec<PathBuf> {
     dirs
 }
 
+#[cfg(feature = "desktop")]
 fn resolve_standalone_workspace(
     state: &AppState,
     project_id: Option<&str>,
@@ -151,39 +156,44 @@ fn resolve_chat_file_scope(state: &AppState, id: &str) -> Result<ChatFileScope, 
         Err(e) => return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, e)),
     }
 
-    let standalone = match crate::coordination::orchestrator::store::get_standalone_chat(
-        &state.db, id,
-    ) {
-        Ok(Some(c)) => c,
-        Ok(None) => return Err(err_resp(StatusCode::NOT_FOUND, "Chat not found".into())),
-        Err(e) => return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, e)),
-    };
-    let settings = state.db.get_settings().unwrap_or_default();
-    let extra_workspaces = registered_project_dirs(state);
-    let workspace_root = resolve_standalone_workspace(
-        state,
-        standalone.project_id.as_deref(),
-        &extra_workspaces,
-        &settings,
-    );
-    let messages = crate::coordination::orchestrator::store::list_standalone_chat_messages(
-        &state.db,
-        &standalone.id,
-    )
-    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?
-    .into_iter()
-    .map(|m| OwnedChatFileMessage {
-        content: m.content,
-        tool_calls: m.tool_calls,
-    })
-    .collect();
+    #[cfg(feature = "desktop")]
+    {
+        let standalone = match crate::coordination::orchestrator::store::get_standalone_chat(
+            &state.db, id,
+        ) {
+            Ok(Some(c)) => c,
+            Ok(None) => return Err(err_resp(StatusCode::NOT_FOUND, "Chat not found".into())),
+            Err(e) => return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, e)),
+        };
+        let settings = state.db.get_settings().unwrap_or_default();
+        let extra_workspaces = registered_project_dirs(state);
+        let workspace_root = resolve_standalone_workspace(
+            state,
+            standalone.project_id.as_deref(),
+            &extra_workspaces,
+            &settings,
+        );
+        let messages = crate::coordination::orchestrator::store::list_standalone_chat_messages(
+            &state.db,
+            &standalone.id,
+        )
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .into_iter()
+        .map(|m| OwnedChatFileMessage {
+            content: m.content,
+            tool_calls: m.tool_calls,
+        })
+        .collect();
 
-    Ok(ChatFileScope {
-        chat_id: standalone.id,
-        workspace_root,
-        extra_workspaces,
-        messages,
-    })
+        Ok(ChatFileScope {
+            chat_id: standalone.id,
+            workspace_root,
+            extra_workspaces,
+            messages,
+        })
+    }
+    #[cfg(not(feature = "desktop"))]
+    Err(err_resp(StatusCode::NOT_FOUND, "Chat not found".into()))
 }
 
 async fn read_chat_file(

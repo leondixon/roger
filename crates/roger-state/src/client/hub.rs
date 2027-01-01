@@ -1,8 +1,5 @@
-#[cfg(not(target_arch = "wasm32"))]
 use super::BackendClient;
-#[cfg(not(target_arch = "wasm32"))]
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
-#[cfg(not(target_arch = "wasm32"))]
 use roger_protocol::{
     JoinSyncHubRequest, JoinSyncHubResponse, SyncHubConfig, TransferAsk, TransferOverview,
     TransferReport, TransferStatus,
@@ -14,9 +11,7 @@ use url::{Host, Url};
 
 pub const HUB_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// why: the check reaches both Macs and can take up to a minute.
-#[cfg(not(target_arch = "wasm32"))]
 const TRANSFER_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
-#[cfg(not(target_arch = "wasm32"))]
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +54,6 @@ pub fn is_loopback_backend_url(raw: &str) -> bool {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl BackendClient {
     fn sync_http_client(&self, timeout: Duration) -> Option<reqwest::Client> {
         let mut headers = HeaderMap::new();
@@ -206,16 +200,13 @@ impl BackendClient {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 const UNANSWERED: &str = "Roger's backend did not answer.";
 
-#[cfg(not(target_arch = "wasm32"))]
 async fn send_transfer(request: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
     let response = request.send().await.map_err(|_| UNANSWERED.to_string())?;
     accept_transfer(response).await
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 async fn accept_transfer(response: reqwest::Response) -> Result<reqwest::Response, String> {
     let status = response.status();
     if status.is_success() {
@@ -231,7 +222,6 @@ async fn accept_transfer(response: reqwest::Response) -> Result<reqwest::Respons
 }
 
 /// why: a decode error can quote the body, which may hold the hub token, so it is not passed on.
-#[cfg(not(target_arch = "wasm32"))]
 async fn read_json<T: serde::de::DeserializeOwned>(response: reqwest::Response) -> Result<T, String> {
     response
         .json()
@@ -239,7 +229,6 @@ async fn read_json<T: serde::de::DeserializeOwned>(response: reqwest::Response) 
         .map_err(|_| "Roger's backend sent an answer this app can't read.".to_string())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 async fn send_sync_request(request: reqwest::RequestBuilder) -> SyncApiOutcome {
     let Ok(response) = request.send().await else {
         return SyncApiOutcome::Unavailable;
@@ -326,7 +315,6 @@ pub fn validate_hub_address(raw: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub async fn probe_hub(address: &str, token: Option<&str>, timeout: Duration) -> HubProbeOutcome {
     let normalized = match validate_hub_address(address) {
         Ok(addr) => addr,

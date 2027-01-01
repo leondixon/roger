@@ -442,6 +442,10 @@ pub(crate) fn face(id: u16) -> Option<&'static Face> {
         if let Some(bytes) = EMBEDDED.get().and_then(|e| e.get(usize::from(id))) {
             return Face::from_data(bytes);
         }
+        // why: a server measures text for a phone that only has the embedded faces.
+        if EMBEDDED.get().is_some() {
+            return None;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         return Face::load(FACE_PATHS[usize::from(id)]);
         #[cfg(target_arch = "wasm32")]

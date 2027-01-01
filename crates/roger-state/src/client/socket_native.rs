@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
 pub type LinkHandle = JoinHandle<()>;
 
@@ -49,11 +49,14 @@ impl BackendClient {
                     }
                     return;
                 }
-                let connected = tokio::time::timeout(
-                    CONNECT_TIMEOUT,
-                    tokio_tungstenite::connect_async(&ws_url),
-                )
-                .await;
+                let connect = async {
+                    let mut request = ws_url.as_str().into_client_request()?;
+                    request
+                        .headers_mut()
+                        .extend(client.handshake_headers.clone());
+                    tokio_tungstenite::connect_async(request).await
+                };
+                let connected = tokio::time::timeout(CONNECT_TIMEOUT, connect).await;
                 match connected {
                     Ok(Ok((socket, _))) => {
                         if !report(LinkEvent::Status(ConnectionStatus::Connected)) {

@@ -331,6 +331,7 @@ pub async fn resume_after_restart(state: AppState) {
         eprintln!("[orchestrator] reconciled {reconciled} orphaned/interrupted task(s) on startup");
     }
     crate::coordination::orchestrator::blockers::sweep(&state, true).await;
+    #[cfg(feature = "desktop")]
     crate::coordination::auto_fix::sweep_pending_revivals(&state).await;
 
     if handoff.chat_ids.is_empty() && threads.ids.is_empty() {
@@ -639,6 +640,11 @@ async fn chat_context_block(
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
         {
+            let pin = if state.server.is_hub() && pin.eq_ignore_ascii_case("local") {
+                "hub"
+            } else {
+                pin
+            };
             primary.push_str(&format!(
                 "\n\nNote: The user explicitly pinned execution to `{pin}` in the launcher for this turn."
             ));

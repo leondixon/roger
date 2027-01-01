@@ -1,6 +1,6 @@
 use roger_mcp::registry::McpServerConfig;
 use roger_backend_models::models::{
-    AgentConfig, AppSettings, GitDiffResponse, PermissionRequestEvent, ToolCallRecord,
+    AgentConfig, AppSettings, GitDiffResponse, PermissionRequestEvent, PlanEntry, ToolCallRecord,
 };
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
@@ -327,6 +327,12 @@ pub struct RemoteExtraRepo {
     pub base_sha: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemoteBranch {
+    pub branch: String,
+    pub sha: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct RemoteTurnDispatch {
     pub task_id: String,
@@ -340,6 +346,10 @@ pub struct RemoteTurnDispatch {
     pub branch: String,
     pub base_branch: String,
     pub base_sha: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmerged: Vec<RemoteBranch>,
     pub use_worktree: bool,
     pub agent_id: String,
     #[serde(default)]
@@ -376,6 +386,8 @@ impl std::fmt::Debug for RemoteTurnDispatch {
             .field("branch", &self.branch)
             .field("base_branch", &self.base_branch)
             .field("base_sha", &self.base_sha)
+            .field("branch_sha", &self.branch_sha)
+            .field("unmerged", &self.unmerged)
             .field("use_worktree", &self.use_worktree)
             .field("agent_id", &self.agent_id)
             .field("model", &self.model)
@@ -611,6 +623,13 @@ pub enum WorkerToHubFrame {
         #[serde(default)]
         files_changed: bool,
     },
+    #[serde(rename = "task:plan")]
+    TaskPlan {
+        task_id: String,
+        run_id: String,
+        #[serde(default)]
+        entries: Vec<PlanEntry>,
+    },
     #[serde(rename = "task:permission_requested")]
     TaskPermissionRequested {
         task_id: String,
@@ -759,6 +778,16 @@ impl std::fmt::Debug for WorkerToHubFrame {
                 .field("thought", thought)
                 .field("tool_call", tool_call)
                 .field("files_changed", files_changed)
+                .finish(),
+            Self::TaskPlan {
+                task_id,
+                run_id,
+                entries,
+            } => f
+                .debug_struct("TaskPlan")
+                .field("task_id", task_id)
+                .field("run_id", run_id)
+                .field("entries", entries)
                 .finish(),
             Self::TaskPermissionRequested {
                 task_id,
@@ -1298,6 +1327,8 @@ mod tests {
             branch: "roger/b".to_string(),
             base_branch: "main".to_string(),
             base_sha: "abc".to_string(),
+            branch_sha: None,
+            unmerged: Vec::new(),
             use_worktree: true,
             agent_id: "claude".to_string(),
             model: None,

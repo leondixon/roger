@@ -39,16 +39,17 @@ fn check_auth_token(
             return true;
         }
     }
-    if let Some(q) = query {
-        for pair in q.split('&') {
-            if let Some(val) = pair.strip_prefix("token=") {
-                if constant_time_eq(val.as_bytes(), expected_bytes) {
-                    return true;
-                }
-            }
-        }
+    query_token(expected, query).is_some()
+}
+
+pub(crate) fn query_token<'a>(expected: &str, query: Option<&'a str>) -> Option<&'a str> {
+    if expected.is_empty() {
+        return None;
     }
-    false
+    query?
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("token="))
+        .find(|val| constant_time_eq(val.as_bytes(), expected.as_bytes()))
 }
 
 fn extract_orchestrator_artifact_preview_id(path: &str) -> Option<&str> {
@@ -471,6 +472,7 @@ mod auth_tests {
             (Method::GET, "/api/settings"),
             (Method::PATCH, "/api/settings"),
             (Method::GET, "/api/ws"),
+            (Method::GET, "/api/view"),
             (Method::GET, "/api/permissions"),
             (Method::POST, "/api/permissions/p1/respond"),
             (Method::GET, "/api/approvals"),

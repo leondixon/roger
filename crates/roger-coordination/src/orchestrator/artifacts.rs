@@ -1106,7 +1106,9 @@ pub(super) fn build_plan_approval_artifact_context(
         }
         sent_groups = by_art.into_iter().collect();
     }
+    #[cfg(feature = "desktop")]
     let mut open_note_lines = Vec::new();
+    #[cfg(feature = "desktop")]
     for art in &linked {
         let chats = store::list_artifact_side_chats(&state.db, &art.id).unwrap_or_default();
         for chat in chats.into_iter().filter(|c| c.status == "open") {
@@ -1136,6 +1138,7 @@ pub(super) fn build_plan_approval_artifact_context(
             ));
         }
     }
+    #[cfg(feature = "desktop")]
     if !open_note_lines.is_empty() {
         sections.push(format!(
             "## Unresolved Document Notes\n\n{}",

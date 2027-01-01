@@ -1,16 +1,16 @@
 use futures_util::future::{abortable, AbortHandle};
 use roger_protocol::{
     ApiCommand, ApiResponse, ClientWsMessage, StateSnapshotBundle, StreamCommand, StreamEvent,
-    StreamTarget, DEVICE_FORBIDDEN,
+    StreamTarget,
 };
 use roger_state::{ApiError, AppState, BackendClient, BackendEffect, LinkEvent, WakeCallback};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::rc::Rc;
+use std::time::Instant;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use wasm_bindgen_futures::spawn_local;
-use web_time::Instant;
+use tokio::task::{spawn_local, JoinHandle};
 
 const NO_FILE_UPLOADS: &str = "Attaching files from a path isn't available on the phone yet.";
 
@@ -23,18 +23,18 @@ enum Answer {
 
 type Answers = Rc<RefCell<VecDeque<Answer>>>;
 
-pub(crate) struct WebLink {
+pub(crate) struct Link {
     client: BackendClient,
     wake: WakeCallback,
     link: UnboundedReceiver<LinkEvent>,
     outbound: UnboundedSender<ClientWsMessage>,
-    socket: AbortHandle,
+    socket: JoinHandle<()>,
     answers: Answers,
     streams: HashMap<StreamTarget, (u64, AbortHandle)>,
     last_stream: u64,
 }
 
-impl WebLink {
+impl Link {
     pub(crate) fn open(client: BackendClient, wake: WakeCallback) -> Self {
         let (link, outbound, socket) = open_socket(&client, &wake);
         let opened = Self {
@@ -183,18 +183,12 @@ impl WebLink {
 
     fn apply(&mut self, answer: Answer, state: &mut AppState) {
         match answer {
-            Answer::Loaded(Ok(mut bundle)) => {
-                bundle
-                    .failures
-                    .retain(|failure| !failure.error.starts_with(DEVICE_FORBIDDEN));
-                state.apply_bootstrap(*bundle);
-            }
+            Answer::Loaded(Ok(bundle)) => state.apply_bootstrap(*bundle),
             Answer::Loaded(Err(error)) => state.load_failed(&error.message),
             Answer::Finished(command, result, took) => {
                 state.record_api_call(&command, result.as_ref().err(), took);
                 match result {
                     Ok(response) => state.apply_response(&command, response),
-                    Err(error) if error.message.starts_with(DEVICE_FORBIDDEN) => {}
                     Err(error) => state.apply_failure(&command, &error),
                 }
             }
@@ -216,7 +210,7 @@ impl WebLink {
 type Socket = (
     UnboundedReceiver<LinkEvent>,
     UnboundedSender<ClientWsMessage>,
-    AbortHandle,
+    JoinHandle<()>,
 );
 
 fn open_socket(client: &BackendClient, wake: &WakeCallback) -> Socket {

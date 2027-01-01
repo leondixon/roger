@@ -3726,6 +3726,7 @@ mod tests {
                         description: Some("Authenticate interactively via `echo vercel-login-ok`.".into()),
                         recommended: true,
                         terminal_command: None,
+                        routing: None,
                     },
                     roger_protocol::OrchDecisionOption {
                         id: "opt_token".into(),
@@ -3733,6 +3734,7 @@ mod tests {
                         description: Some("Share `VERCEL_TOKEN` in the environment.".into()),
                         recommended: false,
                         terminal_command: None,
+                        routing: None,
                     },
                 ],
                 questions: Vec::new(),
@@ -3748,6 +3750,7 @@ mod tests {
             None,
             false,
             Vec::new(),
+            None,
             None,
             None,
         )
@@ -3808,6 +3811,7 @@ mod tests {
                     description: Some("Share `VERCEL_TOKEN` in the environment.".into()),
                     recommended: true,
                     terminal_command: None,
+                    routing: None,
                 }],
                 questions: Vec::new(),
             },
@@ -3822,6 +3826,7 @@ mod tests {
             None,
             false,
             Vec::new(),
+            None,
             None,
             None,
         )

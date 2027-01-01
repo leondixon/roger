@@ -91,14 +91,14 @@ pub struct DragEvent {
     pub dy: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PointerButton {
     #[default]
     Primary,
     Secondary,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ImeEvent {
     Preedit {
         text: String,
@@ -148,6 +148,8 @@ pub struct ScrollRegion {
     pub natural_height: f32,
     #[serde(default)]
     pub measure_height: bool,
+    #[serde(default)]
+    pub on_pull: Option<UiAction>,
     pub rows: Option<RowWindow>,
 }
 

@@ -1,6 +1,6 @@
 import init from "./roger_web.js";
 
-const hadController = Boolean(navigator.serviceWorker && navigator.serviceWorker.controller);
+let hadController = Boolean(navigator.serviceWorker && navigator.serviceWorker.controller);
 
 async function registerWorker() {
   if (!("serviceWorker" in navigator)) {
@@ -8,7 +8,11 @@ async function registerWorker() {
   }
   let reloaded = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!hadController || reloaded) {
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    if (reloaded) {
       return;
     }
     reloaded = true;
@@ -18,8 +22,7 @@ async function registerWorker() {
 }
 
 function offline() {
-  return new URLSearchParams(location.search).has("demo") ||
-    new URLSearchParams(location.search).has("test-frame");
+  return new URLSearchParams(location.search).has("test-frame");
 }
 
 async function signedIn() {
@@ -103,7 +106,16 @@ function showPairing() {
   });
 }
 
+function forgetOldPrefs() {
+  try {
+    localStorage.removeItem("roger.ui-prefs");
+  } catch (err) {
+    console.warn("local storage is not available", err);
+  }
+}
+
 async function start() {
+  forgetOldPrefs();
   if (!offline()) {
     try {
       if (!(await signedIn())) {

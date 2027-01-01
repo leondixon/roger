@@ -8,10 +8,12 @@
 extern crate self as roger_coordination;
 
 pub mod access;
+#[cfg(feature = "desktop")]
 pub mod auto_fix;
 pub mod events;
 pub mod orchestrator;
 pub mod ports;
+#[cfg(feature = "desktop")]
 pub mod sandbox;
 pub mod state;
 #[cfg(test)]
@@ -28,14 +30,16 @@ pub use roger_runtime as runtime;
 pub use roger_worker as worker;
 
 pub fn router<S: Clone + Send + Sync + 'static>(state: state::AppState) -> axum::Router<S> {
-    axum::Router::new()
+    let router = axum::Router::new()
+        .merge(orchestrator::orchestrator_router());
+    #[cfg(feature = "desktop")]
+    let router = router
+        .merge(orchestrator::tool_install_router())
         .merge(orchestrator::pair_card::router())
         .merge(orchestrator::repo_card::router())
         .merge(orchestrator::terminal_card::router())
         .merge(orchestrator::terminal_routes::router())
-        .merge(orchestrator::tool_install_router())
-        .merge(orchestrator::orchestrator_router())
         .merge(auto_fix::router(&state.auto_fix))
-        .merge(sandbox::router())
-        .with_state(state)
+        .merge(sandbox::router());
+    router.with_state(state)
 }

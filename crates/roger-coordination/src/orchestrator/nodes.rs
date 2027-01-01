@@ -2,6 +2,7 @@ use super::checkout_queue::{
     resolve_task_repo, resolve_task_repo_default_branch, resolve_task_repo_name,
     resolve_task_repo_path,
 };
+use super::spawn::is_hub_node;
 use super::store::{self, UpdateOrchTaskParams};
 use super::ticket_manager;
 use super::update_hold::worker_update_wait_reason;
@@ -15,10 +16,12 @@ use crate::models::{
     ToolCallRecord,
 };
 use crate::runtime::acp_manager::AcpStreamEvent;
+#[cfg(feature = "desktop")]
+use crate::worker::protocol::PatchWorkerReq;
 use crate::worker::protocol::{
     compute_config_hash, normalize_tailscale_url, Admission, CatchUp, CheckoutState, FinishedTurn,
     HubToWorkerFrame, ReturnReport,
-    LoadCaps, LoadStage, PatchWorkerReq, RemoteExtraRepo, RemoteTurnDispatch, StagedMediaFile,
+    LoadCaps, LoadStage, RemoteBranch, RemoteExtraRepo, RemoteTurnDispatch, StagedMediaFile,
     WorkerCapabilities, WorkerCheckoutReq, WorkerCheckoutResp, WorkerConfigSyncBundle,
     WorkerConfigSyncResult, WorkerHeartbeat, WorkerHubBuildInfo, WorkerMismatchKind,
     WorkerNodeRecord, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerProbeResponse,
@@ -177,6 +180,9 @@ pub fn worker_token_secret_key(node_id: &str) -> String {
 const DEFAULT_MAX_CPU_PCT: u8 = 90;
 const DEFAULT_MAX_RAM_PCT: u8 = 85;
 const DEFAULT_MAX_GPU_PCT: u8 = 85;
+pub const HUB_NO_PROJECT_WORK: &str =
+    "This hub is set to no project work. Pick a worker or Auto.";
+pub(super) const HUB_WAITS_FOR_WORKER: &str = "Waiting for a worker. Pick the hub to run it there.";
 const LOCAL_HEADROOM_BIAS: f32 = 0.10;
 const WARM_REPO_BONUS: f32 = 0.05;
 const SCORE_TIE_EPSILON: f32 = 0.005;
@@ -206,6 +212,7 @@ pub enum RemoteTurnEvent {
     Delta(String),
     Thought(String),
     ToolCall(ToolCallRecord),
+    Plan(Vec<crate::models::PlanEntry>),
     FilesChanged,
     Finished {
         outcome: String,
@@ -1609,6 +1616,22 @@ impl WorkerNodeManager {
                     }
                 }
             }
+            WorkerToHubFrame::TaskPlan {
+                task_id,
+                run_id,
+                entries,
+            } => {
+                let tx = {
+                    let guard = self.active_runs.lock().await;
+                    guard
+                        .get(&task_id)
+                        .filter(|r| r.run_id == run_id)
+                        .map(|r| r.progress_tx.clone())
+                };
+                if let Some(tx) = tx {
+                    let _ = tx.send(RemoteTurnEvent::Plan(entries)).await;
+                }
+            }
             WorkerToHubFrame::TaskPermissionRequested {
                 task_id,
                 request_id,
@@ -2799,6 +2822,7 @@ impl WorkerNodeManager {
         })
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn classify_capabilities_mismatch(
         &self,
         capabilities: &WorkerCapabilities,
@@ -2945,6 +2969,7 @@ impl WorkerNodeManager {
         Ok(self.view_for_record(state, updated))
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) async fn update_existing_node_verified(
         self: &Arc<Self>,
         state: &AppState,
@@ -4121,21 +4146,34 @@ impl WorkerNodeManager {
             .map(str::trim)
             .is_some_and(|s| !s.is_empty());
         let local_blocked_for_project = has_project && settings.local_no_project_work;
-        if task.is_turbo_lead() {
-            return local_only_placement(excluded_nodes, local_blocked_for_project);
-        }
-        let target = placement_target(task, project, excluded_nodes);
-        if target.eq_ignore_ascii_case("auto")
-            && project.is_some_and(|p| {
-                let target_repo = resolve_task_repo(p, task.repo_id.as_deref());
-                if target_repo.is_some_and(|r| r.github_repo.is_some()) {
-                    return false;
-                }
-                let path = Path::new(resolve_task_repo_path(p, task.repo_id.as_deref()));
-                !path.is_dir() || !has_origin_remote_sync(path)
-            })
+        let hub = hub_rule(state, task);
+        // why: an action on every machine has no repository, and the user confirmed the hub for it by name.
+        if hub == HubRule::Picked
+            && task.node_id.is_none()
+            && settings.local_no_project_work
+            && !super::machine_runs::is_fixed_to_machine(&state.db, &task.id).unwrap_or(false)
         {
-            return local_only_placement(excluded_nodes, local_blocked_for_project);
+            return NodePlacement::WaitForNode {
+                node_id: "local".to_string(),
+                reason: HUB_NO_PROJECT_WORK.to_string(),
+            };
+        }
+        let local_only = || {
+            local_only_placement(
+                excluded_nodes,
+                local_blocked_for_project,
+                hub == HubRule::KeepsOff,
+            )
+        };
+        if leads_here(task, hub) {
+            return local_only();
+        }
+        let target = placement_target(task, project, excluded_nodes, hub != HubRule::NotHub);
+        if target.eq_ignore_ascii_case("auto")
+            && (hub == HubRule::RanHere
+                || project.is_some_and(|p| repo_stays_here(p, task.repo_id.as_deref())))
+        {
+            return local_only();
         }
         let running_here = super::turbo::running_here(state);
         let snap = state.compute.latest_snapshot(&settings, running_here, 0, 0);
@@ -4167,6 +4205,7 @@ impl WorkerNodeManager {
                 mode: settings.node_routing_mode,
                 excluded_nodes: &settings.node_routing_excluded_nodes,
                 local_no_project_work: settings.local_no_project_work,
+                hub,
                 updating: &updating,
             },
             is_turbo_slice,
@@ -5309,6 +5348,14 @@ impl WorkerNodeManager {
             })
             .unwrap_or_default();
 
+        let (branch_sha, unmerged) = match (project.as_ref(), repo_dir.as_ref()) {
+            (Some(project), Some(repo_dir)) => {
+                self.send_merged_work(&state, &task, &node_id, project, repo_dir, &branch, &base_sha)
+                    .await?
+            }
+            _ => (None, Vec::new()),
+        };
+
         let dispatch = RemoteTurnDispatch {
             task_id: task.id.clone(),
             run_id: run_id.clone(),
@@ -5322,6 +5369,8 @@ impl WorkerNodeManager {
             branch: branch.clone(),
             base_branch,
             base_sha: base_sha.clone(),
+            branch_sha,
+            unmerged,
             use_worktree: project.as_ref().is_some_and(|p| p.default_use_worktree),
             agent_id: task.agent_id.clone(),
             model: Some(task.model.clone()),
@@ -5390,6 +5439,60 @@ impl WorkerNodeManager {
         };
         self.follow_remote_turn(state, ctx, progress_rx, acp_tx, cancel_rx)
             .await
+    }
+
+    /// why: writers are merged on the machine holding the thread, and its worker has none of that yet.
+    #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
+    async fn send_merged_work(
+        &self,
+        state: &AppState,
+        task: &OrchTask,
+        node_id: &str,
+        project: &Project,
+        repo_dir: &Path,
+        branch: &str,
+        base_sha: &str,
+    ) -> Result<(Option<String>, Vec<RemoteBranch>), String> {
+        let merges_here = task
+            .worktree_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty() && Path::new(p).is_dir());
+        let supported = state
+            .db
+            .get_worker_node(node_id)?
+            .is_some_and(|n| n.capabilities.supports_turbo_leads);
+        if !merges_here || !supported || !git_diff::local_branch_exists(repo_dir, branch).await {
+            return Ok((None, Vec::new()));
+        }
+        let repo_id = task.repo_id.as_deref();
+        let head = resolve_local_base_sha(repo_dir, branch).await?;
+        let known = task.remote_branch_sha.as_deref() == Some(head.as_str())
+            || is_ancestor(repo_dir, &head, base_sha).await;
+        if !known {
+            self.sync_repo_to_worker(state, node_id, project, repo_id, branch)
+                .await?;
+        }
+        let mut unmerged = Vec::new();
+        for writer in store::list_subthreads(&state.db, &task.id)? {
+            let Some(name) = writer.branch.as_deref().filter(|b| writer.is_writer && *b != branch)
+            else {
+                continue;
+            };
+            if writer.acknowledged_at.is_none()
+                || !git_diff::local_branch_exists(repo_dir, name).await
+                || is_ancestor(repo_dir, name, &head).await
+            {
+                continue;
+            }
+            let sha = self
+                .sync_repo_to_worker(state, node_id, project, repo_id, name)
+                .await?;
+            unmerged.push(RemoteBranch {
+                branch: name.to_string(),
+                sha,
+            });
+        }
+        Ok(((!known).then_some(head), unmerged))
     }
 
     pub(super) async fn follow_reattached_turn(
@@ -5513,6 +5616,9 @@ impl WorkerNodeManager {
                         }
                         Some(RemoteTurnEvent::ToolCall(tc)) => {
                             let _ = acp_tx.send(AcpStreamEvent::ToolCall(tc)).await;
+                        }
+                        Some(RemoteTurnEvent::Plan(entries)) => {
+                            let _ = acp_tx.send(AcpStreamEvent::Plan(entries)).await;
                         }
                         Some(RemoteTurnEvent::FilesChanged) => {
                             if project.is_some() {
@@ -6083,8 +6189,105 @@ fn worker_warm_bonus(node: &WorkerNodeRecord, project_id: Option<&str>) -> f32 {
     }
 }
 
-fn is_remote_eligible(task: &OrchTask, project: Option<&Project>) -> bool {
-    if task.is_turbo_lead() {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum HubRule {
+    #[default]
+    NotHub,
+    Picked,
+    RanHere,
+    KeepsOff,
+}
+
+pub(super) fn names_this_machine(node_id: &str) -> bool {
+    node_id.trim().eq_ignore_ascii_case("local") || is_hub_node(node_id)
+}
+
+fn hub_rule(state: &AppState, task: &OrchTask) -> HubRule {
+    if !state.server.is_hub() {
+        HubRule::NotHub
+    } else if task.requested_node_id.as_deref().is_some_and(names_this_machine) {
+        HubRule::Picked
+    } else if ran_here(state, task) {
+        HubRule::RanHere
+    } else {
+        HubRule::KeepsOff
+    }
+}
+
+fn ran_here(state: &AppState, task: &OrchTask) -> bool {
+    task.node_id.is_none()
+        && (task.compute_paused_at.is_some()
+            || store::queued_start(&state.db, &task.id)
+                .is_ok_and(|start| start.is_some_and(|s| s.restart_resume))
+            || store::has_run_here(&state.db, &task.id).unwrap_or(false))
+}
+
+/// why: a lead merges its slices where the thread is held, so off a hub it runs there too.
+fn leads_here(task: &OrchTask, hub: HubRule) -> bool {
+    task.is_turbo_lead() && task.node_id.is_none() && hub != HubRule::KeepsOff
+}
+
+pub(super) fn turbo_needs_update(name: &str) -> String {
+    format!("{name} needs to be updated before it can lead a Turbo thread")
+}
+
+/// why: the hub only passes work on, so a thread nobody pinned there must not run there.
+pub(super) fn hub_keeps_off(state: &AppState, task: &OrchTask) -> bool {
+    hub_rule(state, task) == HubRule::KeepsOff
+}
+
+pub fn refuse_hub_pick(state: &AppState, node_id: Option<&str>) -> Result<(), String> {
+    let picked = node_id.is_some_and(names_this_machine) && state.server.is_hub();
+    if picked && state.db.get_settings()?.local_no_project_work {
+        return Err(HUB_NO_PROJECT_WORK.to_string());
+    }
+    Ok(())
+}
+
+fn project_can_leave(has_project: bool, project: Option<&Project>) -> bool {
+    !has_project || project.is_some_and(|p| p.default_use_worktree && !p.path.trim().is_empty())
+}
+
+fn repo_stays_here(project: &Project, repo_id: Option<&str>) -> bool {
+    if resolve_task_repo(project, repo_id).is_some_and(|r| r.github_repo.is_some()) {
+        return false;
+    }
+    let path = Path::new(resolve_task_repo_path(project, repo_id));
+    !path.is_dir() || !has_origin_remote_sync(path)
+}
+
+/// why: whether to wait or refuse, so a busy or offline worker still counts.
+pub(super) fn a_worker_could_take(
+    state: &AppState,
+    has_project: bool,
+    project: Option<&Project>,
+    repo_id: Option<&str>,
+    agent_id: &str,
+    turbo: bool,
+) -> bool {
+    if !project_can_leave(has_project, project)
+        || project.is_some_and(|p| repo_stays_here(p, repo_id))
+    {
+        return false;
+    }
+    let excluded = state.db.get_settings().unwrap_or_default().node_routing_excluded_nodes;
+    loaded_worker_nodes(state).iter().any(|node| {
+        let supports_work = if has_project {
+            !node.no_project_work
+        } else {
+            node.capabilities.supports_projectless_tasks
+        };
+        let agents = &node.capabilities.agents;
+        node.enabled
+            && !is_node_excluded(&excluded, &node.id)
+            && supports_work
+            && (!turbo || node.capabilities.supports_turbo_leads)
+            && (agents.is_empty() || agents.iter().any(|a| a.id == agent_id && a.available))
+    })
+}
+
+fn is_remote_eligible(task: &OrchTask, project: Option<&Project>, hub_keeps_off: bool) -> bool {
+    if task.is_turbo_lead() && !hub_keeps_off {
         return false;
     }
     let has_project = task
@@ -6092,13 +6295,14 @@ fn is_remote_eligible(task: &OrchTask, project: Option<&Project>) -> bool {
         .as_deref()
         .map(str::trim)
         .is_some_and(|s| !s.is_empty());
-    if has_project && project.is_none_or(|p| !p.default_use_worktree || p.path.trim().is_empty()) {
+    if !project_can_leave(has_project, project) {
         return false;
     }
     if task.node_id.is_none() && task.compute_paused_at.is_some() {
         return false;
     }
-    if task.node_id.is_none()
+    if !hub_keeps_off
+        && task.node_id.is_none()
         && task.parent_task_id.is_none()
         && task
             .worktree_path
@@ -6207,6 +6411,7 @@ fn placement_target<'a>(
     task: &'a OrchTask,
     project: Option<&'a Project>,
     excluded_nodes: &[String],
+    on_hub: bool,
 ) -> &'a str {
     task.node_id
         .as_deref()
@@ -6217,6 +6422,7 @@ fn placement_target<'a>(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
+                .map(|id| if on_hub && is_hub_node(id) { "local" } else { id })
         })
         .or_else(|| {
             project
@@ -6224,6 +6430,7 @@ fn placement_target<'a>(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .filter(|id| !is_node_excluded(excluded_nodes, id))
+                .filter(|id| !(on_hub && names_this_machine(id)))
         })
         .unwrap_or("auto")
 }
@@ -6244,8 +6451,17 @@ fn excluded_target_placement(nodes: &[WorkerNodeRecord], node_id: &str,
     }
 }
 
-fn local_only_placement(excluded_nodes: &[String], local_no_project_work: bool) -> NodePlacement {
-    if local_no_project_work {
+fn local_only_placement(
+    excluded_nodes: &[String],
+    local_no_project_work: bool,
+    hub_keeps_off: bool,
+) -> NodePlacement {
+    if hub_keeps_off {
+        NodePlacement::WaitForNode {
+            node_id: "auto".to_string(),
+            reason: HUB_WAITS_FOR_WORKER.to_string(),
+        }
+    } else if local_no_project_work {
         NodePlacement::WaitForNode {
             node_id: "local".to_string(),
             reason: "This machine is set to machine actions only (no project work)".to_string(),
@@ -6265,6 +6481,7 @@ struct AutoRoutingPolicy<'a> {
     mode: NodeRoutingMode,
     excluded_nodes: &'a [String],
     local_no_project_work: bool,
+    hub: HubRule,
     updating: &'a [(String, String)],
 }
 
@@ -6287,6 +6504,7 @@ pub fn select_node_from_list_with_policy(
             mode: routing_mode,
             excluded_nodes: &[],
             local_no_project_work: false,
+            hub: HubRule::NotHub,
             updating: &[],
         },
         is_turbo_slice,
@@ -6310,11 +6528,12 @@ fn select_node_from_list_with_pending(
     let local_blocked_for_project = has_project && policy.local_no_project_work;
     let routing_mode = policy.mode;
     let excluded_nodes = policy.excluded_nodes;
-    if task.is_turbo_lead() {
-        return local_only_placement(excluded_nodes, local_blocked_for_project);
+    let keeps_off = policy.hub == HubRule::KeepsOff;
+    if leads_here(task, policy.hub) {
+        return local_only_placement(excluded_nodes, local_blocked_for_project, keeps_off);
     }
 
-    let raw_target = placement_target(task, project, excluded_nodes);
+    let raw_target = placement_target(task, project, excluded_nodes, policy.hub != HubRule::NotHub);
     if is_node_excluded(excluded_nodes, raw_target) {
         return excluded_target_placement(nodes, raw_target);
     }
@@ -6335,11 +6554,11 @@ fn select_node_from_list_with_pending(
     };
 
     if raw_target.eq_ignore_ascii_case("auto") {
-        if !is_remote_eligible(task, project) {
-            return local_only_placement(excluded_nodes, local_blocked_for_project);
+        if !is_remote_eligible(task, project, keeps_off) {
+            return local_only_placement(excluded_nodes, local_blocked_for_project, keeps_off);
         }
         let local_excluded = is_node_excluded(excluded_nodes, "local");
-        let local_ineligible = local_excluded || local_blocked_for_project;
+        let local_ineligible = local_excluded || local_blocked_for_project || keeps_off;
         let update_wait = |id: &str| {
             policy
                 .updating
@@ -6348,7 +6567,9 @@ fn select_node_from_list_with_pending(
                 .map(|(_, reason)| reason)
         };
         let allowed_nodes = nodes.iter().filter(|n| {
-            !is_node_excluded(excluded_nodes, &n.id) && (!has_project || !n.no_project_work)
+            !is_node_excluded(excluded_nodes, &n.id)
+                && (!has_project || !n.no_project_work)
+                && (!task.is_turbo_lead() || n.capabilities.supports_turbo_leads)
         });
         let auto_nodes: Vec<WorkerNodeRecord> = allowed_nodes
             .clone()
@@ -6370,6 +6591,8 @@ fn select_node_from_list_with_pending(
             node_id: "auto".to_string(),
             reason: if let Some(reason) = only_updating {
                 reason.clone()
+            } else if keeps_off {
+                HUB_WAITS_FOR_WORKER.to_string()
             } else if local_blocked_for_project {
                 if auto_nodes.is_empty() {
                     "No eligible project workers available (this machine is set to machine actions only)"
@@ -6486,6 +6709,12 @@ fn select_node_from_list_with_pending(
         return NodePlacement::WaitForNode {
             node_id: node.id.clone(),
             reason: reason.clone(),
+        };
+    }
+    if task.is_turbo_lead() && !node.capabilities.supports_turbo_leads {
+        return NodePlacement::WaitForNode {
+            node_id: node.id.clone(),
+            reason: turbo_needs_update(&node.name),
         };
     }
     let (allowance, unseen) = pending_by_node.get(&node.id).copied().unwrap_or((0, 0));
@@ -7107,6 +7336,12 @@ async fn resolve_local_base_sha(repo_dir: &Path, base_branch: &str) -> Result<St
     run_git_capture(repo_dir, &["rev-parse", "HEAD"]).await
 }
 
+async fn is_ancestor(repo_dir: &Path, older: &str, newer: &str) -> bool {
+    run_git_capture(repo_dir, &["merge-base", "--is-ancestor", older, newer])
+        .await
+        .is_ok()
+}
+
 fn is_out_of_space(status: reqwest::StatusCode, body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     status == reqwest::StatusCode::INSUFFICIENT_STORAGE
@@ -7325,6 +7560,7 @@ mod tests {
                 cached_project_ids: cached_projects.into_iter().map(str::to_string).collect(),
                 supports_browser_capture: false,
                 supports_projectless_tasks: true,
+                supports_turbo_leads: true,
                 worker_version: Some("0.1.0".to_string()),
                 hostname: Some(name.to_string()),
                 os: Some("macos".to_string()),
@@ -7415,6 +7651,7 @@ mod tests {
             node_name: None,
             vault_secret_keys: Vec::new(),
             machine_run: None,
+            steps: Vec::new(),
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         }
@@ -10930,7 +11167,7 @@ mod tests {
                     mode: NodeRoutingMode::Balanced,
                     excluded_nodes: &[],
                     local_no_project_work: false,
-                    updating: &[],
+                    ..Default::default()
                 },
                 false,
             );
@@ -10969,7 +11206,7 @@ mod tests {
                 mode: NodeRoutingMode::PreferWorkers,
                 excluded_nodes: &["n_studio".to_string()],
                 local_no_project_work: false,
-                updating: &[],
+                ..Default::default()
             },
             false,
         );
@@ -10985,7 +11222,7 @@ mod tests {
                 mode: NodeRoutingMode::LocalFirst,
                 excluded_nodes: &["local".to_string()],
                 local_no_project_work: false,
-                updating: &[],
+                ..Default::default()
             },
             false,
         );
@@ -11001,7 +11238,7 @@ mod tests {
                 mode: NodeRoutingMode::Balanced,
                 excluded_nodes: &["local".to_string(), "n_studio".to_string()],
                 local_no_project_work: false,
-                updating: &[],
+                ..Default::default()
             },
             false,
         );
@@ -11017,7 +11254,7 @@ mod tests {
                 mode: NodeRoutingMode::Balanced,
                 excluded_nodes: &["local".to_string(), "n_studio".to_string(), "n_mini".to_string()],
                 local_no_project_work: false,
-                updating: &[],
+                ..Default::default()
             },
             false,
         );
@@ -11037,7 +11274,7 @@ mod tests {
                     mode: NodeRoutingMode::PreferWorkers,
                     excluded_nodes: policy_excluded,
                     local_no_project_work: false,
-                    updating: &[],
+                    ..Default::default()
                 },
                 false,
             )
@@ -12332,7 +12569,7 @@ for raw in sys.stdin:
                 mode: NodeRoutingMode::LocalFirst,
                 excluded_nodes: &[],
                 local_no_project_work: true,
-                updating: &[],
+                ..Default::default()
             },
             false,
         );
@@ -12352,7 +12589,7 @@ for raw in sys.stdin:
                 mode: NodeRoutingMode::LocalFirst,
                 excluded_nodes: &[],
                 local_no_project_work: true,
-                updating: &[],
+                ..Default::default()
             },
             false,
         );
@@ -12371,7 +12608,7 @@ for raw in sys.stdin:
                 mode: NodeRoutingMode::LocalFirst,
                 excluded_nodes: &[],
                 local_no_project_work: true,
-                updating: &[],
+                ..Default::default()
             },
             false,
         );
@@ -12389,7 +12626,7 @@ for raw in sys.stdin:
                 mode: NodeRoutingMode::LocalFirst,
                 excluded_nodes: &[],
                 local_no_project_work: true,
-                updating: &[],
+                ..Default::default()
             },
             false,
         );
@@ -12468,6 +12705,7 @@ mod returning_worker_tests {
             protocol_version: Some(WORKER_PROTOCOL_VERSION),
             max_concurrent_tasks: 2,
             supports_projectless_tasks: true,
+            supports_turbo_leads: true,
             ..Default::default()
         }
     }

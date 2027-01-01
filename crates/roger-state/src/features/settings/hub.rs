@@ -257,6 +257,7 @@ pub struct HubState {
     pub sync_unsupported: bool,
     pub sync_refused_non_loopback: bool,
     pub workers: Vec<HubWorkerView>,
+    pub no_project_work: bool,
     pub update: Option<HubUpdateStatus>,
 }
 
@@ -308,6 +309,15 @@ pub enum HubEvent {
 }
 
 impl HubState {
+    pub fn is_unreachable(&self) -> bool {
+        self.connected
+            && (matches!(self.status, HubStatus::Unreachable | HubStatus::TimedOut)
+                || self
+                    .sync_status
+                    .as_ref()
+                    .is_some_and(|sync| sync.state == SyncState::Unreachable))
+    }
+
     pub fn status_line(&self, now_ms: i64) -> (HubStatusTone, String) {
         if self.busy == Some(HubBusy::Testing) {
             return (HubStatusTone::Neutral, "Testing…".to_string());
@@ -446,6 +456,7 @@ impl AppState {
             sync_unsupported: false,
             sync_refused_non_loopback: false,
             workers: std::mem::take(&mut self.features.settings.hub.workers),
+            no_project_work: false,
             update: self.features.settings.hub.update.take(),
         };
     }
@@ -523,6 +534,27 @@ impl AppState {
             .then(|| hub_label(hub.hub_name.as_deref().unwrap_or_default()))
     }
 
+    pub fn is_hub_node(&self, node_id: &str) -> bool {
+        node_id == HUB_NODE || (self.this_machine.hub && node_id.eq_ignore_ascii_case("local"))
+    }
+
+    pub fn offers_hub(&self) -> bool {
+        if self.this_machine.hub {
+            !self.settings.as_ref().is_some_and(|s| s.local_no_project_work)
+        } else {
+            let hub = &self.features.settings.hub;
+            hub.connected && !hub.no_project_work
+        }
+    }
+
+    pub fn launcher_node_id(&self) -> Option<&str> {
+        self.features
+            .composer
+            .node_id
+            .as_deref()
+            .filter(|id| self.offers_hub() || !self.is_hub_node(id))
+    }
+
     pub fn can_choose_machine(&self) -> bool {
         !self.workers.is_empty()
             || !self.features.settings.hub.workers.is_empty()
@@ -592,6 +624,7 @@ impl AppState {
             hub.sync_status = None;
             hub.sync_unsupported = false;
             hub.sync_refused_non_loopback = false;
+            hub.no_project_work = false;
             hub.update = None;
             if was_connected {
                 let next_addr = (!text.trim().is_empty()).then(|| text.trim().to_string());
@@ -701,6 +734,7 @@ impl AppState {
         hub.sync_status = None;
         hub.sync_unsupported = false;
         hub.sync_refused_non_loopback = false;
+        hub.no_project_work = false;
         hub.update = None;
         self.edit_prefs(|prefs| {
             prefs.hub.connected = false;
@@ -729,6 +763,7 @@ impl AppState {
         hub.machine_id = Some(info.machine_id);
         hub.version = Some(info.version);
         hub.commit = info.commit;
+        hub.no_project_work = info.no_project_work;
         hub.last_seen_ms = Some(at_ms);
         hub.has_saved_token = saved_token;
         hub.token_for_address = Some(address.clone());
@@ -778,6 +813,7 @@ impl AppState {
                             hub.machine_id = Some(info.machine_id);
                             hub.version = Some(info.version);
                             hub.commit = info.commit;
+                            hub.no_project_work = info.no_project_work;
                             hub.last_seen_ms = Some(at_ms);
                             hub.status = HubStatus::Connected { name: info.name.clone() };
                             self.edit_prefs(|prefs| {
@@ -824,6 +860,7 @@ impl AppState {
                         hub.machine_id = Some(info.machine_id);
                         hub.version = Some(info.version);
                         hub.commit = info.commit;
+                        hub.no_project_work = info.no_project_work;
                         hub.last_seen_ms = Some(at_ms);
                         hub.status = HubStatus::Connected {
                             name: info.name.clone(),

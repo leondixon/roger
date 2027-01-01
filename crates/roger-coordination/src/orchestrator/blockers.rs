@@ -519,7 +519,21 @@ fn run_release<'a>(
             return Ok(());
         }
         let _starts = state.orchestrator.lock_starts().await;
-        if let Some(start) = store::queued_start(&state.db, task_id)? {
+        let held = store::queued_start(&state.db, task_id)?;
+        let unplaced_on_hub = task.node_id.is_none() && super::nodes::hub_keeps_off(state, &task);
+        let held = match held {
+            None if unplaced_on_hub => {
+                let start = store::QueuedStart {
+                    attachments: Vec::new(),
+                    restart_resume: false,
+                    held: None,
+                };
+                store::set_queued_start(&state.db, task_id, &start)?;
+                Some(start)
+            }
+            held => held,
+        };
+        if let Some(start) = held {
             return match start_held_or_wait(state, &task, &start).await {
                 Err(e) if !e.contains("already running") => Err(e),
                 _ => Ok(()),
