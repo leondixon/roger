@@ -41,6 +41,8 @@ use uuid::Uuid;
 const ANTIGRAVITY_USAGE_RECHECK: Duration = Duration::from_secs(120);
 const PERMISSION_TIMEOUT_SECS: u64 = 300;
 const CANCEL_GRACE_SECS: u64 = 5;
+const COMPACTION_SILENCE_TIMEOUT_SECS: u64 = 10 * 60;
+const MODEL_SILENCE_TIMEOUT_SECS: u64 = 15 * 60;
 const RECONNECT_DELAYS_SECS: [u64; 6] = [2, 15, 30, 60, 120, 300];
 const RECONNECT_PROMPT: &str = "The connection to the API dropped and your last reply was cut off. Continue from where you left off. If you had not started, answer the user's last message.";
 
@@ -570,6 +572,157 @@ impl LockedSessions<'_> {
 type AvailableCommandsMap = Arc<RwLock<HashMap<(String, String), Vec<SkillInfo>>>>;
 type CommandProbeLocksMap = Arc<Mutex<HashMap<(String, String), Arc<Mutex<()>>>>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnSilenceLimits {
+    pub compaction: Duration,
+    pub model_wait: Duration,
+}
+
+impl Default for TurnSilenceLimits {
+    fn default() -> Self {
+        Self {
+            compaction: Duration::from_secs(COMPACTION_SILENCE_TIMEOUT_SECS),
+            model_wait: Duration::from_secs(MODEL_SILENCE_TIMEOUT_SECS),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SilenceKind {
+    Compaction,
+    ModelWait,
+}
+
+struct OpenToolCall {
+    record: ToolCallRecord,
+    is_compaction: bool,
+}
+
+#[derive(Default)]
+struct TurnSilenceTracker {
+    open_calls: Vec<OpenToolCall>,
+}
+
+fn is_tool_call_open(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "pending" | "in_progress" | "running"
+    )
+}
+
+fn is_compaction_tool_update(update: &Value) -> bool {
+    update
+        .pointer("/_meta/claudeCode/toolName")
+        .and_then(Value::as_str)
+        == Some("compact")
+}
+
+impl TurnSilenceTracker {
+    fn observe_message_activity(&mut self) {
+        self.open_calls.retain(|call| !call.is_compaction);
+    }
+
+    fn observe_tool_call(&mut self, update: &Value, tc: &ToolCallRecord) {
+        let is_compaction = is_compaction_tool_update(update);
+        if !is_compaction {
+            let existing_compaction = self
+                .open_calls
+                .iter()
+                .any(|call| call.record.id == tc.id && call.is_compaction);
+            if !existing_compaction {
+                self.open_calls.retain(|call| !call.is_compaction);
+            }
+        }
+
+        if let Some(pos) = self.open_calls.iter().position(|c| c.record.id == tc.id) {
+            if is_tool_call_open(&tc.status) {
+                let entry = &mut self.open_calls[pos];
+                entry.is_compaction |= is_compaction;
+                if !tc.title.is_empty() && tc.title != "Tool call" {
+                    entry.record.title = tc.title.clone();
+                }
+                if !tc.kind.is_empty() {
+                    entry.record.kind = tc.kind.clone();
+                }
+                entry.record.status = tc.status.clone();
+                if tc.input.is_some() {
+                    entry.record.input = tc.input.clone();
+                }
+                if tc.output.is_some() {
+                    entry.record.output = tc.output.clone();
+                }
+                if tc.diff.is_some() {
+                    entry.record.diff = tc.diff.clone();
+                }
+            } else {
+                self.open_calls.remove(pos);
+            }
+        } else if is_tool_call_open(&tc.status) {
+            self.open_calls.push(OpenToolCall {
+                record: tc.clone(),
+                is_compaction,
+            });
+        }
+    }
+
+    fn clear(&mut self) {
+        self.open_calls.clear();
+    }
+
+    fn current_limit(&self, limits: TurnSilenceLimits) -> Option<(SilenceKind, Duration)> {
+        if self.open_calls.iter().any(|c| !c.is_compaction) {
+            return None;
+        }
+        if self.open_calls.iter().any(|c| c.is_compaction) {
+            return Some((SilenceKind::Compaction, limits.compaction));
+        }
+        Some((SilenceKind::ModelWait, limits.model_wait))
+    }
+
+    fn drain_open_as_failed(&mut self) -> Vec<ToolCallRecord> {
+        self.open_calls
+            .drain(..)
+            .map(|mut open| {
+                open.record.status = "failed".to_string();
+                open.record
+            })
+            .collect()
+    }
+}
+
+fn format_silence_duration(limit: Duration) -> String {
+    let secs = limit.as_secs();
+    if secs >= 60 && secs.is_multiple_of(60) {
+        let mins = secs / 60;
+        if mins == 1 {
+            "1 minute".to_string()
+        } else {
+            format!("{mins} minutes")
+        }
+    } else if secs >= 1 {
+        if secs == 1 {
+            "1 second".to_string()
+        } else {
+            format!("{secs} seconds")
+        }
+    } else {
+        format!("{} ms", limit.as_millis())
+    }
+}
+
+fn format_silence_timeout_error(agent: &AgentConfig, kind: SilenceKind, limit: Duration) -> String {
+    let name = engine_errors::engine_name(agent);
+    let elapsed = format_silence_duration(limit);
+    match kind {
+        SilenceKind::Compaction => format!(
+            "{name} stopped responding while compacting the conversation (no output for {elapsed}). Send a message to continue."
+        ),
+        SilenceKind::ModelWait => format!(
+            "{name} stopped responding (no output for {elapsed}). Send a message to continue."
+        ),
+    }
+}
+
 #[derive(Clone)]
 pub struct AcpSessionManager {
     db: Database,
@@ -586,6 +739,7 @@ pub struct AcpSessionManager {
     command_probe_locks: CommandProbeLocksMap,
     limits_changed: Arc<Notify>,
     runtime_env: Arc<RwLock<HashMap<String, String>>>,
+    silence_limits: Arc<RwLock<TurnSilenceLimits>>,
 }
 
 impl AcpSessionManager {
@@ -611,7 +765,22 @@ impl AcpSessionManager {
             command_probe_locks: Arc::new(Mutex::new(HashMap::new())),
             limits_changed: Arc::new(Notify::new()),
             runtime_env: Arc::new(RwLock::new(HashMap::new())),
+            silence_limits: Arc::new(RwLock::new(TurnSilenceLimits::default())),
         }
+    }
+
+    pub fn set_silence_limits(&self, limits: TurnSilenceLimits) {
+        *self
+            .silence_limits
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = limits;
+    }
+
+    fn silence_limits(&self) -> TurnSilenceLimits {
+        *self
+            .silence_limits
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn set_runtime_env(&self, name: impl Into<String>, value: impl Into<String>) {
@@ -1641,6 +1810,9 @@ impl AcpSessionManager {
 
             let mut turn_result: Result<(), String> = Ok(());
             let mut saw_error_or_eof = false;
+            let mut timed_out: Option<(SilenceKind, Duration)> = None;
+            let mut silence = TurnSilenceTracker::default();
+            let silence_limits = self.silence_limits();
             let mut cancelled = false;
             let mut cancel_deadline: Option<tokio::time::Instant> = None;
             let mut emitted_turn_usage = false;
@@ -1664,6 +1836,31 @@ impl AcpSessionManager {
                         // while still keeping the persisted session_id so the next turn resumes.
                         saw_error_or_eof = true;
                         break;
+                    }
+                }
+            } else if let Some((kind, limit)) = silence.current_limit(silence_limits) {
+                tokio::select! {
+                    _ = &mut cancel_rx => {
+                        cancelled = true;
+                        cancel_deadline = Some(
+                            tokio::time::Instant::now() + Duration::from_secs(CANCEL_GRACE_SECS)
+                        );
+                        let cancel_sid = session.session_id.clone();
+                        if session.transport.send_cancel(&cancel_sid).await.is_err() {
+                            saw_error_or_eof = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    res = tokio::time::timeout(limit, session.transport.stdout_mut().next_line()) => {
+                        match res {
+                            Ok(line_res) => line_res,
+                            Err(_) => {
+                                timed_out = Some((kind, limit));
+                                saw_error_or_eof = true;
+                                break;
+                            }
+                        }
                     }
                 }
             } else {
@@ -1750,6 +1947,7 @@ impl AcpSessionManager {
                                 let _ = tx.send(AcpStreamEvent::Delta(text)).await;
                             }
                             emitted_turn_usage = false;
+                            silence.clear();
                             match session.transport.send_prompt(&sid, RECONNECT_PROMPT).await {
                                 Ok(next_rpc_id) => {
                                     prompt_rpc_id = next_rpc_id;
@@ -1771,6 +1969,7 @@ impl AcpSessionManager {
                             recovered_permission_denial = true;
                             denied_decision_chat_permission = false;
                             emitted_turn_usage = false;
+                            silence.clear();
                             match session
                                 .transport
                                 .send_prompt(
@@ -1792,6 +1991,7 @@ impl AcpSessionManager {
                         } else if emitted_any_activity && !recovered_empty_turn {
                             recovered_empty_turn = true;
                             emitted_turn_usage = false;
+                            silence.clear();
                             match session
                                 .transport
                                 .send_prompt(
@@ -1838,6 +2038,7 @@ impl AcpSessionManager {
 
                     match kind {
                         "agent_message_chunk" => {
+                            silence.observe_message_activity();
                             if !cancelled {
                                 if let Some(text) = extract_content_text(update) {
                                     if !text.is_empty() {
@@ -1853,6 +2054,7 @@ impl AcpSessionManager {
                             }
                         }
                         "agent_thought_chunk" => {
+                            silence.observe_message_activity();
                             reply_text.end_block();
                             if !cancelled {
                                 if let Some(text) = extract_content_text(update) {
@@ -1919,6 +2121,7 @@ impl AcpSessionManager {
                                 let _ = tx.send(AcpStreamEvent::Delta(text)).await;
                             }
                             let tc = parse_tool_call_record(update, kind == "tool_call");
+                            silence.observe_tool_call(update, &tc);
                             let is_mutating_complete = tc.status == "completed"
                                 && matches!(
                                     tc.kind.to_ascii_lowercase().as_str(),
@@ -2235,6 +2438,16 @@ impl AcpSessionManager {
             }
         }
 
+            let timeout_leftovers = if let Some((kind, limit)) = timed_out {
+                for failed_call in silence.drain_open_as_failed() {
+                    let _ = tx.send(AcpStreamEvent::ToolCall(failed_call)).await;
+                }
+                turn_result = Err(format_silence_timeout_error(&agent_cfg, kind, limit));
+                Some(self.snapshot_chat_processes(&req.chat_id).await)
+            } else {
+                None
+            };
+
             session.last_used = Instant::now();
 
             let empty_decision_turn =
@@ -2261,6 +2474,12 @@ impl AcpSessionManager {
                 let _ = session.child.kill().await;
                 drop(session);
                 self.sessions.lock().await.remove(&key);
+                if let Ok(mut pids) = self.child_pids.lock() {
+                    pids.remove(&key);
+                }
+                if let Some(leftovers) = timeout_leftovers {
+                    leftovers.terminate().await;
+                }
                 if empty_decision_turn {
                     let _ = self.db.delete_acp_sessions_for_chat(&req.chat_id);
                 }

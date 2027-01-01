@@ -180,7 +180,7 @@ pub(super) async fn collect_live_task_activity(
             .map(|tr| tr.tool_calls.clone())
             .unwrap_or_else(|| {
                 // Fall back to persisted tool calls from the latest assistant turn if transcript is empty
-                store::list_task_messages(&state.db, &task.id)
+                let mut saved = store::list_task_messages(&state.db, &task.id)
                     .ok()
                     .and_then(|msgs| {
                         msgs.into_iter()
@@ -188,7 +188,16 @@ pub(super) async fn collect_live_task_activity(
                             .find(|m| !m.tool_calls.is_empty())
                             .map(|m| m.tool_calls)
                     })
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                for call in &mut saved {
+                    if matches!(
+                        call.status.trim().to_ascii_lowercase().as_str(),
+                        "pending" | "in_progress" | "running"
+                    ) {
+                        call.status = "cancelled".to_string();
+                    }
+                }
+                saved
             });
         // why: outputs can hold megabytes of screenshots that no activity view renders.
         for call in &mut tool_calls {

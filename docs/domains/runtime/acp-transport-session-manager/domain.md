@@ -8,11 +8,15 @@ Part of [Runtime](../domain.md). Global maps: [domain.md](../../../domain.md) ·
 
 ## Core Types
 
-`AcpTransport`, `AcpSessionManager`, `AcpTurnRequest`, `AcpStreamEvent`, `SessionTokenStore`, `SessionTokenInfo`, `ChatMcpProfile`, `McpServerProvider`, `AcpMcpCapabilities`, `AcpSessionCapabilities`, `AcpSessionOpenMode`, `McpSignInRequest`, `DetachedSessions`
+`AcpTransport`, `AcpSessionManager`, `TurnSilenceLimits`, `AcpTurnRequest`, `AcpStreamEvent`, `SessionTokenStore`, `SessionTokenInfo`, `ChatMcpProfile`, `McpServerProvider`, `AcpMcpCapabilities`, `AcpSessionCapabilities`, `AcpSessionOpenMode`, `McpSignInRequest`, `DetachedSessions`
 
 ## Lost Connection
 
 When a turn ends because the agent could not reach its API (`engine_errors::is_connection_lost`), `run_turn` waits 2s, 15s, 30s, 60s, 120s, then 300s, and each time asks the same live session to continue. A tool call resets the count. Stopping the turn ends the wait. After the last try the turn fails with the agent's error. The `claude_cli` transport has no such retry.
+
+## Silent Turns
+
+`run_turn` restarts its silence timer on every line from the agent, with a limit based on the latest state: 10 minutes while compacting (`_meta.claudeCode.toolName == "compact"`), no limit while any other tool call is open, 15 minutes while waiting for the model, and `CANCEL_GRACE_SECS` (5s) while cancelling. Any later message, thought, or other tool call ends the compaction state even if the adapter left the compaction call open. Reaching the limit marks open tool calls `failed`, stops the agent and its background child processes, preserves the persisted session id for the next message, and fails the turn.
 
 ## Events
 
