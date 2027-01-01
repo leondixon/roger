@@ -11,38 +11,6 @@ html, body {
   -webkit-tap-highlight-color: transparent;
 }
 
-#roger-canvas {
-  position: fixed;
-  top: env(safe-area-inset-top);
-  left: env(safe-area-inset-left);
-  right: env(safe-area-inset-right);
-  width: calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right));
-  height: calc(var(--visual-viewport-height, 100dvh) - env(safe-area-inset-top));
-  margin-bottom: env(safe-area-inset-bottom);
-  display: block;
-  touch-action: none;
-  outline: none;
-}
-
-#roger-input {
-  position: fixed;
-  left: 0;
-  top: 0;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  border: 0;
-  margin: 0;
-  opacity: 0;
-  resize: none;
-  font-size: 16px;
-  caret-color: transparent;
-  background: transparent;
-  color: transparent;
-  -webkit-user-select: text;
-  user-select: text;
-}
-
 .pair {
   position: fixed;
   inset: 0;
@@ -109,77 +77,6 @@ html, body {
   min-height: 1.2em;
   margin: 0;
   color: #ff8a80;
-}
-
-.roger-surface {
-  position: fixed;
-  border: 0;
-  background: #fff;
-  z-index: 1;
-}
-
-.roger-status {
-  position: fixed;
-  top: calc(env(safe-area-inset-top) + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
-  padding: 6px 14px;
-  border-radius: 999px;
-  background: #34343d;
-  color: #f2f2f5;
-  font: 14px -apple-system, system-ui, sans-serif;
-  pointer-events: none;
-}
-
-.roger-status:empty {
-  padding: 0;
-}
-
-.roger-bar {
-  position: fixed;
-  left: 12px;
-  right: 12px;
-  bottom: calc(env(safe-area-inset-bottom) + 12px);
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 8px 8px 16px;
-  border-radius: 14px;
-  background: #26262e;
-  color: #f2f2f5;
-  font: 15px -apple-system, system-ui, sans-serif;
-  box-shadow: 0 6px 24px rgb(0 0 0 / 45%);
-}
-
-#roger-action {
-  z-index: 3;
-}
-
-.roger-bar span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.roger-bar button {
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: 10px;
-  background: #5b84ff;
-  color: #fff;
-  font: inherit;
-  font-weight: 600;
-}
-
-.roger-bar button[aria-label="Close"] {
-  background: transparent;
-  color: #a2a3ad;
 }
 
 :root {
@@ -336,6 +233,7 @@ html, body {
 .dot.failed { background: var(--danger); }
 
 .messages { display: flex; flex-direction: column; gap: var(--s3); }
+.messages-slot, .decisions-slot, .permissions-slot { display: contents; }
 .msg { max-width: 100%; }
 .msg.user { align-self: flex-end; max-width: 85%; }
 .msg.user .bubble {
