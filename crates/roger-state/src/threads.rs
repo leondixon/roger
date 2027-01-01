@@ -154,12 +154,26 @@ impl AppState {
     /// why: a Turbo thread's slices are spread out, so each says where it is, this Mac included.
     pub fn runs_on(&self, task: &OrchTask) -> Option<String> {
         let parent = self.task_by_id(task.parent_task_id.as_deref()?)?;
-        let named = task.node_name.clone().filter(|name| !name.is_empty());
-        if parent.autonomy_mode == AutonomyMode::Turbo {
+        let named = self.node_name_of(task);
+        if parent.autonomy_mode == AutonomyMode::Turbo && task.worker_id().is_none() {
             Some(named.unwrap_or_else(|| self.this_machine_label()))
         } else {
             named
         }
+    }
+
+    /// why: workers are not synced between machines, so a thread from elsewhere can arrive unnamed.
+    pub fn node_name_of(&self, task: &OrchTask) -> Option<String> {
+        let sent = task.node_name.clone().filter(|name| !name.is_empty());
+        sent.or_else(|| {
+            let id = task.worker_id()?;
+            let paired = self.workers.iter().find(|w| w.id == id).map(|w| &w.name);
+            let on_hub = || {
+                let hub = &self.features.settings.hub;
+                hub.workers.iter().find(|w| w.id == id).map(|w| &w.name)
+            };
+            paired.or_else(on_hub).cloned()
+        })
     }
 
     pub fn preview_target_node(&self, project_id: Option<&str>) -> String {
