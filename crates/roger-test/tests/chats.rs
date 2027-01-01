@@ -2023,3 +2023,179 @@ fn a_narrow_window_collapses_the_side_panel_to_an_icon_strip() {
     );
     assert!(!shown(&mut harness, "standalone-tab-b"));
 }
+
+#[test]
+fn text_picked_in_a_plan_side_chat_quotes_back_into_its_composer() {
+    let mut harness = with_a_plan();
+    harness.set_viewport(Size::new(1440.0, 900.0));
+    harness.state_mut().features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "ps-quote".into(),
+        decision_id: "plan-1".into(),
+        task_id: "task-7".into(),
+        title: "Flush details".into(),
+        highlight_text: "Add a flush before closing".into(),
+        status: "open".into(),
+        messages: vec![roger_protocol::OrchDecisionChatMessage {
+            id: "pm-1".into(),
+            role: "assistant".into(),
+            content: "Flushing before close guarantees the final buffered chunk reaches disk.".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    harness
+        .state_mut()
+        .features
+        .chats
+        .active_plan_side_chat
+        .insert("plan-1".into(), "ps-quote".into());
+    frame(&mut harness);
+
+    pick_words(&mut harness, "final buffered chunk");
+    assert!(shown(&mut harness, "selection-toolbar"));
+    assert!(shown(&mut harness, "selection-quote"));
+    assert!(shown(&mut harness, "selection-define"));
+    assert!(!shown(&mut harness, "selection-side-chat"));
+    assert!(!shown(&mut harness, "selection-to-launcher"));
+    shoot(&mut harness, "plan-side-chat-selection-popover");
+
+    click(&mut harness, "selection-quote");
+    frame(&mut harness);
+    assert!(!shown(&mut harness, "selection-toolbar"));
+
+    let target = StreamTarget::PlanSideChat {
+        chat_id: "ps-quote".into(),
+    };
+    let draft_text = harness
+        .state()
+        .features
+        .chats
+        .drafts
+        .get(&target.key())
+        .cloned()
+        .unwrap_or_default();
+    assert!(draft_text.contains('“'), "expected quote chip in draft, got {draft_text:?}");
+    assert!(draft_text.contains('”'), "expected closing quote in draft, got {draft_text:?}");
+
+    let expected_field = roger_state::fields::chat_field(&target);
+    let shown_frame = frame(&mut harness);
+    assert!(shown_frame
+        .ui_tree
+        .find_by_test_id(&expected_field)
+        .is_some_and(|node| node.focused));
+
+    let jump = harness.state_mut().apply_action(
+        ChatsAction::JumpToQuote {
+            quote: draft_text.trim().to_string(),
+            region: Some("card-passage:decision:plan-1".into()),
+            decision_id: Some("plan-1".into()),
+            artifact_id: None,
+            heading: None,
+        }
+        .into(),
+    );
+    assert!(matches!(
+        jump,
+        Some(BackendEffect::Ui(UiCommand::ScrollToText { ref region, .. }))
+            if region == "plan-side:ps-quote"
+    ));
+
+    let sent = harness.state_mut().apply_action(
+        CardsAction::SendSideChat {
+            decision_id: "plan-1".into(),
+            chat_id: "ps-quote".into(),
+        }
+        .into(),
+    );
+    assert!(matches!(
+        sent,
+        Some(BackendEffect::Api(ref cmd))
+            if matches!(
+                cmd.as_ref(),
+                ApiCommand::Plan(PlanCommand::SendSideChatMessage { body, .. })
+                    if body.content.contains('“')
+            )
+    ));
+}
+
+#[test]
+fn text_picked_in_an_artifact_side_chat_quotes_back_into_its_composer() {
+    let mut harness = open_viewer();
+    harness.set_viewport(Size::new(1440.0, 900.0));
+    dispatch(
+        &mut harness,
+        UiAction::SelectInspectorTab(InspectorTab::Artifacts),
+    );
+    dispatch(&mut harness, ArtifactsAction::Open("spec-1".into()));
+    harness.state_mut().features.chats.artifact_side_chats = vec![OrchArtifactSideChat {
+        id: "as-quote".into(),
+        artifact_id: "spec-1".into(),
+        task_id: "task-7".into(),
+        title: "Spec check".into(),
+        status: "open".into(),
+        messages: vec![roger_protocol::OrchArtifactSideChatMessage {
+            id: "am-1".into(),
+            role: "assistant".into(),
+            content: "Consider splitting the retry queue into its own worker loop.".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    dispatch(
+        &mut harness,
+        ArtifactsAction::Document(roger_core::DocumentAction::SelectSideChat {
+            artifact_id: "spec-1".into(),
+            chat_id: "as-quote".into(),
+        }),
+    );
+    frame(&mut harness);
+
+    pick_words(&mut harness, "retry queue");
+    assert!(shown(&mut harness, "selection-toolbar"));
+    assert!(shown(&mut harness, "selection-quote"));
+    assert!(shown(&mut harness, "selection-define"));
+    assert!(!shown(&mut harness, "selection-side-chat"));
+    assert!(!shown(&mut harness, "selection-to-launcher"));
+    shoot(&mut harness, "artifact-side-chat-selection-popover");
+
+    click(&mut harness, "selection-quote");
+    frame(&mut harness);
+    assert!(!shown(&mut harness, "selection-toolbar"));
+
+    let target = StreamTarget::ArtifactSideChat {
+        chat_id: "as-quote".into(),
+    };
+    let draft_text = harness
+        .state()
+        .features
+        .chats
+        .drafts
+        .get(&target.key())
+        .cloned()
+        .unwrap_or_default();
+    assert!(draft_text.contains('“'), "expected quote chip in draft, got {draft_text:?}");
+    assert!(draft_text.contains('”'), "expected closing quote in draft, got {draft_text:?}");
+
+    let expected_field = roger_state::fields::chat_field(&target);
+    let shown_frame = frame(&mut harness);
+    assert!(shown_frame
+        .ui_tree
+        .find_by_test_id(&expected_field)
+        .is_some_and(|node| node.focused));
+
+    let sent = harness.state_mut().apply_action(
+        ArtifactsAction::Document(roger_core::DocumentAction::SendSideChat {
+            artifact_id: "spec-1".into(),
+            chat_id: "as-quote".into(),
+        })
+        .into(),
+    );
+    assert!(matches!(
+        sent,
+        Some(BackendEffect::Stream(ref cmd))
+            if matches!(
+                cmd.as_ref(),
+                StreamCommand::ArtifactSideChat { body, .. } if body.content.contains('“')
+            )
+    ));
+}

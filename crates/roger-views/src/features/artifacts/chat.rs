@@ -1592,7 +1592,7 @@ fn messages(
         }
         list = list.child(row);
     }
-    list
+    list.selection_region(format!("artifact-side:{}", chat.id))
 }
 
 fn intro(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideChat) -> Element {
