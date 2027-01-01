@@ -84,6 +84,7 @@ impl AppState {
                             | DeckCardKind::Failed
                             | DeckCardKind::Permission
                             | DeckCardKind::Approval
+                            | DeckCardKind::Terminal
                     )
             });
         if on_card || self.paused_card_task_id.as_deref() == Some(task_id) {
