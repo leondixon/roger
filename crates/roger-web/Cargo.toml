@@ -14,7 +14,7 @@ roger-core.workspace = true
 roger-gpu.workspace = true
 roger-text.workspace = true
 roger-phone.workspace = true
-gloo-timers.workspace = true
+gloo-timers = { workspace = true, features = ["futures"] }
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
@@ -26,8 +26,14 @@ web-sys = { workspace = true, features = [
     "Performance", "console", "AddEventListenerOptions", "Location", "Navigator", "Clipboard",
     "HtmlIFrameElement", "Node", "WebSocket", "MessageEvent", "CloseEvent",
     "BinaryType", "HtmlButtonElement", "Response", "ServiceWorkerContainer",
-    "FocusOptions", "ServiceWorkerRegistration", "ServiceWorker", "VisibilityState", "PageTransitionEvent",
+    "FocusOptions", "ServiceWorkerRegistration", "ServiceWorker", "VisibilityState", "PageTransitionEvent", "ScrollIntoViewOptions", "ScrollBehavior", "ScrollLogicalPosition", "DomTokenList",
 ] }
+leptos = { version = "0.8", features = ["csr"] }
+roger-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures-util.workspace = true
+gloo-net = { version = "0.6", default-features = false, features = ["http", "websocket", "json"] }
 
 [lints]
 workspace = true
