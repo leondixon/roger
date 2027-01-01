@@ -9,7 +9,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 - `crates/roger-backend/src/sync/` — `{mod,catalog,wire,link,member,hub_side,arrivals,files,away,requests,clashes}.rs` *(hub-spoke HTTP sync, away middleware, outbox, clash cards)*
 - `crates/roger-backend/src/hub/` — `{mod,cli,backup,phone_app,project_work,updater}.rs` *(machine identity, following `origin/main`, whether the hub runs project threads, `hub` CLI subcommands, 24h online SQLite backups)*
 - `crates/roger-backend/src/hub/transfer/` — `{run,routes,source,receive,host,wire,check_log}.rs` *(one-run hub transfer to a paired worker's Mac or Linux machine: `/api/hub/transfer*`, `/worker/hub/*`, record `hub-transfer.json`, event `hub:transfer_updated`; see [sync.md](../../sync.md))*
-- `crates/roger-worker/src/` — `{lib,cli,server,protocol,git_sync,mcp_proxy,config_sync,builds,git_build,boot_guard,self_update,launchd,systemd}.rs` *(remote worker daemon, WS protocol v2, git/config sync, MCP proxy, self-update)*
+- `crates/roger-worker/src/` — `{lib,cli,server,protocol,git_sync,mcp_proxy,config_sync,builds,git_build,boot_guard,self_update,launchd,systemd}.rs` *(remote worker daemon, WS protocol v3, git/config sync, MCP proxy, self-update)*
 - Coordinator-side bridges *(owned by `coordination` / `workspace-persistence`, tightly coupled here)*:
   - `crates/roger-coordination/src/orchestrator/{nodes,node_routing,pair_card,home}.rs`
   - `crates/roger-backend/src/http/workers.rs`
@@ -23,7 +23,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 | [**Hub Identity, CLI & Backups**](hub-identity-cli-backups/domain.md) | Race-safe `machine_id` creation (`0600` hard-link); `GET /api/hub`; `roger-backend hub {init,serve,status,install,uninstall}` (`DEFAULT_HUB_PORT = 47820`, `rgh_` token, Tailscale bind check, `com.roger.hub` launchd / `roger-hub.service` systemd); 24h online SQLite backups (`MAX_BACKUPS = 14`, single-file `DELETE` journal mode in `backups/`) |
 | [**Hub-Spoke Sync Service**](hub-spoke-sync-service/domain.md) | 18-table `CATALOG` (+ local `sync_adopted`); `SyncService` lifecycle (`resume`, `start`, `PUT/DELETE /api/sync/hub`, `GET /api/sync/status`); member pull/push loops (`PAGE_ROWS = 400`, `PAGE_BYTES = 6 MiB`, 25s long-poll, retry `[1,2,5,15,30]s`); hub HTTP API (`/api/sync/{pull,push,run,repo-updated,files/{name}}`); attachment replication (up to 256 MiB); `Arrivals` hooks (ticket renumbering, same-project joining, `give_way`, WS announce); `RepoUpdatedSignal` -> `origin_sync` |
 | [**Away Middleware, Outbox & Clashes**](away-middleware-outbox-clashes/domain.md) | `away_middleware` & `away_tool` enforce home-Mac execution: local synced reads, live `pass_on` proxy (stripping auth/preview tokens) for hub-homed calls & pending asks, durable outbox (`sync_requests`, `sync_request_results`) for `send`/`resolve`/`dismiss`/`PATCH artifact` with optimistic `show()`, exactly-once `claim()`, crash `recover_interrupted()`, 30d stale guard (`ASK_AFTER_DAYS`) & 60d retention; `git merge-file` auto-merge or human-only `VERSIONS_KIND` clash cards (`sync_clashes`) |
-| [**Remote Worker Daemon**](remote-worker-daemon/domain.md) | Headless `roger-backend worker {init,install,serve,status,rotate,uninstall}` (`DEFAULT_WORKER_PORT = 47822`, Tailscale bind check, `com.roger.worker` / `roger-worker.service`); `/worker/*` HTTP + `/worker/session` WS (`WORKER_PROTOCOL_VERSION = 2`); bare repo & worktree git bundle/origin sync (`repos/<id>.git`, `worktrees/`); loopback HTTP-to-WS `WorkerMcpProxy` with media staging; config/secret sync (`synced_config.json`); binary push (`BuildsManifest`) & git self-update (`exit(75)` restart) |
+| [**Remote Worker Daemon**](remote-worker-daemon/domain.md) | Headless `roger-backend worker {init,install,serve,status,rotate,uninstall}` (`DEFAULT_WORKER_PORT = 47822`, Tailscale bind check, `com.roger.worker` / `roger-worker.service`); `/worker/*` HTTP + `/worker/session` WS (`WORKER_PROTOCOL_VERSION = 3`); bare repo & worktree git bundle/origin sync (`repos/<id>.git`, `worktrees/`); loopback HTTP-to-WS `WorkerMcpProxy` with media staging; config/secret sync (`synced_config.json`); binary push (`BuildsManifest`) & git self-update (`exit(75)` restart) |
 | [**Coordinator Worker Bridge**](coordinator-worker-bridge/domain.md) *(hooks)* | `WorkerNodeManager` outbound WS supervisor (3s tick, 15s stale heartbeat, 2–30s backoff, RPC mux, tunneled MCP execution, load admission, auto-update tracker); stack routing & offline-fallback decision cards (`node_routing`); pairing cards (`/api/workers/pair-cards*`, `worker_pair_cards.json`); `/api/workers*` routes; thread home lookup (`away_home`, `must_run_here`) |
 
 ## Sub-Domain Wiring
@@ -35,7 +35,7 @@ Member Mac (UI -> Axum)                      Hub Mac (hub serve)
   arrivals::announce ─► EventHub (/api/ws)       requests::run ─► clashes::check/raise ─► local Router
                                                  hub/backup (24h SQLite copy, 14 kept)
 Hub Coordinator (WorkerNodeManager)          Remote Worker Daemon (worker serve)
-  http/workers + pair_card + node_routing        worker/server (/worker/* + /worker/session WS v2)
+  http/workers + pair_card + node_routing        worker/server (/worker/* + /worker/session WS v3)
   WorkerNodeManager ◄═════WS + HTTP════════════► AcpSessionManager + git_sync + config_sync
   /mcp/orchestrator ◄══mcp:http_request/resp═══  WorkerMcpProxy (127.0.0.1 loopback + media stage)
 ```
@@ -59,7 +59,7 @@ Hub Coordinator (WorkerNodeManager)          Remote Worker Daemon (worker serve)
 | `hub-identity-cli-backups` -> `remote-worker-daemon` | `launchd` / `systemd` helpers, bind-IP check | `hub` CLI reuses the worker's service install code |
 | `away-middleware-outbox-clashes` <-> `hub-spoke-sync-service` | `Link`, `RunAsk`/`Outcome`, `requests::run` | Forward away-Mac mutations to the hub and drain the outbox |
 | `away-middleware-outbox-clashes` -> `sqlite-sync-engine` | `sync_requests`, `sync_request_results`, `sync_clashes` catalog tables | Outbox, results and clash cards replicate with other rows |
-| `coordinator-worker-bridge` <-> `remote-worker-daemon` | `/worker/session` WS (v2) and `/worker/*` HTTP | Dispatch turns and stream telemetry and results |
+| `coordinator-worker-bridge` <-> `remote-worker-daemon` | `/worker/session` WS (v3) and `/worker/*` HTTP | Dispatch turns and stream telemetry and results |
 | `coordinator-worker-bridge` -> `away-middleware-outbox-clashes` | `away_home`, `machine_name` | Look up a thread's home Mac |
 | `workspace-persistence/sqlite-persistence-migrations` -> `sqlite-sync-engine` | `AFTER` triggers on catalog tables | Journal every local write |
 | `workspace-persistence/eventhub-server-bootstrap` -> `away-middleware-outbox-clashes` | `away_middleware` layer | Intercept requests for away threads |
