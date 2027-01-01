@@ -54,7 +54,7 @@ const ENTRIES: &[Entry] = &[
     entry!("provider-compute", Providers, "Compute Caps & Ticket Manager", "Hardware ceilings, auto-pause, queue throttling, performance strip style, and Linear ticket auto-pilot controls.", "compute caps cpu gpu ram memory builds tests heavy commands sleep idle agents concurrent threads queue pause auto-pause auto pause throttle performance strip compact chips ticket manager autopilot auto-pilot linear started in progress wave"),
     entry!("workers-hub", Workers, "Hub", "Keeps this Mac's threads in step with a Roger that is always on. Each thread still runs on the Mac it was started on.", "machines hub sync remote tailscale address token connect disconnect status follow main phone app"),
     entry!("workers-routing", Workers, "Node routing", "How Auto spreads new threads across this Mac and paired workers.", "machines routing balanced load distribution workers overflow prefer auto threads nodes instructions rules prompt gpu machine linux preference suggest defaults fallback"),
-    entry!("workers-list", Workers, "Machines", "Hub, paired workers, and this Mac. Expand any machine to manage it.", "machines workers hub client remote tailscale distributed nodes mac mini slots sync config mcp drain resume test remove"),
+    entry!("workers-list", Workers, "Machines", "This Mac, the hub, and paired workers. Expand any machine to manage it.", "machines workers hub client remote tailscale distributed nodes mac mini slots sync config mcp drain resume test remove"),
     entry!("workers-pair", Workers, "Pair a worker node", "Connect another Mac running roger-backend over Tailscale using its pairing token.", "machines workers pair add connect tailscale url token pairing remote node auto sync"),
     entry!("workers-install", Workers, "Quick install on macOS (Tailscale)", "Install roger-backend on a remote Apple Silicon Mac with one command and initialize it as a worker.", "machines workers install curl script macos apple silicon arm64 tailscale init"),
     entry!("linear-key", Integrations, "Linear API key", "Lets agents search, comment on, and update issues (approval gated).", "linear api key token credentials secret"),
@@ -85,7 +85,7 @@ pub(super) fn description(section: SettingsSection) -> &'static str {
         SettingsSection::Providers => {
             "Models are discovered from your local Antigravity and Claude CLIs."
         }
-        SettingsSection::Workers => "Hub, paired workers, and this Mac.",
+        SettingsSection::Workers => "This Mac, the hub, and paired workers.",
         SettingsSection::Integrations => {
             "External tools available to agents via the Roger CLI and approval gate."
         }

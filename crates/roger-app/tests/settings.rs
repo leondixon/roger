@@ -1923,7 +1923,8 @@ fn set_up_as_hub_form_defaults_project_work_by_ram_and_submits_setup_command() {
             json!([
                 { "op": "set_theme", "theme": theme },
                 { "op": "assert_node", "test_id": "hub-stop-setup", "label_contains": "Stop being a hub" },
-                { "op": "assert_node", "test_id": "workers-list", "label_contains": "Mac Mini (hub)" }
+                { "op": "assert_node", "test_id": "workers-list", "label_contains": "Machines" },
+                { "op": "assert_node", "test_id": "workers-hub", "label_contains": "Mac Mini" }
             ]),
         );
     }
@@ -1977,8 +1978,9 @@ fn member_view_shows_hub_workers_held_moving_and_hub_away_in_dark_and_light() {
             &mut app,
             json!([
                 { "op": "set_theme", "theme": theme },
-                { "op": "assert_node", "test_id": "workers-hub-group-header", "label_contains": "Mac Mini (hub)" },
-                { "op": "assert_node", "test_id": "workers-hub-group-status", "label_contains": "Up to date" },
+                { "op": "assert_node", "test_id": "workers-hub", "label_contains": "Mac Mini" },
+                { "op": "assert_absent", "test_id": "workers-hub-group" },
+                { "op": "assert_node", "test_id": "hub-worker-role-studio", "label_contains": "Worker" },
                 { "op": "assert_node", "test_id": "member-add-worker", "label_contains": "+ Add worker to Mac Mini", "disabled": false },
                 { "op": "assert_node", "test_id": "hub-worker-studio", "label_contains": "Studio Mac" },
                 { "op": "assert_absent", "test_id": "worker-open-terminal-studio" },
@@ -2019,7 +2021,7 @@ fn member_view_shows_hub_workers_held_moving_and_hub_away_in_dark_and_light() {
             &mut app,
             json!([
                 { "op": "set_theme", "theme": theme },
-                { "op": "assert_node", "test_id": "workers-hub-group-status", "label_contains": "Hub away" },
+                { "op": "assert_node", "test_id": "hub-status", "label_contains": "Hub away" },
                 { "op": "assert_node", "test_id": "member-add-worker", "disabled": true },
                 { "op": "assert_node", "test_id": "hub-worker-studio", "label_contains": "Studio Mac" },
                 { "op": "assert_absent", "test_id": "workers-pair" }
@@ -2403,8 +2405,17 @@ fn machines_tab_hub_collapsed_and_expanded_with_client_and_phone_view() {
         ]),
     );
 
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "worker-role-mini", "label_contains": "Worker" }]),
+    );
     let frame = app.render_frame().unwrap();
-    let list_y = frame.ui_tree.find_by_test_id("workers-list").unwrap().bounds.y;
+    let y = |id: &str| frame.ui_tree.find_by_test_id(id).unwrap().bounds.y;
+    assert!(
+        y("machine-client") < y("workers-hub") && y("workers-hub") < y("worker-mini"),
+        "machines should be ordered this Mac, hub, workers"
+    );
+    let list_y = y("workers-list");
     let routing_y = frame
         .ui_tree
         .find_by_test_id("workers-routing")
