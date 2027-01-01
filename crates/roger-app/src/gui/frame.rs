@@ -1418,6 +1418,12 @@ mod tests {
         state.apply_action(roger_core::UiAction::OpenSettings(
             roger_core::SettingsSection::Workers,
         ));
+        state
+            .features
+            .settings
+            .draft
+            .expanded_workers
+            .extend(["mini".into(), "omarchy".into()]);
         let workers_frame = render(&state);
         let worker_err = workers_frame
             .ui_tree

@@ -14,7 +14,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{routing::get, Extension, Json, Router};
-use roger_protocol::{HubUpdateAsk, HubUpdateSettings};
+use roger_protocol::{HubProjectWorkReq, HubUpdateAsk, HubUpdateSettings};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 const UPDATE_ROUTE: &str = "/api/hub/update";
+const PROJECT_WORK_ROUTE: &str = "/api/hub/project-work";
 pub const MACHINE_ID_FILE: &str = "machine_id";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -151,6 +152,7 @@ pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/api/hub", get(get_hub))
         .route("/api/hub/workers", get(get_hub_workers))
+        .route(PROJECT_WORK_ROUTE, axum::routing::put(set_project_work))
         .route(
             UPDATE_ROUTE,
             get(update_status).post(ask_for_update).put(change_update_settings),
@@ -208,6 +210,48 @@ async fn change_update_settings(
         Ok(()) => Json(state.hub_updater.status(&state)).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+async fn set_project_work(
+    State(state): State<ServerState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(req): Json<HubProjectWorkReq>,
+) -> Response {
+    if let Err(resp) = owner_only(&auth) {
+        return resp;
+    }
+    if !state.hub_identity.hub {
+        let body = serde_json::json!(req);
+        return crate::sync::forward_to_hub(
+            &state,
+            reqwest::Method::PUT,
+            PROJECT_WORK_ROUTE,
+            Some(body),
+        )
+        .await;
+    }
+    let patch = crate::models::PatchSettingsReq {
+        local_no_project_work: Some(req.no_project_work),
+        ..Default::default()
+    };
+    let updated = match state.db.patch_settings(patch) {
+        Ok(s) => s,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    state.compute.notify_change();
+    state
+        .events
+        .publish(crate::events::ServerEvent::SettingsUpdated(updated.clone()));
+    let identity = state.hub_identity.clone();
+    Json(roger_protocol::HubInfo {
+        hub: identity.hub,
+        name: identity.name,
+        machine_id: identity.machine_id,
+        version: identity.version,
+        commit: identity.commit,
+        no_project_work: updated.local_no_project_work,
+    })
+    .into_response()
 }
 
 async fn get_hub_workers(
@@ -380,6 +424,74 @@ mod tests {
         assert!(!identity.name.is_empty());
         assert_eq!(identity.machine_id, expected_id);
         assert_eq!(identity.version, env!("CARGO_PKG_VERSION"));
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn put_hub_project_work_toggles_hub_setting_and_enforces_owner_auth() {
+        let dir = temp_data_dir("api-hub-project-work");
+        let db = Database::open(&dir).unwrap();
+        let agents = AgentRegistry::open(&dir).unwrap();
+        let mut state = ServerState::new_with_data_dir(db, agents, dir.clone(), 0);
+        state.hub_identity.hub = true;
+        state.hub_identity.name = "Studio Hub".to_string();
+        let agent_token = state
+            .session_tokens
+            .mint("chat-1", "claude", &dir.to_string_lossy())
+            .token;
+        let check_db = state.db.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_app(state, Arc::new("hub-secret".to_string()));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/api/hub/project-work");
+
+        let forbidden = client
+            .put(&url)
+            .bearer_auth(&agent_token)
+            .json(&HubProjectWorkReq {
+                no_project_work: true,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        assert!(!check_db.get_settings().unwrap().local_no_project_work);
+
+        let enable = client
+            .put(&url)
+            .bearer_auth("hub-secret")
+            .json(&HubProjectWorkReq {
+                no_project_work: true,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(enable.status(), StatusCode::OK);
+        let info: roger_protocol::HubInfo = enable.json().await.unwrap();
+        assert!(info.no_project_work);
+        assert!(check_db.get_settings().unwrap().local_no_project_work);
+
+        let disable = client
+            .put(&url)
+            .bearer_auth("hub-secret")
+            .json(&HubProjectWorkReq {
+                no_project_work: false,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(disable.status(), StatusCode::OK);
+        let info: roger_protocol::HubInfo = disable.json().await.unwrap();
+        assert!(!info.no_project_work);
+        assert!(!check_db.get_settings().unwrap().local_no_project_work);
 
         server.abort();
         let _ = fs::remove_dir_all(&dir);

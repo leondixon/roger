@@ -496,3 +496,52 @@ async fn a_turn_held_for_an_update_waits_for_a_worker_once_the_hub_is_unpicked()
     })
     .await;
 }
+
+#[tokio::test]
+async fn hub_without_project_work_blocks_followup_and_held_local_turn() {
+    within_deadline(async {
+        let f = hub().await;
+        no_project_work(&f);
+
+        let source = f.bare_thread("Source thread", Some(&f.project_id));
+        let before = threads(&f);
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/spawn-followup", source.id),
+                Some(json!({
+                    "prompt": "Continue on hub",
+                    "requested_node_id": "hub"
+                })),
+            )
+            .await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(threads(&f), before);
+
+        let pinned = f.bare_thread("Held before hub disabled project work", Some(&f.project_id));
+        f.patch(
+            &pinned.id,
+            UpdateOrchTaskParams {
+                requested_node_id: Some(Some("local".into())),
+                ..Default::default()
+            },
+        );
+        store::hold_prompt(&f.state.db, &pinned.id, "writefile: done.txt").unwrap();
+        store::set_queued_start(
+            &f.state.db,
+            &pinned.id,
+            &store::QueuedStart {
+                attachments: Vec::new(),
+                restart_resume: false,
+                held: Some(store::HeldTurn::default()),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(start_retargeted_queued_task(&f.state, &pinned.id).await, Ok(false));
+        let waiting = f.get(&pinned.id);
+        assert_eq!(waiting.status, OrchTaskStatus::Queued);
+        assert_eq!(waiting.queue_reason.as_deref(), Some(NO_PROJECT_WORK));
+        assert!(!f.state.orchestrator.is_task_active(&pinned.id).await);
+    })
+    .await;
+}
