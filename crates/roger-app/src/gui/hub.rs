@@ -1965,28 +1965,6 @@ mod tests {
                 Some("local-secret".into()),
             ))
         }
-
-        fn pushes(&self) -> Vec<String> {
-            self.local_requests
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|request| request.starts_with("PUT /api/sync/hub "))
-                .cloned()
-                .collect()
-        }
-
-        fn wait_for_push(&self, token: &str) {
-            let wanted = format!(r#""token":"{token}""#);
-            for _ in 0..200 {
-                if self.pushes().iter().any(|push| push.contains(&wanted)) {
-                    assert!(self.pushes().iter().all(|push| push.contains(&wanted)));
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            panic!("the token was never sent to the local backend");
-        }
     }
 
     #[test]
