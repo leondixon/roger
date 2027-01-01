@@ -2395,6 +2395,180 @@ Reclaim **~85.0 GB** from `100.87.244.99` via *required* `git worktree prune` in
     );
 }
 
+#[test]
+fn plan_inline_diff_diffs_fenced_code_blocks_line_by_line() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let base_spec = "\
+## Overview
+
+```rust
+pub struct MatchState {
+    pub id: u64,
+    pub civ: Civ,
+    pub map_seed: u32,
+    pub wood: u32,
+    pub food: u32,
+    pub gold: u32,
+    pub stone: u32,
+    pub population: u32,
+    pub max_population: u32,
+    pub villagers: u32,
+    pub idle_villagers: u32,
+    pub military: u32,
+    pub score: u32,
+    pub tc_hp: u32,
+    pub age: u8,
+}
+```
+";
+    let updated_spec = "\
+## Overview
+
+```rust
+pub struct MatchState {
+    pub id: u64,
+    pub civ: Civilization,
+    pub map_seed: u32,
+    pub wood: u32,
+    pub food: u32,
+    pub gold: u32,
+    pub stone: u32,
+    pub population: u32,
+    pub max_population: u32,
+    pub villagers: u32,
+    pub idle_villagers: u32,
+    pub military: u32,
+    pub score: u32,
+    pub town_center_health: u32,
+    pub age: u8,
+}
+```
+";
+    state.artifacts = vec![OrchArtifact {
+        id: "spec_code_diff".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        title: "Game state spec".into(),
+        content: Some(updated_spec.into()),
+        version: 2,
+        ..Default::default()
+    }];
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "pill_code".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Rename Civ and tc_hp".into(),
+        section_heading: Some("Overview".into()),
+        status: "open".into(),
+        applied_live: true,
+        base_spec_snapshot: Some(base_spec.into()),
+        edits: vec![OrchPlanSideChatEdit {
+            id: "ed_code".into(),
+            summary: "Rename Civ and tc_hp".into(),
+            spec_edits: vec![OrchPlanEdit {
+                section_heading: Some("Overview".into()),
+                before: "pub civ: Civ,".into(),
+                after: "pub civ: Civilization,".into(),
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 1400.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "plan-inline-view-diff" },
+            { "op": "click", "test_id": "plan-inline-view-diff" }
+        ]),
+    );
+    shots(&mut app, "plan-inline-diff-code");
+
+    let collect_text = |commands: &[PaintCommand]| -> Vec<String> {
+        commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                PaintCommand::Text { text, .. } => Some(text.clone()),
+                PaintCommand::RichText { text, .. } => {
+                    Some(text.spans.iter().map(|s| s.text.as_str()).collect())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let frame = app.render_frame().unwrap();
+    let painted_lines = collect_text(&frame.paint_list.commands);
+
+    assert!(
+        painted_lines.iter().any(|t| t == "rust"),
+        "expected language header 'rust' in code diff: {painted_lines:?}"
+    );
+    assert!(
+        !painted_lines.iter().any(|t| t.contains("```")),
+        "fence lines should not be rendered as code diff lines: {painted_lines:?}"
+    );
+    assert_eq!(
+        painted_lines.iter().filter(|t| t.as_str() == "-").count(),
+        2,
+        "expected exactly 2 removed markers, not whole-block replacement: {painted_lines:?}"
+    );
+    assert_eq!(
+        painted_lines.iter().filter(|t| t.as_str() == "+").count(),
+        2,
+        "expected exactly 2 added markers, not whole-block replacement: {painted_lines:?}"
+    );
+    assert_eq!(
+        painted_lines
+            .iter()
+            .filter(|t| t.contains("pub struct MatchState {"))
+            .count(),
+        1,
+        "unchanged context line should appear once: {painted_lines:?}"
+    );
+    assert!(
+        painted_lines
+            .iter()
+            .any(|t| t.contains("unchanged lines")),
+        "expected long unchanged middle run to collapse: {painted_lines:?}"
+    );
+    assert!(
+        !painted_lines.iter().any(|t| t.contains("pub population: u32,")),
+        "collapsed middle line should be hidden before expanding: {painted_lines:?}"
+    );
+
+    let tree = app.dump_tree().unwrap();
+    let expand_id = tree
+        .lines()
+        .find_map(|line| {
+            let start = line.find("[id=plan-inline-code-expand-")?;
+            let rest = &line[start + 4..];
+            let end = rest.find(']')?;
+            Some(rest[..end].to_string())
+        })
+        .expect("expected expand button test_id in tree");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": expand_id }
+        ]),
+    );
+    let expanded_frame = app.render_frame().unwrap();
+    let expanded_lines = collect_text(&expanded_frame.paint_list.commands);
+    assert!(
+        expanded_lines
+            .iter()
+            .any(|t| t.contains("pub population: u32,")),
+        "expected collapsed context line to appear after expanding: {expanded_lines:?}"
+    );
+}
+
 fn anchored_context(app: &mut TestHarness<impl ViewRenderer>) -> String {
     let tree = app.dump_tree().unwrap();
     let depth = |line: &str| line.len() - line.trim_start().len();

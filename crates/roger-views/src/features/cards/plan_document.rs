@@ -19,8 +19,8 @@ use roger_state::features::cards::plan_document::PlanDocumentView;
 use roger_state::PlanStage;
 use roger_state::logic::plan::plan_card::{plan_questions, settled_answer_label};
 use roger_state::logic::plan::plan_diff::{
-    diff_markdown_table, word_similarity, DiffTableRowKind, PlanDiffBlock, PlanDiffSection,
-    PlanSectionStatus, TableDiff, WordChange,
+    diff_code_block, diff_markdown_table, word_similarity, CodeBlockDiff, DiffCodeLineKind,
+    DiffTableRowKind, PlanDiffBlock, PlanDiffSection, PlanSectionStatus, TableDiff, WordChange,
 };
 use roger_state::logic::plan::plan_sections::PlanDisplaySection;
 use roger_text::md::{strip_for_plain_text, Block as MdBlock};
@@ -845,9 +845,123 @@ fn diff_bar_wrap(
     outer
 }
 
-fn render_code_diff(ctx: &RenderCtx<'_>, old_text: &str, new_text: &str) -> Element {
+const CODE_DIFF_CONTEXT_LINES: usize = 3;
+const CODE_DIFF_MIN_COLLAPSE: usize = 4;
+
+fn code_diff_visible_mask(diff: &CodeBlockDiff) -> Vec<bool> {
+    let len = diff.lines.len();
+    let has_changes = diff
+        .lines
+        .iter()
+        .any(|line| line.kind != DiffCodeLineKind::Context);
+    if !has_changes {
+        return vec![true; len];
+    }
+    let mut keep = vec![false; len];
+    let mut since_change = usize::MAX / 2;
+    for (i, line) in diff.lines.iter().enumerate() {
+        if line.kind != DiffCodeLineKind::Context {
+            since_change = 0;
+            keep[i] = true;
+        } else {
+            since_change = since_change.saturating_add(1);
+            if since_change <= CODE_DIFF_CONTEXT_LINES {
+                keep[i] = true;
+            }
+        }
+    }
+    let mut until_change = usize::MAX / 2;
+    for (i, line) in diff.lines.iter().enumerate().rev() {
+        if line.kind != DiffCodeLineKind::Context {
+            until_change = 0;
+            keep[i] = true;
+        } else {
+            until_change = until_change.saturating_add(1);
+            if until_change <= CODE_DIFF_CONTEXT_LINES {
+                keep[i] = true;
+            }
+        }
+    }
+    keep
+}
+
+fn render_code_diff_line(
+    tokens: &ResolvedTokens,
+    kind: DiffCodeLineKind,
+    text: &str,
+) -> Element {
+    let (bg, marker, marker_color, text_color) = match kind {
+        DiffCodeLineKind::Context => (
+            Color::TRANSPARENT,
+            " ",
+            tokens.text_muted,
+            tokens.text_secondary,
+        ),
+        DiffCodeLineKind::Removed => (
+            tokens.danger.with_alpha(0.10),
+            "-",
+            tokens.danger,
+            tokens.text_secondary,
+        ),
+        DiffCodeLineKind::Added => (
+            tokens.success.with_alpha(0.10),
+            "+",
+            tokens.success,
+            tokens.text_primary,
+        ),
+    };
+    let display_text = if text.is_empty() { " " } else { text };
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(6.0, 1.0))
+                .gap(6.0)
+                .shrink(0.0),
+        )
+        .with_background(bg)
+        .with_radius(3.0)
+        .child(mono_line(marker, 11.5, marker_color))
+        .child(
+            Element::text(
+                display_text,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.5,
+                    weight: FontWeight::Regular,
+                    line_height: 1.4,
+                    color: text_color,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )
+            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+        )
+}
+
+fn render_code_diff(ctx: &RenderCtx<'_>, key: &str, diff: &CodeBlockDiff) -> Element {
     let tokens = ctx.tokens;
+    let expanded = ctx.state.is_diff_block_expanded(key);
+    let keep = code_diff_visible_mask(diff);
+    let mut has_collapsible = false;
+    let mut scan = 0;
+    while scan < keep.len() {
+        if !keep[scan] {
+            let start = scan;
+            while scan < keep.len() && !keep[scan] {
+                scan += 1;
+            }
+            if scan - start >= CODE_DIFF_MIN_COLLAPSE {
+                has_collapsible = true;
+                break;
+            }
+        } else {
+            scan += 1;
+        }
+    }
+
     let mut card = Element::column(Role::Region)
+        .with_test_id(format!("plan-inline-code-{key}"))
         .with_style(
             LayoutStyle::column()
                 .w_full()
@@ -858,65 +972,120 @@ fn render_code_diff(ctx: &RenderCtx<'_>, old_text: &str, new_text: &str) -> Elem
         .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(6.0);
-    for line in old_text.lines() {
-        card = card.child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .padding(Edges::xy(6.0, 1.0))
-                        .gap(6.0)
-                        .shrink(0.0),
-                )
-                .with_background(tokens.danger.with_alpha(0.10))
-                .with_radius(3.0)
-                .child(mono_line("-", 11.5, tokens.danger))
-                .child(
-                    Element::text(
-                        line,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 11.5,
-                            weight: FontWeight::Regular,
-                            line_height: 1.4,
-                            color: tokens.text_secondary,
-                            align: TextAlign::Left,
-                            wrap: true,
-                        },
+
+    if diff.language.is_some() || (expanded && has_collapsible) {
+        let mut head = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::new(0.0, 4.0, 4.0, 6.0))
+                    .align(Align::Center)
+                    .gap(8.0)
+                    .shrink(0.0),
+            );
+        if let Some(lang) = diff.language.as_deref() {
+            head = head.child(mono_line(lang, 10.5, tokens.text_muted));
+        }
+        if expanded && has_collapsible {
+            let toggle_id = format!("plan-inline-code-collapse-{key}");
+            let hovered = ctx.is_hovered(&toggle_id);
+            head = head.child(spacer()).child(
+                Element::row(Role::Button)
+                    .with_test_id(&toggle_id)
+                    .with_label("Collapse unchanged")
+                    .with_action(CardsAction::ToggleInlineDiffBlock {
+                        key: key.to_string(),
+                    }
+                    .into())
+                    .with_focusable(true)
+                    .with_focused(ctx.is_focused(&toggle_id))
+                    .with_cursor(CursorKind::Pointer)
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(Edges::xy(6.0, 1.0))
+                            .align(Align::Center)
+                            .shrink(0.0),
                     )
-                    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
-                ),
-        );
+                    .with_radius(4.0)
+                    .with_background(if hovered {
+                        tokens.bg_surface_hover
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .child(label(
+                        "Collapse unchanged",
+                        10.5,
+                        FontWeight::Medium,
+                        if hovered {
+                            tokens.text_strong
+                        } else {
+                            tokens.text_muted
+                        },
+                    )),
+            );
+        }
+        card = card.child(head);
     }
-    for line in new_text.lines() {
-        card = card.child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .padding(Edges::xy(6.0, 1.0))
-                        .gap(6.0)
-                        .shrink(0.0),
-                )
-                .with_background(tokens.success.with_alpha(0.10))
-                .with_radius(3.0)
-                .child(mono_line("+", 11.5, tokens.success))
-                .child(
-                    Element::text(
-                        line,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 11.5,
-                            weight: FontWeight::Regular,
-                            line_height: 1.4,
-                            color: tokens.text_primary,
-                            align: TextAlign::Left,
-                            wrap: true,
-                        },
-                    )
-                    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
-                ),
-        );
+
+    let mut i = 0;
+    while i < diff.lines.len() {
+        if !expanded && !keep[i] {
+            let start = i;
+            while i < diff.lines.len() && !keep[i] {
+                i += 1;
+            }
+            let count = i - start;
+            if count >= CODE_DIFF_MIN_COLLAPSE {
+                let toggle_id = format!("plan-inline-code-expand-{key}-{start}");
+                let hovered = ctx.is_hovered(&toggle_id);
+                let text = format!("⋯ {count} unchanged lines");
+                card = card.child(
+                    Element::row(Role::Button)
+                        .with_test_id(&toggle_id)
+                        .with_label(text.clone())
+                        .with_action(
+                            CardsAction::ToggleInlineDiffBlock {
+                                key: key.to_string(),
+                            }
+                            .into(),
+                        )
+                        .with_focusable(true)
+                        .with_focused(ctx.is_focused(&toggle_id))
+                        .with_cursor(CursorKind::Pointer)
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .padding(Edges::xy(6.0, 2.0))
+                                .gap(6.0)
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .with_background(if hovered {
+                            tokens.bg_surface_hover
+                        } else {
+                            tokens.bg_surface
+                        })
+                        .with_radius(3.0)
+                        .child(mono_line(
+                            text,
+                            10.5,
+                            if hovered {
+                                tokens.text_primary
+                            } else {
+                                tokens.text_muted
+                            },
+                        )),
+                );
+                continue;
+            }
+            for line in &diff.lines[start..i] {
+                card = card.child(render_code_diff_line(tokens, line.kind, &line.text));
+            }
+        } else {
+            let line = &diff.lines[i];
+            card = card.child(render_code_diff_line(tokens, line.kind, &line.text));
+            i += 1;
+        }
     }
     card
 }
@@ -1449,10 +1618,8 @@ pub(super) fn render_inline_diff_blocks(
                 new_text,
                 words,
             } => {
-                if old_text.trim_start().starts_with("```")
-                    || new_text.trim_start().starts_with("```")
-                {
-                    render_code_diff(ctx, old_text, new_text)
+                if let Some(code_diff) = diff_code_block(old_text, new_text) {
+                    render_code_diff(ctx, &key, &code_diff)
                 } else if let Some(table) = diff_markdown_table(old_text, new_text) {
                     render_table_diff(ctx, task_id, &key, &table)
                 } else if word_similarity(words) >= 0.50 {

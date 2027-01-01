@@ -546,6 +546,123 @@ pub fn diff_markdown_table(old_block: &str, new_block: &str) -> Option<TableDiff
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffCodeLineKind {
+    Context,
+    Removed,
+    Added,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffCodeLine {
+    pub kind: DiffCodeLineKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeBlockDiff {
+    pub language: Option<String>,
+    pub lines: Vec<DiffCodeLine>,
+}
+
+const MAX_CODE_DIFF_CELLS: usize = 250_000;
+
+fn parse_fenced_code_block(block: &str) -> Option<(Option<String>, Vec<String>)> {
+    let normalized = normalize_newlines(block);
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let first = trim_start(lines.first()?);
+    let fence_char = if first.starts_with("```") {
+        '`'
+    } else if first.starts_with("~~~") {
+        '~'
+    } else {
+        return None;
+    };
+    let fence_len = first.chars().take_while(|&c| c == fence_char).count();
+    let info = trim(&first[fence_len..]);
+    let language = info
+        .split_whitespace()
+        .next()
+        .filter(|lang| !lang.is_empty())
+        .map(str::to_string);
+
+    let mut end = lines.len();
+    if end >= 2 {
+        let last = trim(lines[end - 1]);
+        if last.len() >= fence_len && last.chars().all(|c| c == fence_char) {
+            end -= 1;
+        }
+    }
+    let body = lines[1..end].iter().map(|line| (*line).to_string()).collect();
+    Some((language, body))
+}
+
+pub fn diff_code_block(old_block: &str, new_block: &str) -> Option<CodeBlockDiff> {
+    let (old_lang, old_lines) = parse_fenced_code_block(old_block)?;
+    let (new_lang, new_lines) = parse_fenced_code_block(new_block)?;
+    let language = new_lang.or(old_lang);
+
+    let common_max = old_lines.len().min(new_lines.len());
+    let prefix = (0..common_max)
+        .take_while(|&i| old_lines[i] == new_lines[i])
+        .count();
+    let suffix = (0..(common_max - prefix))
+        .take_while(|&i| {
+            old_lines[old_lines.len() - 1 - i] == new_lines[new_lines.len() - 1 - i]
+        })
+        .count();
+
+    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
+    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+
+    let mut lines = Vec::with_capacity(old_lines.len().max(new_lines.len()));
+    for line in &new_lines[..prefix] {
+        lines.push(DiffCodeLine {
+            kind: DiffCodeLineKind::Context,
+            text: line.clone(),
+        });
+    }
+    if old_mid.len().saturating_mul(new_mid.len()) > MAX_CODE_DIFF_CELLS {
+        for line in old_mid {
+            lines.push(DiffCodeLine {
+                kind: DiffCodeLineKind::Removed,
+                text: line.clone(),
+            });
+        }
+        for line in new_mid {
+            lines.push(DiffCodeLine {
+                kind: DiffCodeLineKind::Added,
+                text: line.clone(),
+            });
+        }
+    } else {
+        for op in lcs(old_mid, new_mid) {
+            match op {
+                DiffOp::Eq(_, j) => lines.push(DiffCodeLine {
+                    kind: DiffCodeLineKind::Context,
+                    text: new_mid[j].clone(),
+                }),
+                DiffOp::Del(i) => lines.push(DiffCodeLine {
+                    kind: DiffCodeLineKind::Removed,
+                    text: old_mid[i].clone(),
+                }),
+                DiffOp::Add(j) => lines.push(DiffCodeLine {
+                    kind: DiffCodeLineKind::Added,
+                    text: new_mid[j].clone(),
+                }),
+            }
+        }
+    }
+    for line in &new_lines[new_lines.len() - suffix..] {
+        lines.push(DiffCodeLine {
+            kind: DiffCodeLineKind::Context,
+            text: line.clone(),
+        });
+    }
+
+    Some(CodeBlockDiff { language, lines })
+}
+
 const MIN_BLOCK_SIMILARITY: f64 = 0.32;
 const MIN_RENAME_SIMILARITY: f64 = 0.58;
 
