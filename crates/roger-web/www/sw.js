@@ -1,17 +1,6 @@
 const BUILD_ID = "__BUILD_ID__";
 const CACHE = `roger-shell-${BUILD_ID}`;
-const SHELL = [
-  "./",
-  "index.html",
-  "style.css",
-  "boot.js",
-  "roger_web.js",
-  "roger_web_bg.wasm",
-  "manifest.webmanifest",
-  "icons/icon-180.png",
-  "icons/icon-192.png",
-  "icons/icon-512.png",
-];
+const SHELL = __SHELL_FILES__;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
