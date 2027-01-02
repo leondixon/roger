@@ -6398,7 +6398,13 @@ impl WorkerNodeManager {
                                     );
                                 }
                             }
-                            if outcome == TURN_OUTCOME_PAUSED_FOR_LOAD {
+                            if outcome == roger_worker::protocol::TURN_OUTCOME_SAFEGUARD_BLOCKED {
+                                outcome_res = Err(
+                                    roger_runtime::engine_errors::safeguard_blocked_error(
+                                        error.as_deref(),
+                                    ),
+                                );
+                            } else if outcome == TURN_OUTCOME_PAUSED_FOR_LOAD {
                                 let worker_name = state
                                     .db
                                     .get_worker_node(&node_id)
@@ -8363,6 +8369,7 @@ mod tests {
             worktree_path: None,
             agent_id: "claude".into(),
             model: "sonnet".into(),
+            model_source: None,
             work_type: Some("bounded_feature".into()),
             routing_slot: Some(roger_protocol::RoutingSlot::Medium),
             base_routing_slot: Some(roger_protocol::RoutingSlot::Medium),
@@ -8374,6 +8381,7 @@ mod tests {
             latest_summary: String::new(),
             current_activity: None,
             error: None,
+            safeguard_block: None,
             suggested_actions: Vec::new(),
             run_targets: Vec::new(),
             work_key: None,

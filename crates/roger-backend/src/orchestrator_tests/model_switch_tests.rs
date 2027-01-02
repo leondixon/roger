@@ -377,7 +377,7 @@ fn set_slot(server: &Server, id: &str, slot: RoutingSlot) {
 #[tokio::test]
 async fn confirming_a_card_with_a_preset_resumes_on_it_and_pins_it() {
     let server = Server::start().await;
-    let id = server.thread(CLAUDE);
+    let id = server.thread(("claude", "sonnet-medium"));
     set_slot(&server, &id, RoutingSlot::Medium);
     server.say(&id, "The codeword is heron").await;
     let decision = card(&server, &id, "decision", plain_options());

@@ -6,6 +6,7 @@ use roger_core::{
 };
 use roger_kit::{label, quiet_scroll_area, scroll_axis};
 use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement, Side};
+use roger_protocol::OrchDecision;
 use roger_state::logic::threads::assignments::{
     secondary_ticket_id, thread_display_title, thread_label, thread_ticket_id,
 };
@@ -43,6 +44,15 @@ pub(crate) fn card_names(state: &AppState, card: &DeckCard) -> CardNames {
         .collect();
     let kind = if card.kind == DeckCardKind::Thread {
         describe_thread_status(task).label
+    } else if card.kind == DeckCardKind::Decision
+        && (card
+            .decision_id
+            .as_deref()
+            .and_then(|id| state.decision_by_id(id))
+            .is_some_and(OrchDecision::is_safeguard_block)
+            || task.is_safeguard_blocked())
+    {
+        "Blocked by safeguards"
     } else {
         kind
     };

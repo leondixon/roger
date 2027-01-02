@@ -6,7 +6,8 @@ use super::fallback::*;
 use super::fallback_fixture::{engine, exhaust, save_with, Harness, LIMIT_TEXT};
 use super::runner::spawn_task_turn;
 use super::store::{self, CreateOrchTaskParams, UpdateOrchTaskParams};
-use super::types::{OrchTask, OrchTaskStatus, RoutingSlot};
+use super::types::{ModelChange, ModelChangeCause, ModelSource, OrchTask, OrchTaskStatus, RoutingSlot};
+use super::work_types::resolve_work_type_routing;
 use crate::db::Database;
 use crate::models::{
     PatchSettingsReq, TierFallbackProfile, TierModelChoice,
@@ -578,4 +579,235 @@ async fn cancelling_stops_the_turn_and_never_retries() {
     )
     .await;
     assert!(!retried.load(Ordering::SeqCst));
+}
+
+#[test]
+fn claude_limit_only_replaces_claude_slots_and_keeps_gemini_slots_intact() {
+    let db = ready_db(vec![claude_engine(), agy_engine()]);
+    save_with(&db, |s| {
+        s.orchestration_hard_agent = "agy".into();
+        s.orchestration_hard_model = "gemini-4-neon-xhigh".into();
+        s.orchestration_medium_agent = "agy".into();
+        s.orchestration_medium_model = "gemini-helium-high".into();
+        s.orchestration_hardest_agent = "claude".into();
+        s.orchestration_hardest_model = "opus-high".into();
+    });
+    exhaust(&db, LimitProvider::Claude);
+
+    let effective = effective_choices(&db);
+    assert_eq!(effective.hard, pick("agy", "gemini-4-neon-xhigh"));
+    assert_eq!(effective.medium, pick("agy", "gemini-helium-high"));
+    assert_eq!(effective.hardest, pick("agy", "gemini-4-neon-xhigh"));
+    assert_eq!(
+        resolve_model_for_slot(&db, RoutingSlot::Hard),
+        pair("agy", "gemini-4-neon-xhigh")
+    );
+    assert_eq!(
+        resolve_model_for_slot(&db, RoutingSlot::Medium),
+        pair("agy", "gemini-helium-high")
+    );
+    assert_eq!(
+        primary_for_new_thread(&db, "agy", "gemini-4-neon-xhigh", Some(RoutingSlot::Hard)),
+        None
+    );
+    assert_eq!(
+        primary_for_new_thread(&db, "agy", "gemini-4-neon-xhigh", Some(RoutingSlot::Hardest)),
+        Some(pick("claude", "opus-high"))
+    );
+}
+
+#[test]
+fn slot_following_thread_tracks_current_settings_while_explicit_and_custom_keep_theirs() {
+    let db = ready_db(vec![claude_engine(), agy_engine()]);
+    let slot_task = store::create_task(
+        &db,
+        CreateOrchTaskParams {
+            title: "Slot thread".into(),
+            goal: "Work".into(),
+            agent_id: "claude".into(),
+            model: "opus-medium".into(),
+            model_source: Some(ModelSource::Slot),
+            routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let explicit_task = store::create_task(
+        &db,
+        CreateOrchTaskParams {
+            title: "Explicit thread".into(),
+            goal: "Work".into(),
+            agent_id: "claude".into(),
+            model: "opus-high".into(),
+            model_source: Some(ModelSource::Explicit),
+            routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let custom_task = store::create_task(
+        &db,
+        CreateOrchTaskParams {
+            title: "Custom agent thread".into(),
+            goal: "Work".into(),
+            agent_id: "codex".into(),
+            model: "gpt".into(),
+            model_source: Some(ModelSource::Slot),
+            routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    save_with(&db, |s| {
+        s.orchestration_hard_agent = "agy".into();
+        s.orchestration_hard_model = "gemini-4-neon-high".into();
+    });
+
+    let slot_target = thread_target(&db, &slot_task);
+    assert_eq!(slot_target.agent_id, "agy");
+    assert_eq!(slot_target.model, "gemini-4-neon-high");
+    assert_eq!(slot_target.preferred, None);
+    assert_eq!(slot_target.cause, ModelChangeCause::RoutingDefault);
+
+    let explicit_target = thread_target(&db, &explicit_task);
+    assert_eq!(explicit_target.agent_id, "claude");
+    assert_eq!(explicit_target.model, "opus-high");
+    assert_eq!(explicit_target.preferred, None);
+
+    let custom_target = thread_target(&db, &custom_task);
+    assert_eq!(custom_target.agent_id, "codex");
+    assert_eq!(custom_target.model, "gpt");
+    assert_eq!(custom_target.preferred, None);
+}
+
+#[test]
+fn older_threads_without_model_source_follow_slot_unless_history_has_user_pick() {
+    let db = ready_db(vec![claude_engine(), agy_engine()]);
+    let legacy_slot = store::create_task(
+        &db,
+        CreateOrchTaskParams {
+            title: "Legacy slot".into(),
+            goal: "Work".into(),
+            agent_id: "claude".into(),
+            model: "opus-medium".into(),
+            model_source: None,
+            routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let legacy_picked = store::create_task(
+        &db,
+        CreateOrchTaskParams {
+            title: "Legacy picked".into(),
+            goal: "Work".into(),
+            agent_id: "claude".into(),
+            model: "opus-high".into(),
+            model_source: None,
+            routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store::record_event(
+        &db,
+        "model_changed",
+        Some(&legacy_picked.id),
+        &json!({
+            "task_id": legacy_picked.id,
+            "change": ModelChange {
+                id: "omch_1".into(),
+                from_agent_id: "claude".into(),
+                from_model: "opus-medium".into(),
+                to_agent_id: "claude".into(),
+                to_model: "opus-high".into(),
+                cause: ModelChangeCause::PlanApproval,
+                applied: true,
+                created_at: store::now_rfc3339(),
+            },
+        }),
+    )
+    .unwrap();
+
+    save_with(&db, |s| {
+        s.orchestration_hard_agent = "agy".into();
+        s.orchestration_hard_model = "gemini-4-neon-high".into();
+    });
+
+    assert!(follows_slot(&db, &legacy_slot));
+    let t1 = thread_target(&db, &legacy_slot);
+    assert_eq!(pair(&t1.agent_id, &t1.model), pair("agy", "gemini-4-neon-high"));
+    assert_eq!(t1.cause, ModelChangeCause::RoutingDefault);
+
+    assert!(!follows_slot(&db, &legacy_picked));
+    let t2 = thread_target(&db, &legacy_picked);
+    assert_eq!(pair(&t2.agent_id, &t2.model), pair("claude", "opus-high"));
+}
+
+#[test]
+fn returning_from_provider_limit_reresolves_current_slot_instead_of_stale_preferred() {
+    let db = ready_db(vec![claude_engine(), agy_engine()]);
+    exhaust(&db, LimitProvider::Claude);
+    let task = store::create_task(
+        &db,
+        CreateOrchTaskParams {
+            title: "Stand-in slot thread".into(),
+            goal: "Work".into(),
+            agent_id: "agy".into(),
+            model: "gemini-4-neon-high".into(),
+            model_source: Some(ModelSource::Slot),
+            routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(task.preferred_agent_id.as_deref(), Some("claude"));
+    assert_eq!(task.preferred_model.as_deref(), Some("opus-medium"));
+
+    save_with(&db, |s| {
+        s.orchestration_hard_agent = "claude".into();
+        s.orchestration_hard_model = "opus-high".into();
+    });
+    clear(&db, LimitProvider::Claude);
+
+    let back = thread_target(&db, &task);
+    assert_eq!(pair(&back.agent_id, &back.model), pair("claude", "opus-high"));
+    assert_eq!(back.preferred, None);
+    assert_eq!(back.cause, ModelChangeCause::LimitCleared);
+}
+
+#[test]
+fn resolve_work_type_routing_sets_model_source() {
+    let db = ready_db(vec![claude_engine(), agy_engine()]);
+    let slot_resolved =
+        resolve_work_type_routing(&db, Some("bounded_feature"), false, None, None, None, None, "bounded_feature")
+            .unwrap();
+    assert_eq!(slot_resolved.model_source, ModelSource::Slot);
+
+    let explicit_model = resolve_work_type_routing(
+        &db,
+        Some("bounded_feature"),
+        false,
+        None,
+        None,
+        None,
+        Some("opus-high"),
+        "bounded_feature",
+    )
+    .unwrap();
+    assert_eq!(explicit_model.model_source, ModelSource::Explicit);
+
+    let explicit_agent = resolve_work_type_routing(
+        &db,
+        Some("bounded_feature"),
+        false,
+        None,
+        None,
+        Some("codex"),
+        None,
+        "bounded_feature",
+    )
+    .unwrap();
+    assert_eq!(explicit_agent.model_source, ModelSource::Explicit);
 }

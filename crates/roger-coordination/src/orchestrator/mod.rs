@@ -41,6 +41,7 @@ pub mod restart_resume;
 pub mod review_jobs;
 pub mod routes;
 pub mod runner;
+pub mod safeguard;
 pub mod settle;
 mod side_chat_common;
 pub mod sleep;

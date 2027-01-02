@@ -12,6 +12,7 @@ pub const WORKER_PROTOCOL_VERSION: u32 = 3;
 pub const MAX_SESSION_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_WORKER_PORT: u16 = 47822;
 pub const TURN_OUTCOME_PAUSED_FOR_LOAD: &str = "paused_for_load";
+pub const TURN_OUTCOME_SAFEGUARD_BLOCKED: &str = "safeguard_blocked";
 
 pub use roger_backend_models::worker_types::{
     Admission, LoadCaps, LoadStage, PatchWorkerReq, WorkerAgentCapability, WorkerCapabilities,

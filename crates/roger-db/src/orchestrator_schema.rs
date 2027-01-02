@@ -15,6 +15,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             worktree_path TEXT,
             agent_id TEXT NOT NULL DEFAULT 'claude',
             model TEXT NOT NULL DEFAULT 'opus-medium',
+            model_source TEXT,
             task_class TEXT,
             model_tier TEXT,
             work_type TEXT,
@@ -29,6 +30,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             latest_summary TEXT NOT NULL DEFAULT '',
             current_activity TEXT,
             error TEXT,
+            safeguard_block_json TEXT,
             suggested_actions_json TEXT NOT NULL DEFAULT '[]',
             run_targets_json TEXT NOT NULL DEFAULT '[]',
             merge_queued INTEGER NOT NULL DEFAULT 0,
@@ -679,6 +681,17 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             [],
         )
         .map_err(|e| format!("migrate orch_tasks.vault_secret_keys_json: {e}"))?;
+    }
+    if !task_cols.iter().any(|c| c == "model_source") {
+        conn.execute("ALTER TABLE orch_tasks ADD COLUMN model_source TEXT", [])
+            .map_err(|e| format!("migrate orch_tasks.model_source: {e}"))?;
+    }
+    if !task_cols.iter().any(|c| c == "safeguard_block_json") {
+        conn.execute(
+            "ALTER TABLE orch_tasks ADD COLUMN safeguard_block_json TEXT",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_tasks.safeguard_block_json: {e}"))?;
     }
     // why: a trigger also numbers rows inserted by an older build that shares this database file.
     conn.execute_batch(

@@ -1,7 +1,7 @@
 use super::store::{self, CreateOrchDecisionParams, CreateOrchTaskParams, UpdateOrchTaskParams};
 use super::types::{
-    compact_single_line, OrchDecision, OrchDecisionOption, OrchEvent, OrchRoutingFeedback,
-    OrchTask, OrchTaskStatus, RoutingSlot, WorkTypeEntry,
+    compact_single_line, ModelSource, OrchDecision, OrchDecisionOption, OrchEvent,
+    OrchRoutingFeedback, OrchTask, OrchTaskStatus, RoutingSlot, WorkTypeEntry,
 };
 use crate::state::AppState;
 use crate::db::Database;
@@ -27,6 +27,7 @@ pub struct ResolvedRouting {
     pub escalation_reason: Option<String>,
     pub agent_id: String,
     pub model: String,
+    pub model_source: ModelSource,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +111,10 @@ pub fn resolve_work_type_routing(
     };
 
     let (slot_agent, slot_model) = super::bus::resolve_model_for_slot(db, slot);
+    let saved_slot_agent = super::fallback::saved_choices(&settings)
+        .get(slot)
+        .agent
+        .clone();
     let clean_model = explicit_model
         .map(str::trim)
         .filter(|s| !s.is_empty());
@@ -126,6 +131,13 @@ pub fn resolve_work_type_routing(
         }
         None => slot_agent,
     };
+    let is_custom_agent =
+        crate::runtime::provider_limits::LimitProvider::from_agent(&saved_slot_agent).is_none();
+    let model_source = if clean_model.is_some() || clean_agent.is_some() || is_custom_agent {
+        ModelSource::Explicit
+    } else {
+        ModelSource::Slot
+    };
 
     Ok(ResolvedRouting {
         work_type: stored_work_type,
@@ -134,6 +146,7 @@ pub fn resolve_work_type_routing(
         escalation_reason,
         agent_id,
         model,
+        model_source,
     })
 }
 
@@ -493,6 +506,7 @@ pub async fn maybe_propose_index_update_from_feedback(
             project_id: None,
             agent_id,
             model,
+            model_source: Some(ModelSource::Slot),
             work_type: Some("skill_or_prompt_edit".to_string()),
             routing_slot: Some(RoutingSlot::Easy),
             base_routing_slot: Some(RoutingSlot::Easy),
@@ -790,6 +804,7 @@ pub async fn maybe_spawn_evolution_thread(
             project_id: None,
             agent_id,
             model,
+            model_source: Some(ModelSource::Slot),
             work_type: Some("skill_or_prompt_edit".to_string()),
             routing_slot: Some(RoutingSlot::Easy),
             base_routing_slot: Some(RoutingSlot::Easy),
