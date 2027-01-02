@@ -11,7 +11,9 @@ use roger_protocol::{
     AntigravityUsageResponse, IntegrationCheck, OrchRoutingFeedback, SettingsCommand, TaskCommand,
 };
 use roger_state::features::settings::{field, NumberSetting, NUMBERS};
-use roger_state::logic::integrations::engine_setup::ready_engines;
+use roger_state::logic::integrations::engine_setup::{
+    build_tier_picker, ready_engines, TierCatalog, TierId,
+};
 use roger_state::logic::integrations::models::{format_compact_task_model_label, EffortLevel};
 use roger_state::logic::integrations::permission_modes::permission_modes_for_agent;
 use roger_state::logic::integrations::provider_limits::active_profile_banner;
@@ -576,11 +578,40 @@ fn orchestration(view: &View<'_>) -> Element {
         card = card.child(view.muted("Auto-switch is off. Turn it on to use these models."));
     }
     card.child(profile_body(view, profile))
-        .child(work_type_index(view))
+        .child(work_type_index(view, profile))
         .child(refinements(view))
 }
 
-fn work_type_index(view: &View<'_>) -> Element {
+fn slot_model_label(
+    slot: roger_protocol::RoutingSlot,
+    choices: Option<&roger_protocol::TierChoices>,
+    catalog: &TierCatalog,
+    models: Option<&roger_protocol::IntegrationsModelsResponse>,
+) -> Option<(String, String)> {
+    let choices = choices?;
+    let tier = TierId::from_routing_slot(slot);
+    let choice = tier.choice(choices);
+    let raw_model = choice.model.trim();
+    if raw_model.is_empty() {
+        return None;
+    }
+    let picker = build_tier_picker(tier, choice, catalog);
+    let base = picker
+        .options
+        .iter()
+        .find(|o| o.id == picker.value)
+        .map(|o| o.name.as_str())
+        .filter(|name| !name.is_empty());
+    let label = match (base, picker.effort) {
+        (Some(name), Some(effort)) => format!("{name} ({})", effort.label()),
+        (Some(name), None) => name.to_string(),
+        (None, _) => format_compact_task_model_label(raw_model, models)
+            .map_or_else(|| raw_model.to_string(), |d| d.label),
+    };
+    Some((label, raw_model.to_string()))
+}
+
+fn work_type_index(view: &View<'_>, profile: FallbackProfile) -> Element {
     let tokens = view.tokens;
     let overrides = view
         .state
@@ -589,6 +620,11 @@ fn work_type_index(view: &View<'_>) -> Element {
         .map(|s| s.work_type_index_overrides.clone())
         .unwrap_or_default();
     let entries = roger_protocol::merged_work_type_index(&overrides);
+    let (catalog, choices) = match view.state.profile_tiers(profile) {
+        (catalog, Some(choices)) => (catalog, Some(choices)),
+        _ => view.state.profile_tiers(FallbackProfile::All),
+    };
+    let models = view.state.features.settings.models.as_ref();
     let mut rows = column(6.0).with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
     for slot in roger_protocol::RoutingSlot::WORKER_SLOTS {
         let (slot_fg, slot_bg_tint) =
@@ -637,34 +673,63 @@ fn work_type_index(view: &View<'_>) -> Element {
                 );
             }
         }
+        let model_info = slot_model_label(slot, choices.as_ref(), &catalog, models);
+        let slot_badge = Element::row(Role::Badge)
+            .with_style(
+                LayoutStyle::row()
+                    .min_w(72.0)
+                    .padding(Edges::xy(6.0, 1.0))
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_background(slot_bg_tint)
+            .with_radius(4.0)
+            .child(label(slot.label(), 10.5, FontWeight::SemiBold, slot_fg));
+        let mut slot_head = row(6.0)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .wrapping()
+                    .min_w(0.0)
+                    .shrink(0.0),
+            )
+            .child(slot_badge);
+        let row_label = match &model_info {
+            Some((model_label, raw_model)) => {
+                slot_head = slot_head
+                    .child(
+                        label("·", 10.5, FontWeight::Regular, tokens.text_muted)
+                            .with_style(LayoutStyle::default().shrink(0.0)),
+                    )
+                    .child(
+                        label(model_label, 11.0, FontWeight::Medium, tokens.text_secondary)
+                            .with_test_id(format!("work-type-slot-model-{}", slot.as_str()))
+                            .with_tooltip(raw_model.clone())
+                            .ellipsis(),
+                    );
+                format!("{} · {model_label}", slot.label())
+            }
+            None => slot.label().to_string(),
+        };
         rows = rows.child(
-            row(8.0)
+            column(5.0)
+                .with_test_id(format!("work-type-slot-{}", slot.as_str()))
+                .with_label(row_label)
                 .with_style(
-                    LayoutStyle::row()
+                    LayoutStyle::column()
                         .w_full()
                         .padding(Edges::xy(10.0, 7.0))
-                        .gap(8.0)
-                        .align(Align::Start)
+                        .gap(5.0)
                         .min_w(0.0)
                         .shrink(0.0),
                 )
                 .with_background(slot_bg(tokens))
                 .with_border(Border::new(1.0, tokens.border_subtle))
                 .with_radius(tokens.radius_md)
-                .child(
-                    Element::row(Role::Badge)
-                        .with_style(
-                            LayoutStyle::row()
-                                .min_w(72.0)
-                                .padding(Edges::xy(6.0, 1.0))
-                                .align(Align::Center)
-                                .justify(Justify::Center)
-                                .shrink(0.0),
-                        )
-                        .with_background(slot_bg_tint)
-                        .with_radius(4.0)
-                        .child(label(slot.label(), 10.5, FontWeight::SemiBold, slot_fg)),
-                )
+                .child(slot_head)
                 .child(slug_wrap),
         );
     }
