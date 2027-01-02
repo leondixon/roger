@@ -1876,3 +1876,65 @@ async fn pending_index_proposal_follows_slot_model_after_preset_switch() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn classification_to_slot_to_model_matches_active_preset_including_effort() {
+    let (_base, state, tmp) = spawn_test_server().await;
+    let samples = [
+        ("lookup", RoutingSlot::Easy),
+        ("ui_tweak", RoutingSlot::Medium),
+        ("feature_spec", RoutingSlot::Hard),
+        ("repo_rearchitecture", RoutingSlot::Hardest),
+        ("3d_build", RoutingSlot::Build3d),
+        ("3d_design", RoutingSlot::Design3d),
+    ];
+
+    for preset_id in ["builtin:hybrid", "builtin:gemini", "builtin:claude"] {
+        let b = |slot| roger_protocol::builtin_preset_binding(preset_id, slot);
+        let easy = b(RoutingSlot::Easy);
+        let medium = b(RoutingSlot::Medium);
+        let hard = b(RoutingSlot::Hard);
+        let hardest = b(RoutingSlot::Hardest);
+        let build_3d = b(RoutingSlot::Build3d);
+        let design_3d = b(RoutingSlot::Design3d);
+
+        state
+            .db
+            .patch_settings(PatchSettingsReq {
+                orchestration_easy_agent: Some(easy.agent.into()),
+                orchestration_easy_model: Some(easy.model.into()),
+                orchestration_medium_agent: Some(medium.agent.into()),
+                orchestration_medium_model: Some(medium.model.into()),
+                orchestration_hard_agent: Some(hard.agent.into()),
+                orchestration_hard_model: Some(hard.model.into()),
+                orchestration_hardest_agent: Some(hardest.agent.into()),
+                orchestration_hardest_model: Some(hardest.model.into()),
+                orchestration_3d_build_agent: Some(build_3d.agent.into()),
+                orchestration_3d_build_model: Some(build_3d.model.into()),
+                orchestration_3d_design_agent: Some(design_3d.agent.into()),
+                orchestration_3d_design_model: Some(design_3d.model.into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        for (work_type, expected_slot) in samples {
+            let expected = b(expected_slot);
+            let resolved = super::super::work_types::resolve_work_type_routing(
+                &state.db,
+                Some(work_type),
+                false,
+                None,
+                None,
+                None,
+                None,
+                "bounded_feature",
+            )
+            .unwrap();
+            assert_eq!(resolved.slot, expected_slot, "preset {preset_id} work_type {work_type}");
+            assert_eq!(resolved.agent_id, expected.agent, "preset {preset_id} work_type {work_type}");
+            assert_eq!(resolved.model, expected.model, "preset {preset_id} work_type {work_type}");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

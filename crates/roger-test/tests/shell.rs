@@ -838,3 +838,39 @@ fn models_modal_renders_and_patches_chat_model_slot() {
     });
     assert!(patched, "expected chat tier effort change to patch orchestration_chat_model");
 }
+
+#[test]
+fn work_type_index_shows_active_preset_model_and_updates_on_switch() {
+    let mut state = AppState::demo();
+    state.settings_open = true;
+    state.settings_section = roger_core::SettingsSection::Providers;
+    let mut harness = harness(state);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"work-type-index"},
+            {"op":"assert_node","test_id":"work-type-slot-easy","label":"Easy · Gemini Helium (Medium)"},
+            {"op":"assert_node","test_id":"work-type-slot-medium","label":"Medium · Gemini Neon (Medium)"},
+            {"op":"assert_node","test_id":"work-type-slot-hard","label":"Hard · Gemini Neon (High)"},
+            {"op":"assert_node","test_id":"work-type-slot-hardest","label":"Hardest · Claude Opus (High)"},
+            {"op":"assert_node","test_id":"work-type-slot-3d_build","label":"3D Build · Claude Opus (Medium)"},
+            {"op":"assert_node","test_id":"work-type-slot-3d_design","label":"3D Design · Claude Opus (High)"},
+            {"op":"click","test_id":"orch-preset"},
+            {"op":"click","test_id":"orch-preset-option-builtin:gemini"},
+            {"op":"assert_node","test_id":"work-type-slot-easy","label":"Easy · Gemini Helium (Medium)"},
+            {"op":"assert_node","test_id":"work-type-slot-medium","label":"Medium · Gemini Neon (Medium)"},
+            {"op":"assert_node","test_id":"work-type-slot-hard","label":"Hard · Gemini Neon (High)"},
+            {"op":"assert_node","test_id":"work-type-slot-hardest","label":"Hardest · Gemini Neon (Extra High)"},
+            {"op":"assert_node","test_id":"work-type-slot-3d_build","label":"3D Build · Gemini Neon (Medium)"},
+            {"op":"assert_node","test_id":"work-type-slot-3d_design","label":"3D Design · Gemini Neon (High)"},
+            {"op":"click","test_id":"orch-preset"},
+            {"op":"click","test_id":"orch-preset-option-builtin:claude"},
+            {"op":"assert_node","test_id":"work-type-slot-easy","label":"Easy · Claude Sonnet (Low)"},
+            {"op":"assert_node","test_id":"work-type-slot-medium","label":"Medium · Claude Sonnet (Medium)"},
+            {"op":"assert_node","test_id":"work-type-slot-hard","label":"Hard · Claude Opus (Medium)"},
+            {"op":"assert_node","test_id":"work-type-slot-hardest","label":"Hardest · Claude Opus (High)"},
+            {"op":"assert_node","test_id":"work-type-slot-3d_build","label":"3D Build · Claude Opus (Medium)"},
+            {"op":"assert_node","test_id":"work-type-slot-3d_design","label":"3D Design · Claude Opus (High)"}
+        ]"#,
+    );
+}
