@@ -10,8 +10,6 @@ pub use input::{
 pub use source::{FrameSource, Redraw, TestFrame};
 
 #[cfg(target_arch = "wasm32")]
-mod dom;
-#[cfg(target_arch = "wasm32")]
 mod handoff;
 #[cfg(target_arch = "wasm32")]
 mod host;
@@ -43,13 +41,6 @@ pub fn start() {
         .and_then(|w| w.location().search().ok())
         .unwrap_or_default();
     let test_frame = has_flag(&search, "test-frame");
-    if !test_frame && !has_flag(&search, "canvas") && !has_flag(&search, "demo") {
-        dom::mount();
-        return;
-    }
-    if !test_frame {
-        add_chat_link();
-    }
     let source: Box<dyn FrameSource> = if test_frame {
         Box::new(TestFrame::default())
     } else {
@@ -60,18 +51,4 @@ pub fn start() {
             web_sys::console::error_1(&err);
         }
     });
-}
-
-#[cfg(target_arch = "wasm32")]
-fn add_chat_link() {
-    let Some(document) = web_sys::window().and_then(|w| w.document()) else {
-        return;
-    };
-    let (Ok(link), Some(body)) = (document.create_element("a"), document.body()) else {
-        return;
-    };
-    link.set_id("open-chat");
-    link.set_text_content(Some("Chat"));
-    let _ = link.set_attribute("href", "./");
-    let _ = body.append_child(&link);
 }

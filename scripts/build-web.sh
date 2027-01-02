@@ -5,84 +5,95 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/build-web.sh [--debug] [--out DIR] [--target-dir DIR]
 
-Builds the Roger PWA into target/web (served by the backend at /m/).
---target-dir sets cargo's target folder (default: $CARGO_TARGET_DIR, else target).
+Builds the Roger phone PWA into target/web (served by the backend at /m/).
+--debug disables JS minification and adds an inline-free external source map.
+--out sets the output directory (default: target/web).
+--target-dir is accepted for compatibility with bundle scripts.
 
-Pipeline: cargo build -p roger-web --target wasm32-unknown-unknown --profile web (the
-profile in the root Cargo.toml, optimised for speed; --debug uses dev),
-then wasm-bindgen --target web (version must match Cargo.lock), then wasm-opt -O3
-when it is on PATH, then .gz (and .br when brotli is on PATH) copies that the
-backend serves to browsers that accept them. The crates/roger-web/www shell is copied next to the glue and
-the build id (git short sha + content hash of the wasm) is written into sw.js so a
-new build makes installed clients reload once.
+Pipeline: bun bundles crates/roger-web/app/main.ts into app.js (no inline
+bootstrap, compatible with the hub CSP script-src 'self'), copies static shell
+assets from crates/roger-web/www/, generates the cache manifest and build id
+in sw.js, and writes .gz (and .br when brotli is on PATH) copies.
 
-Trunk is not used: it injects an inline bootstrap script, which the hub's CSP
-(script-src 'self' 'wasm-unsafe-eval') blocks.
-
-Needs: rustup target wasm32-unknown-unknown, wasm-bindgen-cli
-(cargo install wasm-bindgen-cli --version <version in Cargo.lock>).
+Needs: bun
 USAGE
 }
 
-profile=web
+debug=0
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/target/web"
-target_dir="${CARGO_TARGET_DIR:-$root/target}"
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
-    --debug) profile=dev ;;
+    --debug) debug=1 ;;
     --out) out="$2"; shift ;;
-    --target-dir) target_dir="$2"; shift ;;
+    --target-dir) shift ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
   shift
 done
 
-export PATH="$HOME/.cargo/bin:$PATH"
 cd "$root"
-
-# why: set here, not in Cargo.toml, which is part of the backend's version stamp.
-speed=()
-[ "$profile" = web ] && speed=(--config 'profile.web.opt-level=3')
-cargo build -p roger-web --target wasm32-unknown-unknown --profile "$profile" --target-dir "$target_dir" ${speed[@]+"${speed[@]}"}
-
-dir="$profile"; [ "$profile" = dev ] && dir=debug
-wasm_in="$target_dir/wasm32-unknown-unknown/$dir/roger_web.wasm"
-want="$(awk '/^name = "wasm-bindgen"$/ {getline; print $3; exit}' Cargo.lock | tr -d '"')"
-have="$(wasm-bindgen --version | awk '{print $2}')"
-if [ "$want" != "$have" ]; then
-  echo "wasm-bindgen $have does not match Cargo.lock $want: cargo install wasm-bindgen-cli --version $want" >&2
-  exit 1
-fi
 
 rm -rf "$out"
 mkdir -p "$out"
-wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$out" --out-name roger_web "$wasm_in"
-
-if [ "$profile" = web ] && command -v wasm-opt >/dev/null 2>&1; then
-  wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
-    --enable-mutable-globals --enable-reference-types -o "$out/roger_web_bg.wasm.opt" "$out/roger_web_bg.wasm"
-  mv "$out/roger_web_bg.wasm.opt" "$out/roger_web_bg.wasm"
-fi
 
 cp -R crates/roger-web/www/. "$out/"
+rm -f "$out/sw.js"
 
-hash="$(shasum -a 256 "$out/roger_web_bg.wasm" "$out/roger_web.js" "$out"/index.html "$out"/boot.js "$out"/style.css | shasum -a 256 | cut -c1-12)"
+build_args=(
+  crates/roger-web/app/main.ts
+  --format=esm
+  --target=browser
+  --outfile="$out/app.js"
+)
+if [ "$debug" = 0 ]; then
+  build_args+=(--minify)
+else
+  build_args+=(--sourcemap=external)
+fi
+
+bun build "${build_args[@]}"
+
+shell_files=()
+while IFS= read -r rel; do
+  shell_files+=("$rel")
+done < <(cd "$out" && find . -type f ! -name 'sw.js' ! -name 'build-id.txt' ! -name '*.map' ! -name '*.gz' ! -name '*.br' | sed 's|^\./||' | LC_ALL=C sort)
+
+hash_inputs=()
+for rel in "${shell_files[@]}"; do
+  hash_inputs+=("$out/$rel")
+done
+
+hash="$(shasum -a 256 "${hash_inputs[@]}" | shasum -a 256 | cut -c1-12)"
 sha="$(git rev-parse --short HEAD 2>/dev/null || echo nogit)"
 build_id="$sha-$hash"
-sed "s/__BUILD_ID__/$build_id/" crates/roger-web/www/sw.js > "$out/sw.js"
+
+shell_json='["./"'
+for rel in "${shell_files[@]}"; do
+  shell_json+=",\"$rel\""
+done
+shell_json+=']'
+
+python3 - "$root/crates/roger-web/www/sw.js" "$out/sw.js" "$build_id" "$shell_json" <<'PY'
+import sys
+src, dst, build_id, shell_json = sys.argv[1:5]
+text = open(src, "r", encoding="utf-8").read()
+text = text.replace("__BUILD_ID__", build_id).replace("__SHELL_FILES__", shell_json)
+open(dst, "w", encoding="utf-8").write(text)
+PY
+
 echo "$build_id" > "$out/build-id.txt"
 
-for file in "$out/roger_web_bg.wasm" "$out/roger_web.js"; do
+for file in "$out/app.js" "$out/style.css"; do
   gzip -9 -k -f "$file"
   if command -v brotli >/dev/null 2>&1; then
     brotli -q 11 -k -f "$file"
   fi
 done
 
-size="$(wc -c < "$out/roger_web_bg.wasm" | tr -d ' ')"
-gz="$(wc -c < "$out/roger_web_bg.wasm.gz" | tr -d ' ')"
+size="$(wc -c < "$out/app.js" | tr -d ' ')"
+gz="$(wc -c < "$out/app.js.gz" | tr -d ' ')"
 echo "build id: $build_id"
-echo "wasm: $size bytes ($((size / 1024)) KiB), gzip $((gz / 1024)) KiB"
+echo "app.js: $size bytes ($((size / 1024)) KiB), gzip $((gz / 1024)) KiB"
 echo "output: $out"
