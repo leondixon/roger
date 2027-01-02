@@ -25,6 +25,9 @@ pub fn describe_thread_status(task: &OrchTask) -> ThreadStatus {
     if is_thread_blocked(task) {
         return status("Blocked", StatusRefTone::Muted);
     }
+    if task.is_safeguard_blocked() && task.status == OrchTaskStatus::NeedsDecision {
+        return status("Blocked by safeguards", StatusRefTone::Warn);
+    }
     if is_waiting_on_subthreads(task) {
         return status("Waiting for sub-threads", StatusRefTone::Live);
     }

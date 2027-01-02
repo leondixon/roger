@@ -19,8 +19,8 @@ use super::store::{self, CreateOrchDecisionParams, CreateOrchTaskParams, UpdateO
 use super::ticket_manager::start_new_thread;
 use super::types::{
     AutonomyMode,
-    compact_single_line, OrchDecision, OrchDecisionOption, OrchEvent, OrchTask, OrchTaskStatus,
-    RoutingSlot,
+    compact_single_line, ModelSource, OrchDecision, OrchDecisionOption, OrchEvent, OrchTask,
+    OrchTaskStatus, RoutingSlot,
 };
 use super::waits::{self, WaitRule::Finished};
 use crate::db::Database;
@@ -360,6 +360,20 @@ async fn create_subthread(
     } else {
         parent.branch.clone()
     };
+    let model_source = if crate::runtime::provider_limits::LimitProvider::from_agent(&spec.agent_id)
+        .is_none()
+    {
+        ModelSource::Explicit
+    } else if let Some(slot) = spec.routing_slot {
+        let (slot_agent, slot_model) = super::bus::resolve_model_for_slot(&state.db, slot);
+        if slot_agent == spec.agent_id && slot_model == spec.model {
+            ModelSource::Slot
+        } else {
+            ModelSource::Explicit
+        }
+    } else {
+        ModelSource::Explicit
+    };
     let task = store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -372,6 +386,7 @@ async fn create_subthread(
             worktree_path: None,
             agent_id: spec.agent_id,
             model: spec.model,
+            model_source: Some(model_source),
             work_type: spec.work_type,
             routing_slot: spec.routing_slot,
             base_routing_slot: spec.base_routing_slot,

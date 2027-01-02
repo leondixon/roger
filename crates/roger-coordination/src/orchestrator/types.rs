@@ -5,12 +5,13 @@ use crate::models::{
 use crate::workspace::git_diff::{MergeBlockerInfo, MergeWorktreeResult};
 pub use roger_protocol::{
     AfterResolve, BaseSyncStatus, ClankMode, ClankProgress, ClankSliceState, ConflictResolution, DecisionTerminalAction, MergeCheck, MergeCheckState,
-    ModelChange, ModelChangeCause, OrchArtifact,
+    ModelChange, ModelChangeCause, ModelSource, OrchArtifact,
     OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
     OrchPlanQuestionUpdate, OrchPlanSideChatEdit, OrchRoutingFeedback, OrchSideChatQuote,
-    OrchTaskStep, OrchThreadProposal, RoutingSlot, StepState, ThreadProposalDeliveryOutcome, ThreadProposalKind,
-    ThreadProposalStatus, WorkTypeEntry,
+    OrchTaskStep, OrchThreadProposal, RoutingSlot, SafeguardBlockInfo, StepState,
+    ThreadProposalDeliveryOutcome, ThreadProposalKind, ThreadProposalStatus, WorkTypeEntry,
+    SAFEGUARD_REWRITE_OPTION_ID, SAFEGUARD_STOP_OPTION_ID, SAFEGUARD_SWITCH_OPTION_ID,
 };
 use serde::{Deserialize, Serialize};
 
@@ -279,6 +280,8 @@ pub struct OrchTask {
     pub worktree_path: Option<String>,
     pub agent_id: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_source: Option<ModelSource>,
     #[serde(default)]
     pub preferred_agent_id: Option<String>,
     #[serde(default)]
@@ -301,6 +304,8 @@ pub struct OrchTask {
     pub latest_summary: String,
     pub current_activity: Option<String>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safeguard_block: Option<SafeguardBlockInfo>,
     #[serde(default)]
     pub suggested_actions: Vec<OrchSuggestedAction>,
     #[serde(default)]

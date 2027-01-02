@@ -500,8 +500,8 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                         "enum": worker_slot_enum_json(),
                         "description": "Optional explicit worker slot override."
                     },
-                    "agent_id": { "type": "string", "description": "Optional agent ID override." },
-                    "model": { "type": "string", "description": "Optional model override." },
+                    "agent_id": { "type": "string", "description": "Optional agent ID override. Only set when the user explicitly names an agent." },
+                    "model": { "type": "string", "description": "Optional model override. Only set when the user explicitly names a model (e.g. 'use Opus for this'); otherwise omit so the thread follows the active routing slot." },
                     "work_key": { "type": "string", "description": "Linear issue key this thread will work on (e.g. 'ABC-123'). Assigns the issue to the thread; refused if another open thread holds it. Omit for searches and reviews." },
                     "start": { "type": "boolean", "description": "Immediately start the task turn (default: true)." },
                     "autonomy_mode": {
@@ -1731,6 +1731,7 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
             project_id,
             agent_id: resolved.agent_id,
             model: resolved.model,
+            model_source: Some(resolved.model_source),
             work_type: Some(inferred_work_type),
             routing_slot: Some(resolved.slot),
             base_routing_slot: Some(resolved.base_slot),
@@ -1813,6 +1814,7 @@ async fn group_threads(state: &AppState, args: &Value) -> Result<Value, String> 
             base_branch: first.base_branch.clone(),
             agent_id: resolved.agent_id,
             model: resolved.model,
+            model_source: Some(resolved.model_source),
             work_type,
             routing_slot: Some(resolved.slot),
             base_routing_slot: Some(resolved.base_slot),
@@ -3166,20 +3168,34 @@ async fn execute_tool(
                 start: arg_bool(&args, "start").unwrap_or(true),
                 default_work_type: "bounded_feature",
             };
+            let explicit_override = req
+                .model
+                .as_deref()
+                .is_some_and(|m| !m.trim().is_empty())
+                || req
+                    .agent_id
+                    .as_deref()
+                    .is_some_and(|a| !a.trim().is_empty());
             match spawn::spawn_orchestrator_task(state, req).await {
                 Ok(outcome) => {
                     let task = outcome.task;
-                    let routing_display = format_routing_badge(
+                    let base_routing_display = format_routing_badge(
                         task.routing_slot,
                         task.work_type.as_deref(),
                         &task.model,
                     );
+                    let routing_display = if explicit_override {
+                        format!("{base_routing_display} (override)")
+                    } else {
+                        base_routing_display
+                    };
                     if task.machine_run.is_some() && !outcome.started {
                         ToolOutput::ok_json(&json!({
                             "task": task,
                             "started": false,
                             "awaiting_confirmation": true,
                             "note": "Nothing runs until the user confirms the machines on the card. Tell them that in one sentence.",
+                            "model_override": explicit_override,
                             "routing_display": routing_display
                         }))
                     } else if outcome.blocked {
@@ -3192,6 +3208,7 @@ async fn execute_tool(
                             "routing_slot": task.routing_slot,
                             "base_routing_slot": task.base_routing_slot,
                             "slot_escalation_reason": task.slot_escalation_reason,
+                            "model_override": explicit_override,
                             "routing_display": routing_display
                         }))
                     } else if outcome.started || outcome.queued {
@@ -3203,6 +3220,7 @@ async fn execute_tool(
                             "routing_slot": task.routing_slot,
                             "base_routing_slot": task.base_routing_slot,
                             "slot_escalation_reason": task.slot_escalation_reason,
+                            "model_override": explicit_override,
                             "routing_display": routing_display
                         }))
                     } else {
@@ -3213,6 +3231,7 @@ async fn execute_tool(
                             "routing_slot": task.routing_slot,
                             "base_routing_slot": task.base_routing_slot,
                             "slot_escalation_reason": task.slot_escalation_reason,
+                            "model_override": explicit_override,
                             "routing_display": routing_display
                         }))
                     }

@@ -1139,8 +1139,10 @@ fn turn_context_block(state: &AppState, task: &OrchTask) -> String {
         Ok(None) => {}
         Err(e) => eprintln!("[orchestrator] no inherited sources context for {}: {e}", task.id),
     }
-    let handover = store::list_task_messages(&state.db, &task.id)
-        .and_then(|messages| model_changes::handover_block(state, task, &messages));
+    let handover = store::list_task_messages(&state.db, &task.id).and_then(|messages| {
+        let filtered = super::safeguard::filter_messages_for_history(&state.db, &task.id, messages);
+        model_changes::handover_block(state, task, &filtered)
+    });
     match handover {
         Ok(Some(block)) => {
             context_block.push_str("\n\n");
@@ -1454,11 +1456,7 @@ async fn start_turn(
     if !releases_held_turn {
         state.orchestrator.clear_queued_merge_state(&task_id).await;
     }
-    let change_cause = if target.preferred.is_some() {
-        ModelChangeCause::ProviderLimit
-    } else {
-        ModelChangeCause::LimitCleared
-    };
+    let change_cause = target.cause;
     let (preferred_agent_id, preferred_model) = target.preferred.unzip();
     let next_loop_state = if current.loop_config.as_ref().is_some_and(|c| c.is_active()) {
         match current.loop_state.clone() {
@@ -1774,11 +1772,13 @@ fn spawn_turn_pipeline(
         let messages = store::list_task_messages(&state.db, &task.id).unwrap_or_default();
         let step_anchor_id = messages.last().map(|m| m.id.clone());
         let sent_message = messages.last().filter(|m| m.role == "user").cloned();
+        let filtered_messages =
+            super::safeguard::filter_messages_for_history(&state.db, &task.id, messages);
         let model_changes = model_changes::list(&state.db, &task.id).unwrap_or_else(|e| {
             eprintln!("[orchestrator] cannot read the model changes of {}: {e}", task.id);
             Vec::new()
         });
-        let history = model_changes::to_chat_history(&task, &model_changes, messages);
+        let history = model_changes::to_chat_history(&task, &model_changes, filtered_messages);
         let mut settings = state.db.get_settings().unwrap_or_default();
         if super::turbo::is_unattended(&state.db, &task) {
             settings.skip_permission_prompts();
@@ -2052,6 +2052,7 @@ fn spawn_turn_pipeline(
             || !tool_calls.is_empty();
         let pause_resume_prompt = build_pause_resume_prompt(&tool_calls);
         let mut unsaved = Some((thoughts, tool_calls));
+        let mut saved_assistant_message_id: Option<String> = None;
         // why: bringing the branch home can take minutes, and the reply must survive a crash in it.
         if let Some(remote_run_id) = remote_run_id.as_deref() {
             if let Some((thoughts, tool_calls)) = unsaved.take().filter(|_| has_assistant_payload) {
@@ -2065,7 +2066,10 @@ fn spawn_turn_pipeline(
                         tool_calls,
                     );
                     match saved {
-                        Ok(_) => show_saved_reply(&state, &task.id).await,
+                        Ok(msg) => {
+                            saved_assistant_message_id = Some(msg.id);
+                            show_saved_reply(&state, &task.id).await;
+                        }
                         Err(e) => {
                             eprintln!("[orchestrator] cannot save the reply of {}: {e}", task.id);
                             state.workers.leave_result_with_worker(remote_run_id);
@@ -2094,14 +2098,16 @@ fn spawn_turn_pipeline(
         // Saved before the task is released so a waiting follow-up lands after it in the thread.
         if let Some((thoughts, tool_calls)) = unsaved.filter(|_| has_assistant_payload) {
             if state.orchestrator.is_current_run(&task.id, &run_id).await {
-                let _ = store::add_task_message(
+                if let Ok(msg) = store::add_task_message(
                     &state.db,
                     &task.id,
                     "assistant",
                     &final_content,
                     thoughts,
                     tool_calls,
-                );
+                ) {
+                    saved_assistant_message_id = Some(msg.id);
+                }
             }
         }
         if let Some(ref note) = dirty_readonly_note {
@@ -2217,6 +2223,28 @@ fn spawn_turn_pipeline(
             let current = store::get_task(&state.db, &task.id).ok().flatten();
             if current.as_ref().is_some_and(|t| t.status == OrchTaskStatus::Cancelled) {
                 return;
+            }
+            if let Some(explanation) =
+                roger_runtime::engine_errors::parse_safeguard_blocked_error(&err)
+            {
+                let block_task = current.as_ref().unwrap_or(&task);
+                match super::safeguard::handle_safeguard_block(
+                    &state,
+                    block_task,
+                    sent_message.as_ref(),
+                    saved_assistant_message_id.as_deref(),
+                    explanation.as_deref(),
+                )
+                .await
+                {
+                    Ok(()) => return,
+                    Err(card_err) => {
+                        eprintln!(
+                            "[orchestrator] failed to open safeguard card for {}: {card_err}",
+                            task.id
+                        );
+                    }
+                }
             }
             if let Some(pause_reason) = super::nodes::parse_worker_paused_for_load_error(&err) {
                 if state.orchestrator.is_task_active(&task.id).await {

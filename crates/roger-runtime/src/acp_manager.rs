@@ -1809,6 +1809,7 @@ impl AcpSessionManager {
             let mut prompt_rpc_id = session.transport.send_prompt(&sid, &prompt_text).await?;
 
             let mut turn_result: Result<(), String> = Ok(());
+            let mut safeguard_blocked = false;
             let mut saw_error_or_eof = false;
             let mut timed_out: Option<(SilenceKind, Duration)> = None;
             let mut silence = TurnSilenceTracker::default();
@@ -1963,6 +1964,21 @@ impl AcpSessionManager {
                         turn_result =
                             Err(engine_errors::translate_session_error(&agent_cfg, emsg));
                     }
+                } else if !cancelled
+                    && msg
+                        .get("result")
+                        .and_then(|r| r.get("stopReason"))
+                        .and_then(Value::as_str)
+                        == Some("refusal")
+                {
+                    let explanation = engine_errors::extract_refusal_explanation(
+                        msg.get("result").unwrap_or(&Value::Null),
+                        reply_text.as_str(),
+                    );
+                    safeguard_blocked = true;
+                    turn_result = Err(engine_errors::safeguard_blocked_error(
+                        explanation.as_deref(),
+                    ));
                 } else {
                     if !cancelled && is_decision_chat && !emitted_any_delta {
                         if denied_decision_chat_permission && !recovered_permission_denial {
@@ -2480,7 +2496,7 @@ impl AcpSessionManager {
                 if let Some(leftovers) = timeout_leftovers {
                     leftovers.terminate().await;
                 }
-                if empty_decision_turn {
+                if empty_decision_turn || safeguard_blocked {
                     let _ = self.db.delete_acp_sessions_for_chat(&req.chat_id);
                 }
             } else {

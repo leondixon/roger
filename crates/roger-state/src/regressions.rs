@@ -795,3 +795,121 @@ fn a_refused_change_on_a_phone_says_where_to_make_it() {
     assert!(effect.is_none());
     assert_eq!(state.status_toast.as_deref(), Some("Do this on your Mac"));
 }
+
+#[test]
+fn safeguard_blocked_task_reports_blocked_by_safeguards_and_handles_rewrite_and_stop() {
+    let block = SafeguardBlockInfo {
+        agent_id: "claude-code".into(),
+        model: "claude-opus-4-7".into(),
+        reason: "Provider safety filter refused the request.".into(),
+        message_id: None,
+        at: "2026-01-01T00:00:00Z".into(),
+    };
+    let mut task = OrchTask {
+        id: "otask_sg".into(),
+        title: "Investigate incident".into(),
+        status: OrchTaskStatus::NeedsDecision,
+        safeguard_block: Some(block.clone()),
+        ..Default::default()
+    };
+    let described = crate::logic::threads::thread_status::describe_thread_status(&task);
+    assert_eq!(described.label, "Blocked by safeguards");
+    assert_eq!(described.tone, StatusRefTone::Warn);
+
+    task.status = OrchTaskStatus::Running;
+    assert_ne!(
+        crate::logic::threads::thread_status::describe_thread_status(&task).label,
+        "Blocked by safeguards"
+    );
+    task.status = OrchTaskStatus::NeedsDecision;
+
+    let sg_decision = OrchDecision {
+        id: "dec_sg".into(),
+        task_id: "otask_sg".into(),
+        kind: "decision".into(),
+        title: "Blocked by safeguards".into(),
+        options: vec![
+            OrchDecisionOption {
+                id: SAFEGUARD_SWITCH_OPTION_ID.into(),
+                label: "Switch to Gemini · High".into(),
+                recommended: true,
+                ..Default::default()
+            },
+            OrchDecisionOption {
+                id: SAFEGUARD_REWRITE_OPTION_ID.into(),
+                label: "Rewrite the request".into(),
+                ..Default::default()
+            },
+            OrchDecisionOption {
+                id: SAFEGUARD_STOP_OPTION_ID.into(),
+                label: "Stop this thread".into(),
+                ..Default::default()
+            },
+        ],
+        status: "pending".into(),
+        ..Default::default()
+    };
+
+    let mut state = live();
+    state.tasks = vec![task.clone()];
+    state.decisions = vec![sg_decision.clone()];
+    let tip = state.safeguard_block_tooltip(&task).unwrap();
+    assert!(tip.starts_with("Blocked by safeguards ("));
+    assert!(tip.contains("Provider safety filter refused the request."));
+
+    let focus = state.apply_action(UiAction::SelectDecisionOption {
+        decision_id: "dec_sg".into(),
+        option_id: SAFEGUARD_REWRITE_OPTION_ID.into(),
+    });
+    assert_eq!(
+        focus,
+        Some(BackendEffect::Ui(roger_core::UiCommand::Focus {
+            id: crate::fields::note_field("dec_sg"),
+        }))
+    );
+
+    assert_eq!(
+        state.apply_action(UiAction::ApproveDecision {
+            decision_id: "dec_sg".into(),
+        }),
+        None
+    );
+
+    state.apply_action(
+        CardsAction::SetNote {
+            decision_id: "dec_sg".into(),
+            text: "Inspect the auth middleware logs".into(),
+        }
+        .into(),
+    );
+    let body = resolved_with(state.apply_action(UiAction::ApproveDecision {
+        decision_id: "dec_sg".into(),
+    }));
+    assert_eq!(
+        body.option_id.as_deref(),
+        Some(SAFEGUARD_REWRITE_OPTION_ID)
+    );
+    assert_eq!(
+        body.answer.as_deref(),
+        Some("Inspect the auth middleware logs")
+    );
+    assert!(!state.task_by_id("otask_sg").unwrap().is_safeguard_blocked());
+
+    let mut stop_state = live();
+    stop_state.tasks = vec![task];
+    stop_state.decisions = vec![sg_decision];
+    stop_state.apply_action(UiAction::SelectDecisionOption {
+        decision_id: "dec_sg".into(),
+        option_id: SAFEGUARD_STOP_OPTION_ID.into(),
+    });
+    let stop_body = resolved_with(stop_state.apply_action(UiAction::ApproveDecision {
+        decision_id: "dec_sg".into(),
+    }));
+    assert_eq!(
+        stop_body.option_id.as_deref(),
+        Some(SAFEGUARD_STOP_OPTION_ID)
+    );
+    let stopped = stop_state.task_by_id("otask_sg").unwrap();
+    assert!(!stopped.is_safeguard_blocked());
+    assert_eq!(stopped.status, OrchTaskStatus::Cancelled);
+}

@@ -30,6 +30,11 @@ pub fn evaluate_decision(task: &OrchTask, decision: &OrchDecision) -> DecisionPo
             reason: "versions_require_pick",
         };
     }
+    if decision.is_safeguard_block() {
+        return DecisionPolicy::PauseForUser {
+            reason: "safeguard_block_requires_user",
+        };
+    }
     if super::loop_runner::is_loop_stop_decision(decision) {
         return DecisionPolicy::PauseForUser {
             reason: "loop_stop_requires_user",

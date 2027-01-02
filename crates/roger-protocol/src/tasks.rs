@@ -307,6 +307,42 @@ pub struct OrchTaskStep {
     pub anchor_message_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelSource {
+    Slot,
+    Explicit,
+}
+
+impl ModelSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Slot => "slot",
+            Self::Explicit => "explicit",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "slot" => Some(Self::Slot),
+            "explicit" => Some(Self::Explicit),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SafeguardBlockInfo {
+    pub agent_id: String,
+    pub model: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(default)]
+    pub at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct OrchTask {
     pub id: String,
@@ -332,6 +368,8 @@ pub struct OrchTask {
     pub agent_id: String,
     #[serde(default)]
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_source: Option<ModelSource>,
     #[serde(default)]
     pub preferred_agent_id: Option<String>,
     #[serde(default)]
@@ -356,6 +394,8 @@ pub struct OrchTask {
     pub current_activity: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safeguard_block: Option<SafeguardBlockInfo>,
     #[serde(default)]
     pub suggested_actions: Vec<OrchSuggestedAction>,
     #[serde(default)]
@@ -454,6 +494,10 @@ impl OrchTask {
             }
             None => None,
         }
+    }
+
+    pub fn is_safeguard_blocked(&self) -> bool {
+        self.safeguard_block.is_some()
     }
 
     /// True when the task has at least one unresolved blocker.

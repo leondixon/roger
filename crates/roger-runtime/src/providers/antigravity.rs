@@ -996,10 +996,12 @@ async fn run_acp_turn(
     }
 
     let mut prompt_err: Option<String> = None;
+    let mut safeguard_blocked = false;
     let mut timed_out = false;
     let mut got_prompt_response = false;
     let mut emitted_any_chunk = false;
     let mut response_chars: usize = 0;
+    let mut response_text = String::new();
     let mut in_thinking_block = false;
     let mut seen_tool_calls: HashSet<String> = HashSet::new();
     let mut idle_deadline =
@@ -1049,6 +1051,19 @@ async fn run_acp_turn(
                     .and_then(|m| m.as_str())
                     .unwrap_or("ACP session/prompt failed");
                 prompt_err = Some(msg.to_string());
+            } else if v
+                .pointer("/result/stopReason")
+                .and_then(Value::as_str)
+                == Some("refusal")
+            {
+                let explanation = crate::engine_errors::extract_refusal_explanation(
+                    v.get("result").unwrap_or(&Value::Null),
+                    &response_text,
+                );
+                safeguard_blocked = true;
+                prompt_err = Some(crate::engine_errors::safeguard_blocked_error(
+                    explanation.as_deref(),
+                ));
             }
             break;
         }
@@ -1076,6 +1091,7 @@ async fn run_acp_turn(
                             for text in extract_acp_chunk_texts(content) {
                                 emitted_any_chunk = true;
                                 response_chars = response_chars.saturating_add(text.len());
+                                response_text.push_str(&text);
                                 if tx.send(Ok(text)).await.is_err() {
                                     kill_acp_worker(worker).await;
                                     return AcpTurnOutcome::ClientCancelled;
@@ -1185,7 +1201,7 @@ async fn run_acp_turn(
             err,
             emitted_any_chunk,
             reused_session,
-            retryable: !timed_out,
+            retryable: !timed_out && !safeguard_blocked,
         };
     }
 

@@ -13,8 +13,8 @@ use super::task_lifecycle::cancel_task_impl;
 #[cfg(feature = "desktop")]
 use super::types::DecisionTerminalAction;
 use super::types::{
-    ModelChangeCause, OrchDecision, OrchDecisionOption, OrchEvent,
-    OrchTask, OrchTaskStatus,
+    ModelChangeCause, ModelSource, OrchDecision, OrchDecisionOption, OrchEvent, OrchTask,
+    OrchTaskStatus, SAFEGUARD_STOP_OPTION_ID,
 };
 use crate::db::Database;
 use crate::state::AppState;
@@ -255,8 +255,11 @@ pub(super) async fn resolve_decision_locked(
 
     let card_task = store::get_task(&state.db, &decision.task_id)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let is_safeguard_stop = decision.is_safeguard_block()
+        && option_id.map(str::trim) == Some(SAFEGUARD_STOP_OPTION_ID);
     let switches_nothing = is_plan_revise
         || is_node_routing
+        || is_safeguard_stop
         || !decision.takes_routing(card_task.as_ref().and_then(|t| t.work_key.as_deref()));
     let picked = routing
         .or_else(|| chosen_option_routing(&decision, option_id, &final_answer))
@@ -382,6 +385,7 @@ pub(super) async fn resolve_decision_locked(
                             UpdateOrchTaskParams {
                                 agent_id: Some(next_agent),
                                 model: Some(requested_model.to_string()),
+                                model_source: Some(Some(ModelSource::Explicit)),
                                 routing_slot: Some(next_slot),
                                 ..Default::default()
                             },
@@ -416,6 +420,22 @@ pub(super) async fn resolve_decision_locked(
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?,
         );
+    }
+
+    if let Some(ref t) = task {
+        if super::safeguard::handle_decision_resolved(
+            state,
+            t,
+            &resolved,
+            option_id,
+            &final_answer,
+            resume,
+            attachments.clone(),
+        )
+        .await?
+        {
+            return Ok(resolved);
+        }
     }
 
     #[cfg(feature = "desktop")]

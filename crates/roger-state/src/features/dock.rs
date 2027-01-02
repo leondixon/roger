@@ -1115,6 +1115,41 @@ impl AppState {
             .map_or(waiting, |blocker| format!("{} failed", blocker.title))
     }
 
+    pub fn safeguard_block_tooltip(&self, task: &OrchTask) -> Option<String> {
+        let block = task.safeguard_block.as_ref()?;
+        let provider = self.provider_name(&block.agent_id);
+        let provider = provider.trim();
+        let models = self.features.settings.models.as_ref();
+        let model = crate::logic::integrations::models::format_task_model_label(&block.model, models);
+        let model = model.trim();
+        let source = match (provider.is_empty(), model.is_empty()) {
+            (false, false) => {
+                if model
+                    .to_ascii_lowercase()
+                    .contains(&provider.to_ascii_lowercase())
+                {
+                    model.to_string()
+                } else {
+                    format!("{provider} · {model}")
+                }
+            }
+            (false, true) => provider.to_string(),
+            (true, false) => model.to_string(),
+            (true, true) => String::new(),
+        };
+        let mut tip = if source.is_empty() {
+            "Blocked by safeguards".to_string()
+        } else {
+            format!("Blocked by safeguards ({source})")
+        };
+        let reason = block.reason.trim();
+        if !reason.is_empty() {
+            tip.push('\n');
+            tip.push_str(reason);
+        }
+        Some(tip)
+    }
+
     pub fn thread_row_tooltip(
         &self,
         task: &OrchTask,
@@ -1131,6 +1166,9 @@ impl AppState {
                 "{name} — Blocked. {} · Shift+Click to attach",
                 self.blocked_row_detail(task)
             );
+        } else if task.is_safeguard_blocked() && task.status == OrchTaskStatus::NeedsDecision {
+            self.safeguard_block_tooltip(task)
+                .unwrap_or_else(|| "Blocked by safeguards".to_string())
         } else if let Some(pill) = describe_merge_pill(task) {
             pill.title
         } else if has_card {

@@ -11,7 +11,7 @@ use super::bus::{
     DEFAULT_ORCHESTRATOR_HARD_AGENT, DEFAULT_ORCHESTRATOR_HARD_MODEL,
     DEFAULT_ORCHESTRATOR_MEDIUM_AGENT, DEFAULT_ORCHESTRATOR_MEDIUM_MODEL,
 };
-use super::types::{OrchTask, RoutingSlot};
+use super::types::{ModelChangeCause, ModelSource, OrchTask, RoutingSlot};
 use crate::state::AppState;
 use crate::db::Database;
 use crate::events::ServerEvent;
@@ -369,15 +369,68 @@ fn exhausted_saved_provider(db: &Database) -> Option<LimitProvider> {
     })
 }
 
+fn effective_for_slot(
+    db: &Database,
+    saved: &TierModelChoice,
+    slot: RoutingSlot,
+    profiles: &mut HashMap<LimitProvider, Option<TierChoices>>,
+) -> TierModelChoice {
+    let Some(provider) = exhausted_provider_of(db, &saved.agent, &saved.model) else {
+        return saved.clone();
+    };
+    let profile = profiles
+        .entry(provider)
+        .or_insert_with(|| profile_for(db, provider));
+    profile
+        .as_ref()
+        .map(|p| p.get(slot).clone())
+        .unwrap_or_else(|| saved.clone())
+}
+
 pub fn active_fallback(db: &Database) -> Option<(LimitProvider, TierChoices)> {
     let driver = exhausted_saved_provider(db)?;
-    profile_for(db, driver).map(|choices| (driver, choices))
+    let driver_profile = profile_for(db, driver)?;
+    let settings = db.get_settings().unwrap_or_default();
+    let saved = saved_choices(&settings);
+    let mut profiles: HashMap<LimitProvider, Option<TierChoices>> = HashMap::new();
+    profiles.insert(driver, Some(driver_profile));
+    let pick = |slot: RoutingSlot, profiles: &mut HashMap<LimitProvider, Option<TierChoices>>| {
+        effective_for_slot(db, saved.get(slot), slot, profiles)
+    };
+    let choices = TierChoices {
+        dispatch: pick(RoutingSlot::Dispatch, &mut profiles),
+        easy: pick(RoutingSlot::Easy, &mut profiles),
+        medium: pick(RoutingSlot::Medium, &mut profiles),
+        hard: pick(RoutingSlot::Hard, &mut profiles),
+        hardest: pick(RoutingSlot::Hardest, &mut profiles),
+        build_3d: pick(RoutingSlot::Build3d, &mut profiles),
+        design_3d: pick(RoutingSlot::Design3d, &mut profiles),
+        chat: pick(RoutingSlot::Chat, &mut profiles),
+        chat_fast: pick(RoutingSlot::ChatFast, &mut profiles),
+        define: pick(RoutingSlot::Define, &mut profiles),
+    };
+    Some((driver, choices))
 }
 
 pub fn effective_choices(db: &Database) -> TierChoices {
     match active_fallback(db) {
         Some((_, choices)) => choices,
         None => saved_choices(&db.get_settings().unwrap_or_default()),
+    }
+}
+
+pub fn follows_slot(db: &Database, task: &OrchTask) -> bool {
+    let base_agent = task
+        .preferred_agent_id
+        .as_deref()
+        .unwrap_or(&task.agent_id);
+    if LimitProvider::from_agent(base_agent).is_none() {
+        return false;
+    }
+    match task.model_source {
+        Some(ModelSource::Explicit) => false,
+        Some(ModelSource::Slot) => true,
+        None => !super::model_changes::has_user_pick(db, &task.id).unwrap_or(false),
     }
 }
 
@@ -400,24 +453,47 @@ pub struct ThreadTarget {
     pub agent_id: String,
     pub model: String,
     pub preferred: Option<(String, String)>,
+    pub cause: ModelChangeCause,
 }
 
 pub fn thread_target(db: &Database, task: &OrchTask) -> ThreadTarget {
-    let (agent_id, model) = match (&task.preferred_agent_id, &task.preferred_model) {
-        (Some(agent), Some(model)) => (agent.clone(), model.clone()),
-        _ => (task.agent_id.clone(), task.model.clone()),
+    let (agent_id, model) = if follows_slot(db, task) {
+        if let Some(slot) = task.routing_slot {
+            let settings = db.get_settings().unwrap_or_default();
+            let choice = saved_choices(&settings).get(slot).clone();
+            (choice.agent, choice.model)
+        } else {
+            match (&task.preferred_agent_id, &task.preferred_model) {
+                (Some(agent), Some(model)) => (agent.clone(), model.clone()),
+                _ => (task.agent_id.clone(), task.model.clone()),
+            }
+        }
+    } else {
+        match (&task.preferred_agent_id, &task.preferred_model) {
+            (Some(agent), Some(model)) => (agent.clone(), model.clone()),
+            _ => (task.agent_id.clone(), task.model.clone()),
+        }
     };
     match turn_target(db, &agent_id, &model, task.routing_slot) {
         Some((stand_in_agent, stand_in_model)) => ThreadTarget {
             agent_id: stand_in_agent,
             model: stand_in_model,
             preferred: Some((agent_id, model)),
+            cause: ModelChangeCause::ProviderLimit,
         },
-        None => ThreadTarget {
-            agent_id,
-            model,
-            preferred: None,
-        },
+        None => {
+            let cause = if task.preferred_agent_id.is_some() || task.preferred_model.is_some() {
+                ModelChangeCause::LimitCleared
+            } else {
+                ModelChangeCause::RoutingDefault
+            };
+            ThreadTarget {
+                agent_id,
+                model,
+                preferred: None,
+                cause,
+            }
+        }
     }
 }
 
@@ -439,8 +515,8 @@ pub fn primary_for_new_thread(
     })?;
     let saved = saved_choices(&db.get_settings().unwrap_or_default());
     let primary = saved.get(matched_slot).clone();
-    LimitProvider::from_agent(&primary.agent)
-        .is_some_and(|p| provider_limits::is_exhausted(db, p))
+    exhausted_provider_of(db, &primary.agent, &primary.model)
+        .is_some()
         .then_some(primary)
 }
 

@@ -36,7 +36,7 @@ use roger_kit::{
     steady_scrollbar,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
-use roger_protocol::OrchPlanSideChat;
+use roger_protocol::{OrchDecision, OrchPlanSideChat, OrchTask};
 use roger_state::logic::threads::threads_hud::compute_threads_dock_layout;
 use roger_state::{DeckCard, DeckCardKind, PlanStage};
 
@@ -772,14 +772,30 @@ pub(super) fn build_card_head(
     total: usize,
 ) -> Element {
     let tokens = ctx.tokens;
+    let decision = card
+        .decision_id
+        .as_deref()
+        .and_then(|id| ctx.state.decision_by_id(id));
+    let task = ctx.state.task_by_id(&card.task_id);
+    let safeguard_blocked = card.kind == DeckCardKind::Decision
+        && (decision.is_some_and(OrchDecision::is_safeguard_block)
+            || task.is_some_and(OrchTask::is_safeguard_blocked));
+    let status_label = if safeguard_blocked {
+        "Blocked by safeguards"
+    } else {
+        card.kind.label()
+    };
     let mut header = CardHeader::new(
         ctx,
         card,
-        card.kind.label(),
+        status_label,
         card_dot_color(card.kind, tokens),
         (active_idx, total),
     )
     .with_catch_up(ctx);
+    if safeguard_blocked {
+        header.icon = Some(Element::icon(IconKind::ShieldAlert, tokens.warning, 12.0));
+    }
 
     let plan = card
         .decision_id

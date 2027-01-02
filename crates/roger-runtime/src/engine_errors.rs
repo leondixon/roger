@@ -6,6 +6,54 @@ use std::path::Path;
 /// The UI offers an "Open setup" button for any error ending in this.
 pub use roger_protocol::OPEN_SETUP_SUFFIX;
 
+pub const SAFEGUARD_BLOCKED_PREFIX: &str = "Provider safeguard blocked this turn";
+
+pub fn safeguard_blocked_error(explanation: Option<&str>) -> String {
+    match explanation.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(detail) => format!("{SAFEGUARD_BLOCKED_PREFIX}: {detail}"),
+        None => SAFEGUARD_BLOCKED_PREFIX.to_string(),
+    }
+}
+
+pub fn parse_safeguard_blocked_error(error: &str) -> Option<Option<String>> {
+    let trimmed = error.trim();
+    if trimmed == SAFEGUARD_BLOCKED_PREFIX {
+        return Some(None);
+    }
+    trimmed
+        .strip_prefix(SAFEGUARD_BLOCKED_PREFIX)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .map(|detail| {
+            let detail = detail.trim();
+            if detail.is_empty() {
+                None
+            } else {
+                Some(detail.to_string())
+            }
+        })
+}
+
+pub fn is_safeguard_blocked_error(error: &str) -> bool {
+    parse_safeguard_blocked_error(error).is_some()
+}
+
+pub fn extract_refusal_explanation(result: &serde_json::Value, streamed_text: &str) -> Option<String> {
+    let from_result = result
+        .get("explanation")
+        .or_else(|| result.get("reason"))
+        .or_else(|| result.get("message"))
+        .or_else(|| result.pointer("/_meta/refusalExplanation"))
+        .or_else(|| result.pointer("/_meta/explanation"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(text) = from_result {
+        return Some(text.to_string());
+    }
+    let trimmed = streamed_text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineProblem {
     NotInstalled,

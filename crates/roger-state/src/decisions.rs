@@ -103,10 +103,12 @@ impl AppState {
             .is_some_and(|answer| answer.option_id == option_id)
     }
 
-    pub(crate) fn select_option(&mut self, decision_id: String, option_id: String) {
-        let Some(decision) = self.decision_by_id(&decision_id) else {
-            return;
-        };
+    pub(crate) fn select_option(
+        &mut self,
+        decision_id: String,
+        option_id: String,
+    ) -> Option<BackendEffect> {
+        let decision = self.decision_by_id(&decision_id)?;
         let current = self.current_question_id(decision);
         let offers = |question: &&OrchDecisionQuestion| {
             question.options.iter().any(|option| option.id == option_id)
@@ -121,7 +123,7 @@ impl AppState {
             decision_id,
             question_id,
             option_id: Some(option_id),
-        });
+        })
     }
 
     pub(crate) fn ensure_default_option(&mut self, decision: &OrchDecision) {
@@ -431,6 +433,7 @@ impl AppState {
             (false, _) if body.option_id.is_some() => format!("Decision sent: {headline}"),
             (false, _) => "Decision sent".to_string(),
         };
+        let stopping_safeguard = body.option_id.as_deref() == Some(SAFEGUARD_STOP_OPTION_ID);
         let selected_terminal_option = if approve {
             body.option_id.as_deref().and_then(|oid| {
                 decision
@@ -482,11 +485,17 @@ impl AppState {
                 OrchTaskStatus::NeedsDecision | OrchTaskStatus::NeedsApproval
             ) || task.work_stage == "plan"
             {
-                task.status = OrchTaskStatus::Running;
-                if approve {
-                    task.work_stage = "implement".to_string();
+                task.safeguard_block = None;
+                if stopping_safeguard {
+                    task.status = OrchTaskStatus::Cancelled;
+                    task.current_activity = None;
+                } else {
+                    task.status = OrchTaskStatus::Running;
+                    if approve {
+                        task.work_stage = "implement".to_string();
+                    }
+                    task.current_activity = Some(activity.clone());
                 }
-                task.current_activity = Some(activity.clone());
             }
         });
         if self
